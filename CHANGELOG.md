@@ -1,5 +1,20 @@
 ## Unreleased
 
+## v68.5.33 (2026-12-01)
+
+### Fixed
+- **The ad-detected log reported a fabricated duration.** It printed `podLength * 30` as `~90s expected`, which reads like ground truth but is arithmetic on an assumption — Twitch ads are commonly 15s or 20s. Every "the break ran longer than expected" reading taken from a field log today was therefore meaningless, including several I quoted.
+
+  Twitch declares the real figure on the stitched-ad DATERANGE (`CLASS="twitch-stitched-ad",…,DURATION=30.235`), which the captured fixture carries, so the log now reports that. Only the ads stitched so far carry a DATERANGE, so it reads "30.2s declared" (and "for N so far" when fewer than the pod length), never a projected total. With no DATERANGE present it says so rather than guessing.
+
+  Found by re-reading the v117 log against the fixture adopted earlier the same day — the real duration was sitting one attribute away from the number being invented.
+
+  Re-review then caught the same defect in the first version of this fix: it qualified the figure only when *fewer* ads were marked than the pod declared. A media-playlist window can still carry the previous break's stitched-ad DATERANGE, likely on back-to-back breaks, and summing that produced an unqualified inflated total — `podLength * 30` wearing different clothes. It now qualifies on any mismatch, in either direction. Also switched `isFinite` to `Number.isFinite` to match the convention used elsewhere in the file, and documented why the regex is anchored `[,:]DURATION=`: it keeps HLS's own `PLANNED-DURATION=` out, which would otherwise report a scheduled window as the ad's length. Both are asserted.
+- **"Clearing backup without player action" announced the opposite of what followed.** On a CSAI-only break with a committed backup, that line printed and then a hard reload fired on the next statement. The reload is correct (a committed backup leaves mixed-source segments in the MediaSource buffer, so the flush is needed even with nothing stripped) — the log was not. It now says `reload follows (backup was committed)` in that case and keeps the original wording for the genuine no-action case.
+
+### Tests
+- Three assertions, mutation-checked. The duration one computes the sum using **the line guard and the regex pulled out of the shipped source**, not restated copies, and asserts it against the real capture — 30.235s, the ad alone. A first attempt asserted only that the source contained the guard string, and a mutation widening it from `CLASS="twitch-stitched-ad"` to every `#EXT-X-DATERANGE` passed that while silently summing the 2s quartile markers into the ad's length. The behavioural form catches it.
+
 ## v68.5.32 (2026-12-01)
 
 ### Added

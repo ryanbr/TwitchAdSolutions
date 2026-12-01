@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 118;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 119;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1529,7 +1529,34 @@ twitch-videoad.js text/javascript
                 streamInfo.LastCommittedBackupPlayerType = null;
                 streamInfo.FreezeStartedAt = 0;
                 streamInfo.CsaiOnlyThisBreak = false;// Reset sticky CSAI flag for new break
-                console.log('[AD DEBUG] Ad detected — type: ' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ', channel: ' + streamInfo.ChannelName + ', pod: ' + podLength + ' ad(s) (~' + (podLength * 30) + 's expected), signifiers: ' + getMatchedAdSignifiers(textStr).join(', '));
+                // Twitch declares the real length on the stitched-ad DATERANGE
+                // (CLASS="twitch-stitched-ad",...,DURATION=30.235), so report that rather than
+                // multiplying the pod count by a guessed 30s. Ads are commonly 15s or 20s, and
+                // the old '~90s expected' read like ground truth while being arithmetic on an
+                // assumption — which made every "break ran longer than expected" reading in a
+                // field log meaningless. Only the ads stitched so far carry a DATERANGE, so this
+                // is "declared so far" and not the pod total; the pod count is logged beside it.
+                let declaredSec = 0;
+                let declaredAds = 0;
+                for (const dline of textStr.split('\n')) {
+                    if (dline.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
+                    // [,:] on purpose: it keeps HLS's own PLANNED-DURATION= out, since the
+                    // character before DURATION there is '-'.
+                    const dm = dline.match(/[,:]DURATION=([0-9.]+)/);
+                    if (dm) {
+                        const dv = parseFloat(dm[1]);
+                        if (Number.isFinite(dv) && dv > 0) { declaredSec += dv; declaredAds++; }
+                    }
+                }
+                // Qualify on ANY mismatch, not just when fewer are marked than the pod declares.
+                // A media-playlist window can still carry the previous break's stitched-ad
+                // DATERANGE — likely on back-to-back breaks — and summing that into an
+                // unqualified total would overstate exactly the way podLength * 30 did.
+                const podInfo = declaredAds > 0
+                    ? ' ad(s), ' + declaredSec.toFixed(1) + 's declared'
+                        + (declaredAds !== podLength ? ' (' + declaredAds + ' marked in window)' : '')
+                    : ' ad(s), no declared duration';
+                console.log('[AD DEBUG] Ad detected — type: ' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ', channel: ' + streamInfo.ChannelName + ', pod: ' + podLength + podInfo + ', signifiers: ' + getMatchedAdSignifiers(textStr).join(', '));
                 postMessage({
                     key: 'UpdateAdBlockBanner',
                     isMidroll: streamInfo.IsMidroll,
@@ -2082,7 +2109,12 @@ twitch-videoad.js text/javascript
                 streamInfo.LoggedFastAutoplayReprobeThisBreak = false;
                 // CSAI-only ad break: no segments were stripped — skip reload entirely.
                 if (!hadStrippedSegments) {
-                    console.log('[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup without player action');
+                    // Only say "no player action" when that is true. A committed backup falls
+                    // through to the hard reload below, and this line used to announce the
+                    // opposite one line above it — which is exactly the sort of thing that sends
+                    // the next person reading a field log down the wrong path.
+                    console.log('[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup'
+                        + (streamInfo.LastCommittedBackupPlayerType ? ', reload follows (backup was committed)' : ' without player action'));
                     streamInfo.IsUsingModifiedM3U8 = false;
                     // Exception: if ANY backup was committed during this break (escape hatch
                     // or cycle rescue that didn't meet cycleRescuedCleanly criteria), the

@@ -880,6 +880,114 @@ function benchmarkGuard() {
 // already be clean. Both functions run inside the worker blob, so they are also evaluated with
 // only the bindings declareOptions provides — a reference to outer scope would be a ReferenceError
 // at playlist time, which no amount of acorn parsing would catch.
+// ---------------------------------------------------------------------------
+// Declared ad duration (v68.5.33). The log used to print podLength * 30 as "expected", which read
+// like ground truth while being arithmetic on a guess — Twitch ads are commonly 15s or 20s — so
+// every "the break ran longer than expected" reading in a field log was meaningless. Twitch
+// declares the real figure on the stitched-ad DATERANGE, which the fixture carries.
+function declaredAdDuration() {
+    const fx = require('./fixtures/preroll-stitched-ad-2026-11-08.json');
+
+    check('duration: the podLength * 30 fabrication is gone everywhere', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(!src.includes("(podLength * 30)"),
+                f + ': still presenting podLength * 30 as an expected duration');
+            assert.ok(src.includes('CLASS="twitch-stitched-ad"') && src.includes('declaredSec'),
+                f + ': should scan the stitched-ad DATERANGE for a declared duration');
+        }
+    });
+
+    // Pull the regex out of the shipped source rather than restating it here — a copy would be
+    // the same drift this suite exists to prevent, and it would still pass if the shipped one
+    // were broken.
+    // Both the line guard and the regex come out of the shipped source, and the sum is computed
+    // with them — restating either here would be the drift this suite exists to prevent, and a
+    // source-contains assertion is too weak: a mutation widening the guard to every DATERANGE
+    // passed it while silently summing the 2s quartile markers into the ad's length.
+    check('duration: the shipped guard and regex sum only the ad, on the real capture', () => {
+        const src = read(VAFT[0]);
+        const gm = src.match(/if \(dline\.indexOf\('([^']+)'\) === -1\) \{ continue; \}/);
+        assert.ok(gm, 'could not locate the DATERANGE line guard in the shipped source');
+        const rm = src.match(/const dm = dline\.match\((\/[^\n]+?\/)\);/);
+        assert.ok(rm, 'could not locate the duration regex in the shipped source');
+        const guard = gm[1];
+        const re = new RegExp(rm[1].slice(1, -1));
+
+        const sumFor = (poll) => {
+            let sec = 0, ads = 0;
+            for (const line of poll.split('\n')) {
+                if (line.indexOf(guard) === -1) { continue; }
+                const hit = line.match(re);
+                if (hit) {
+                    const v = parseFloat(hit[1]);
+                    if (isFinite(v) && v > 0) { sec += v; ads++; }
+                }
+            }
+            return { sec, ads };
+        };
+
+        // Poll 1 declares one 30.235s ad and carries a 2.000s quartile DATERANGE beside it.
+        const first = sumFor(fx.mediaPolls[0]);
+        assert.strictEqual(first.ads, 1, 'expected exactly one stitched-ad DATERANGE, got ' + first.ads);
+        assert.strictEqual(Number(first.sec.toFixed(3)), 30.235,
+            'declared duration should be the ad length alone, got ' + first.sec);
+
+        // By the last poll Twitch has added more quartile markers; the ad length must not move.
+        const last = sumFor(fx.mediaPolls[fx.mediaPolls.length - 1]);
+        assert.strictEqual(Number(last.sec.toFixed(3)), 30.235,
+            'quartile markers leaked into the ad length by the last poll: ' + last.sec);
+        const quartiles = fx.mediaPolls[fx.mediaPolls.length - 1]
+            .split('\n').filter((l) => l.includes('CLASS="twitch-ad-quartile"')).length;
+        assert.ok(quartiles >= 2, 'fixture should carry several quartile markers by the last poll');
+    });
+
+    // The figure must be qualified whenever the marked count disagrees with the pod length, in
+    // EITHER direction. A window carrying the previous break's DATERANGE inflates the sum, and an
+    // unqualified inflated total is the same defect as podLength * 30 wearing different clothes.
+    check('duration: an ad-count mismatch is always qualified', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf('const podInfo = declaredAds > 0');
+            assert.ok(i > 0, f + ': podInfo not found');
+            const expr = src.slice(i, src.indexOf("'s declared'", i) + 200);
+            assert.ok(expr.includes('declaredAds !== podLength'),
+                f + ': must qualify on any mismatch, not only when fewer ads are marked');
+            assert.ok(!/declaredAds < podLength/.test(expr),
+                f + ': a one-sided comparison leaves an inflated total unqualified');
+        }
+    });
+
+    check('duration: rejects PLANNED-DURATION and non-numeric values', () => {
+        const src = read(VAFT[0]);
+        const rm = src.match(/const dm = dline\.match\((\/[^\n]+?\/)\);/);
+        assert.ok(rm, 'duration regex not found');
+        const re = new RegExp(rm[1].slice(1, -1));
+        // HLS defines PLANNED-DURATION on DATERANGE; matching it would report a scheduled
+        // window as the ad's length.
+        assert.strictEqual('#EXT-X-DATERANGE:ID="x",PLANNED-DURATION=45.0'.match(re), null,
+            'PLANNED-DURATION must not be read as the ad duration');
+        assert.ok('#EXT-X-DATERANGE:ID="x",DURATION=30.235'.match(re), 'DURATION should match');
+        assert.ok('#EXT-X-DATERANGE:DURATION=12.5'.match(re), 'DURATION as first attribute should match');
+    });
+
+    check('action: the no-player-action claim is conditional on there being none', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(src.includes("' without player action'"),
+                f + ': the no-action wording should survive for the genuine case');
+            assert.ok(src.includes('reload follows (backup was committed)'),
+                f + ': a committed backup must not be announced as no player action');
+            // The conditional has to sit on the same statement, not in a later branch.
+            const i = src.indexOf("CSAI-only ad break (stripped 0) — clearing backup");
+            assert.ok(i > 0, f + ': CSAI-only log not found');
+            const stmt = src.slice(i, i + 400);
+            assert.ok(stmt.includes('streamInfo.LastCommittedBackupPlayerType ?'),
+                f + ': the wording must branch on whether a backup was committed');
+        }
+    });
+}
+
 function playlistCapture() {
     const redact = load([extractFunction(VAFT[0], 'redactPlaylistForCapture')],
                         ['redactPlaylistForCapture'], QUIET).redactPlaylistForCapture;
@@ -1812,6 +1920,7 @@ asyncChecks.then(() => {
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
     realCapture();
     playlistCapture();
+    declaredAdDuration();
     hiddenPageGuards();
     benchmarkGuard();
     driftGuard();

@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.32/118, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 704.0.0/704, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.33/119, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 705.0.0/705, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -104,6 +104,8 @@ The CSAI line `const csaiType = ...` exists in **both** the fetch and XHR hooks.
 ## Debug Logging
 
 All logs use `[AD DEBUG]` prefix. Logs in `.toString()` functions must use `console.log` directly. Some logs are deduped (once per ad break or once per page load) to prevent console spam.
+
+**A log line must not state more than it knows.** The ad-detected line printed `podLength * 30` as an "expected" duration, which read as ground truth and made every expected-vs-actual comparison in a field log meaningless; Twitch declares the real length on the stitched-ad DATERANGE (`DURATION=`), one attribute from the number being invented (v68.5.33). The CSAI-only line said "clearing backup without player action" one statement before a hard reload. Both were cosmetic in the code and expensive in diagnosis.
 
 Prefer **counter-based** dedupe (first, then every Nth, with the running total) over a time window for anything that can recur indefinitely. A time window silently becomes a permanent trickle if the condition lasts longer than assumed â€” which is what happened to the `twitch-maf-ad` line, whose 30s window was written believing the marker only appears for an ad slot's duration (field logs show minutes, outside breaks included). `tests/test-shipped.js` asserts that 120 removals produce 3 lines rather than a per-interval drip.
 
