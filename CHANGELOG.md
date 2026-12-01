@@ -1,5 +1,16 @@
 ## Unreleased
 
+## video-swap-new 1.90 / twitch-brave-fix 1.3.2 (2026-12-01)
+
+Three follow-ups to v68.5.13, found by checking whether that fix was complete rather than assuming it was.
+
+### Fixed
+- **video-swap-new had the identical relay bug** — the same unguarded `new Response(responseData.body, { status })`, left behind because PR #243 was vaft-only. All seven relay-bearing files now carry identical text and the test suite checks all seven, not just vaft's four. The other `new Response` sites in video-swap-new are safe: the media-playlist one passes `response.status` but sits inside `if (response.status === 200)`, and the rest default to 200.
+- **`twitch-brave-fix` had the same class twice, one of them worse** — its GM_xmlHttpRequest bridge builds a `Response` from the GM result, and GM reports status `0` for a network-level failure, which the constructor rejects with a `RangeError` (0 is outside 200-599); a `304`/`204` with a body throws `TypeError`. The first was already caught by the caller's `try`/`catch`, so its real cost was discarding a retry that had *succeeded* and returning the errored original. The second site is in that very `catch`, so a `204`/`304` original threw out of the fallback and rejected the shimmed fetch — the page saw a network error instead of Twitch's response. Null-body statuses are now built with a null body, and an unrepresentable status raises a clear error for the existing fallback instead of an incidental `RangeError`.
+
+### Changed
+- **`twitch-brave-fix.user.js` and `twitch-brave-fix-ublock-origin.js` are now validated in CI** — both were shipped userscripts that appeared in none of `validate.yml`, `release.yml`, `CLAUDE.md` or the README, so they never even got the acorn parse check. That is why the above sat unnoticed. CI now covers 10 files instead of 8, and CLAUDE.md documents the pair and its separate versioning.
+
 ## v68.5.14 (2026-12-01)
 
 ### Fixed

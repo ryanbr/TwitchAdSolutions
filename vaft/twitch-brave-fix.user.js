@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (twitch-brave-fix)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.3.1
+// @version      1.3.2
 // @description  Bypass Brave fingerprint detection on Twitch GQL/integrity requests by retrying via GM_xmlHttpRequest with header spoofs (Sec-Ch-Ua brand rewrite from Brave to Google Chrome with synthetic fallback when userAgentData hidden, Sec-Ch-Ua-Platform, Sec-Ch-Ua-Mobile, Firefox User-Agent, explicit Origin/Referer/Host, Accept-Language). Also hides navigator.brave and rebrands navigator.userAgentData.brands / getHighEntropyValues from "Brave" to "Google Chrome" so Twitch JS can't preemptively flag the session. Per-request retry: each interceptable request goes native first, sniffs for `errors` in the response body, and retries that specific request via GM xhr if needed — fixes occasional fingerprint-driven failures (e.g. Brave login on www.twitch.tv) without paying the GM xhr tax on every successful request. Companion to vaft / video-swap-new. A uBlock Origin scriptlet variant (twitch-brave-fix-ublock-origin.js) is also available but covers JS-surface spoofs only — the GM xhr header-retry path is userscript-exclusive (Tampermonkey / Violentmonkey / Greasemonkey 4+).
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/twitch-brave-fix.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/twitch-brave-fix.user.js
@@ -167,9 +167,22 @@
         return headers;
     }
 
+    // Two statuses the Response constructor refuses, both reachable here:
+    //   - 101/204/205/304 are null-body statuses, and responseText for those is '' rather than
+    //     null, which throws a TypeError. The caller's try/catch then treats a retry that
+    //     actually SUCCEEDED as a failure and returns the errored original response instead.
+    //   - a status outside 200-599 (GM reports 0 for a network-level failure, and `|| 0` made
+    //     that explicit) throws a RangeError and cannot be represented as a Response at all.
+    // The first is now built correctly; the second is surfaced as a clear failure for the same
+    // caller to fall back on, instead of an incidental RangeError from the constructor.
     function gmRespToFetchResp(gmResp) {
-        return new Response(gmResp.responseText || '', {
-            status: gmResp.status || 0,
+        const status = gmResp.status || 0;
+        if (!(status >= 200 && status <= 599)) {
+            throw new Error('GM response carries no usable HTTP status (' + status + ')');
+        }
+        const nullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
+        return new Response(nullBodyStatus ? null : (gmResp.responseText || ''), {
+            status: status,
             statusText: gmResp.statusText || '',
             headers: parseRawHeaders(gmResp.responseHeaders),
         });
@@ -249,7 +262,11 @@
             return gmRespToFetchResp(gmResp);
         } catch (e) {
             console.log('[TwitchBraveFix] GM_xmlHttpRequest retry failed; returning original errored response:', (e && e.message) || e);
-            return new Response(bodyTextResp, {
+            // Same null-body-status guard as above. This one matters more: it runs INSIDE the
+            // catch, so a 204/304 original would throw out of the fallback and reject the
+            // shimmed fetch — the page would see a network error instead of Twitch's response.
+            const _nullBodyStatus = response.status === 101 || response.status === 204 || response.status === 205 || response.status === 304;
+            return new Response(_nullBodyStatus ? null : bodyTextResp, {
                 status: response.status,
                 statusText: response.statusText,
                 headers: response.headers,

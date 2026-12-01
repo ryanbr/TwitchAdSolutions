@@ -437,7 +437,16 @@ function relayGuard() {
         assert.doesNotThrow(() => new Response(null, { status: 304 }));
         assert.doesNotThrow(() => new Response('', { status: 200 }));
     });
-    for (const f of VAFT) {
+    check('relay: twitch-brave-fix guards both of its Response constructions', () => {
+        const src = read('vaft/twitch-brave-fix.user.js');
+        // GM reports status 0 for a network-level failure, which no Response can represent.
+        assert.ok(src.includes('if (!(status >= 200 && status <= 599))'), 'no status-range check');
+        assert.ok(src.includes("nullBodyStatus ? null : (gmResp.responseText || '')"),
+            'GM response body not guarded');
+        // This one runs inside the retry catch, so an unguarded throw would reject the shimmed fetch.
+        assert.ok(src.includes('_nullBodyStatus ? null : bodyTextResp'), 'fallback body not guarded');
+    });
+    for (const f of VAFT.concat(VSN)) {
         check('relay: ' + f + ' drops the body for a null-body status', () => {
             const src = read(f);
             assert.ok(src.includes('new Response(_nullBodyStatus ? null : responseData.body, {'),

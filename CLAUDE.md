@@ -18,6 +18,7 @@ Synced pairs (same logic, different format):
 - `video-swap-new/video-swap-new.user.js` + `video-swap-new/video-swap-new-ublock-origin.js`
 - `video-swap-new/video-swap-new-ublock-origin-testing.js` (testing only)
 - `strip/strip.user.js` (standalone)
+- `vaft/twitch-brave-fix.user.js` + `vaft/twitch-brave-fix-ublock-origin.js` — Brave fingerprint workaround, independent of the ad-block scripts and separately versioned (`@version` only, no `ourTwitchAdSolutionsVersion`). The userscript carries the GM_xmlHttpRequest retry path; the uBlock variant is JS-surface spoofs only. Both were missing from CI validation until v1.3.2.
 
 uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS — uBlock resource header).
 
@@ -32,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.14/100, video-swap-new 1.89/57, strip 1.10/27. Testing: vaft 685.0.0/685, video-swap-new -/623.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.14/100, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 685.0.0/685, video-swap-new -/624.
 
 ## localStorage Config
 
