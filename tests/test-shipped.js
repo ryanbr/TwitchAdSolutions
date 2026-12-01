@@ -852,6 +852,94 @@ function benchmarkGuard() {
 // "audio running, video frozen" signature the wedge check hunts for — so every backgrounded tab
 // read as a wedge and escalated to a hard reload of a healthy stream. Both sites live deep in the
 // monitor tick, which extractFunction cannot slice, so these are source-shape assertions.
+// ---------------------------------------------------------------------------
+// A real captured ad break, run through the shipped strip path.
+//
+// Every other strip test here builds its playlists by hand — two tags and a segment. This is six
+// consecutive media-playlist polls from an actual Twitch pre-roll (2026-11-08, logged out,
+// redacted; fixture from unkarelian/rebound-twitch, MIT). It is worth having because the real
+// thing differs from the synthetic inputs in ways that matter:
+//   - six DATERANGE classes at once, four of which are NOT ad markers
+//   - MEDIA-SEQUENCE pinned at 0 while the window grows 4 -> 9 segments across the polls, which
+//     is a pre-roll accumulating from the break's start rather than a sliding live window
+//   - ad segments served from cloudfront.hls.ttvnw.net, matching none of AdSegmentURLPatterns
+//
+// The fixture's own `expect.leakedAdSegments: 0` is deliberately NOT used: that is the upstream
+// harness's criterion, and our strip path keeps ad lines in the playlist on purpose (the worker's
+// fetch hook serves BLANK_MP4 for cached URLs; removing the lines would renumber the playlist
+// under the player). The assertions below are ours.
+//
+// It is a frozen snapshot. If Twitch changes playlist shape this keeps passing against November
+// 2026 — green means "still correct for the captured shape", not "correct today". Same rot that
+// left benchmark.js measuring a v51 function, so the capture date stays in the filename.
+function realCapture() {
+    const fx = require('./fixtures/preroll-stitched-ad-2026-11-08.json');
+    const polls = fx.mediaPolls;
+
+    check('capture: every poll is detected as an ad break', () => {
+        const w = workerScope(VAFT[0]);
+        assert.strictEqual(polls.length, 6, 'fixture should carry 6 polls');
+        for (let i = 0; i < polls.length; i++) {
+            assert.ok(w.hasAdTags(polls[i]), 'poll ' + (i + 1) + ' not detected');
+        }
+    });
+
+    // The capture's ad URLs match no entry in AdSegmentURLPatterns, so detection here rests
+    // entirely on the DATERANGE signifiers. Worth pinning: the URL patterns read like a primary
+    // signal and contributed nothing to this real break.
+    check('capture: detection comes from signifiers, not URL patterns', () => {
+        const w = workerScope(VAFT[0]);
+        const urls = polls[0].split('\n').filter((l) => l && !l.startsWith('#'));
+        assert.ok(urls.length > 0, 'no segment URLs in the capture');
+        const patterns = ['/adsquared/', '/_404/', '/processing'];
+        for (const u of urls) {
+            assert.ok(!patterns.some((pat) => u.includes(pat)),
+                'this capture is not supposed to match a URL pattern: ' + u);
+        }
+        const tripped = w.signifiers.filter((sig) => polls[0].includes(sig));
+        assert.deepStrictEqual(tripped, ['stitched-ad', 'twitch-stitched']);
+    });
+
+    check('capture: every ad segment is cached, across all six polls', () => {
+        const w = workerScope(VAFT[0]);
+        const si = w.streamInfo();
+        let seen = 0;
+        for (const poll of polls) {
+            const out = w.stripAdSegments(poll, false, si);
+            const urls = poll.split('\n').filter((l) => l && !l.startsWith('#'));
+            seen = Math.max(seen, urls.length);
+            for (const u of urls) {
+                assert.ok(w.cache.has(u), 'ad segment not cached: ' + u.slice(-18));
+            }
+            // Retained on purpose — see the note above. If this ever fails because the lines were
+            // "cleaned up", the player gets a renumbered playlist in the field.
+            for (const u of urls) {
+                assert.ok(out.includes(u), 'ad line was removed from the output: ' + u.slice(-18));
+            }
+        }
+        assert.strictEqual(seen, 9, 'the window should grow to 9 segments by the last poll');
+        assert.ok(si.IsStrippingAdSegments, 'should be stripping after a real all-ads break');
+        assert.ok(si.NumStrippedAdSegments >= 9,
+            'expected at least 9 stripped across the polls, got ' + si.NumStrippedAdSegments);
+    });
+
+    // The real discrimination test, and the one the synthetic playlists cannot do: the capture's
+    // own non-ad DATERANGE lines, verbatim, with the two ad markers removed. A signifier change
+    // that starts matching twitch-session / twitch-stream-source / twitch-ad-quartile / timestamp
+    // would mark every live stream as an ad break — the PR #120 false-positive class.
+    check('capture: the non-ad DATERANGE classes alone are not an ad break', () => {
+        const w = workerScope(VAFT[0]);
+        const keep = polls[0].split('\n').filter((l) =>
+            !l.includes('CLASS="twitch-stitched-ad"') && !l.includes('CLASS="twitch-trigger"'));
+        const clean = keep.join('\n');
+        for (const cls of ['timestamp', 'twitch-session', 'twitch-stream-source', 'twitch-ad-quartile']) {
+            assert.ok(clean.includes('CLASS="' + cls + '"'), 'lost ' + cls + ' from the fixture');
+        }
+        assert.strictEqual(w.hasAdTags(clean), false,
+            'non-ad session/source/quartile/timestamp metadata read as an ad break');
+    });
+}
+
 function hiddenPageGuards() {
     check('vaft: the wedge check skips a hidden page and drops its baseline', () => {
         for (const f of VAFT) {
@@ -1579,6 +1667,7 @@ asyncChecks.then(() => {
     tabFocusIntent();
     postReloadResume();
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
+    realCapture();
     hiddenPageGuards();
     benchmarkGuard();
     driftGuard();

@@ -1,5 +1,19 @@
 ## Unreleased
 
+### Tests
+- **A real captured ad break now drives the strip path.** Every other strip test builds its playlists by hand — two tags and a segment. `tests/fixtures/preroll-stitched-ad-2026-11-08.json` is six consecutive media-playlist polls from an actual Twitch pre-roll (logged out, redacted; fixture from unkarelian/rebound-twitch, MIT, checked for credentials before adoption). It differs from the synthetic inputs in ways that matter:
+  - **six DATERANGE classes at once**, four of which are *not* ad markers (`timestamp`, `twitch-session`, `twitch-stream-source`, `twitch-ad-quartile`)
+  - `MEDIA-SEQUENCE` pinned at **0** while the window grows **4 → 9** segments across the polls — a pre-roll accumulating from the break's start rather than a sliding live window
+  - ad segments served from `cloudfront.hls.ttvnw.net`, matching **none** of `AdSegmentURLPatterns`
+
+  The strongest assertion is the discrimination one, which no synthetic playlist here could make: the capture's own non-ad DATERANGE lines, verbatim, with the two ad markers removed, must **not** read as an ad break. A signifier loose enough to match `twitch-session` or `twitch-stream-source` would mark every live stream as an ad break — the PR #120 false-positive class — and a mutation adding `'twitch-s'` to `AdSignifiers` fails four assertions. Also pinned: that ad lines are **retained** in the output, which is deliberate (the worker's fetch hook serves `BLANK_MP4` for cached URLs; removing them would renumber the playlist under the player). A mutation blanking them fails two.
+
+  The fixture's own `expect.leakedAdSegments: 0` is deliberately **not** used — that is the upstream harness's criterion and it contradicts the retention design.
+
+  Two things this does not do, worth stating: it is not a browser test, and it is a **frozen snapshot**. If Twitch changes playlist shape this keeps passing against November 2026 — green means "still correct for the captured shape", not "correct today". That is the rot that left `benchmark.js` measuring a v51 function, so the capture date stays in the filename.
+
+  Incidental finding from the capture: on this real break the URL patterns contributed **nothing** — detection rested entirely on the DATERANGE signifiers, which is now asserted rather than assumed.
+
 ### Field results
 - **The fetch-hook hardening was capturing credentials the old hook missed.** `GQL headers captured — DeviceId: yes, Auth: yes` appears in the first v117 log and is **absent from both the v110 and v114 logs** of the same setup. That line is gated on *both* `GQLDeviceID` and `AuthorizationHeader` being set, so before v68.5.29 at least one was never captured — and `getAccessToken` sends `'Authorization': AuthorizationHeader` unconditionally, so every backup token request was going out with no usable auth. Twitch accepts unauthenticated `PlaybackAccessToken` requests, which is why backups worked and nothing looked broken.
 
