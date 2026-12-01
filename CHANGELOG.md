@@ -18,7 +18,12 @@
 - Mutation-confirmed on six: adding redaction text to the tool, reporting `0` for an unknown gap, accepting master playlists as polls, picking the first master rather than the last before the first poll, emitting an empty master, and skipping master redaction all fail the suite.
 - The no-copied-rules guard is strict enough to fire on a comment naming the redacted attributes, and did. The comment was reworded rather than the guard relaxed: the failure mode it guards is a session identifier reaching a public issue.
 
-475 assertions, up from 464.
+Two more found on re-review, both in input handling:
+
+- **The HAR prefilter matched on the URL only**, so a playlist served from a path without `.m3u8` was dropped before its body was ever looked at — and the master, the hardest input to obtain and the one the in-page flag can never give us, is exactly what would go missing. It now also accepts `content.mimeType` matching `mpegurl`. The prefilter cannot simply be removed: a HAR holding base64 video segments would mean decoding hundreds of megabytes to test each body for `#EXTINF:`.
+- **`capturedAt` recorded the date the tool ran, not the date of the capture.** Build a fixture a week after capturing it and the fixture claimed the wrong day — and the bundled fixture's own filename shows this field is meant to be the capture date. A HAR timestamps its entries, so it now dates from the first poll, falling back to today only for raw files, which carry no timestamp.
+
+477 assertions, up from 464.
 
 ## v68.5.40 (2026-12-02)
 

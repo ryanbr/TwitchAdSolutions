@@ -71,9 +71,15 @@ function isMasterPlaylist(text) {
 // defect v68.5.40 fixed in the in-page builder.
 function readHar(file) {
     const har = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Prefilter on the URL OR the served media type. URL alone silently drops a playlist served
+    // from a path without '.m3u8' — and the master, the hardest input to obtain and the only one
+    // the in-page flag can never give us, is exactly what would go missing. The body is what
+    // actually classifies it below; this only avoids base64-decoding every video segment in a
+    // HAR, which is why it cannot simply be dropped.
     const entries = ((har.log && har.log.entries) || []).filter((e) => {
         const url = (e.request && e.request.url) || '';
-        return url.includes('.m3u8');
+        const mime = ((e.response && e.response.content && e.response.content.mimeType) || '');
+        return url.includes('.m3u8') || /mpegurl/i.test(mime);
     });
     const polls = [];
     const masters = [];
@@ -127,7 +133,11 @@ function build(polls, masterText) {
     const haveTimes = polls.every((p) => Number.isFinite(p.at));
     return {
         description: 'REPLACE ME: roll type, logged in/out, pod length, what is interesting about it',
-        capturedAt: new Date().toISOString().slice(0, 10),
+        // The date of the CAPTURE, not of this run. A HAR timestamps its entries, so use that;
+        // building a fixture a week after the capture would otherwise date it to the wrong day,
+        // and the bundled fixture's own filename shows this field is meant to be the former.
+        capturedAt: new Date(Number.isFinite(polls[0] && polls[0].at)
+            ? polls[0].at : Date.now()).toISOString().slice(0, 10),
         channel: 'fixturechannel',
         polls: cap.length,
         pollsWithAds: withAds.length,

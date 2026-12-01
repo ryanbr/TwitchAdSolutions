@@ -1845,6 +1845,40 @@ function fixtureTool() {
         assert.deepStrictEqual(ok.files, []);
     });
 
+check('tool: capturedAt is the capture date, not the date the tool ran', () => {
+        const at = Date.parse('2026-11-08T19:09:57.000Z');
+        const built = tool.build([{ text: fx.mediaPolls[0], at: at, url: '' }]);
+        assert.strictEqual(built.capturedAt, '2026-11-08',
+            'a timestamped capture must be dated from the capture, not from today');
+        // Raw files carry no timestamp, so today is the only answer available.
+        const noTime = tool.build([{ text: fx.mediaPolls[0], at: null, url: '' }]);
+        assert.strictEqual(noTime.capturedAt, new Date().toISOString().slice(0, 10));
+    });
+
+    // A playlist served from a path without '.m3u8' must still be found. The master is the input
+    // the in-page flag can never supply, so dropping it on a URL guess is the worst case.
+    check('tool: a HAR playlist is found by media type, not only by URL', () => {
+        const os = require('os'), fs = require('fs'), path = require('path');
+        const har = { log: { entries: [
+            { startedDateTime: '2026-12-02T10:00:00.000Z',
+              request: { url: 'https://x/api/channel/hls/chan' },
+              response: { content: { mimeType: 'application/vnd.apple.mpegurl',
+                  text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/v\n' } } },
+            { startedDateTime: '2026-12-02T10:00:02.000Z',
+              request: { url: 'https://x/playlist/abc' },
+              response: { content: { mimeType: 'application/x-mpegURL',
+                  text: '#EXTM3U\n#EXTINF:2.000,live\nhttps://x/s.ts\n' } } }
+        ] } };
+        const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tas-mime-')), 'c.har');
+        fs.writeFileSync(f, JSON.stringify(har));
+        try {
+            const out = tool.readHar(f);
+            assert.strictEqual(out.polls.length, 1, 'media playlist not found by mime type');
+            assert.ok(out.master && out.master.includes('#EXT-X-STREAM-INF'),
+                'master not found by mime type \u2014 its URL carries no .m3u8');
+        } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
+    });
+
     check('tool: an unknown poll gap is null, not zero', () => {
         const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
         // Raw files carry no timestamps. Reporting 0 would assert contiguity that was never
