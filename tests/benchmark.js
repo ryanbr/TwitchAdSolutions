@@ -1,10 +1,21 @@
-// Performance benchmark: ryanbr v51 vs pixeltris baseline
+// Performance benchmark: the SHIPPED hot path vs the pixeltris baseline
 // Run: node tests/benchmark.js
 //
-// Measures CPU time and memory for the hot-path functions that run
-// on every m3u8 playlist fetch (~every 2s per stream).
+// Measures CPU time and memory for the functions that run on every m3u8 playlist fetch
+// (several times a second under LL-HLS).
+//
+// The 'ryanbr' side is loaded out of vaft/vaft.user.js by extract.js, via the same workerScope()
+// that test-shipped.js uses — it is not a copy. It used to be one: an 80-line stripAdSegments
+// against the script's 204, missing EXT-X-PRELOAD-HINT handling, the recovery replay and the
+// cache prune, so every number printed here described a v51-era function while the script was at
+// v116. A benchmark measuring a stale copy is worse than no benchmark, because it answers
+// confidently.
+//
+// The 'pixeltris' side stays a frozen copy on purpose: upstream is archived, so it is a fixed
+// baseline rather than something that can drift.
 
 const { performance } = require('perf_hooks');
+const { workerScope } = require('./extract.js');
 
 // ============================================================
 // Test payloads — realistic m3u8 content
@@ -159,117 +170,16 @@ const pixeltris = (() => {
 // ============================================================
 
 const ryanbr = (() => {
-    const AdSignifiers = ['stitched', 'stitched-ad', 'maf-ad', 'X-TV-TWITCH-AD', 'EXT-X-CUE-OUT', 'EXT-X-DATERANGE:CLASS="twitch-stitched-ad"', 'EXT-X-DATERANGE:CLASS="twitch-stream-source"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-ad-quartile"', 'SCTE35-OUT'];
-    const AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
-    const AdSegmentCache = new Map();
-    let AllSegmentsAreAdSegments = false;
-
-    function hasAdTags(textStr) {
-        return AdSignifiers.some((s) => textStr.includes(s));
-    }
-
-    function stripAdSegments(textStr, stripAllSegments, streamInfo) {
-        let hasStrippedAdSegments = false;
-        let inCueOut = false;
-        const liveSegments = [];
-        const lines = textStr.split(/\r?\n/);
-        const newAdUrl = 'https://twitch.tv';
-        if (!streamInfo.HasLoggedAdAttributes) {
-            const adAttrs = textStr.match(/X-TV-TWITCH-AD[A-Z-]*(?==")/g);
-            if (adAttrs && adAttrs.length > 0) {
-                streamInfo.HasLoggedAdAttributes = true;
-                // skip console.log in benchmark
-            }
-        }
-        for (let i = 0; i < lines.length; i++) {
-            let line = lines[i];
-            if (line.includes('EXT-X-CUE-OUT')) {
-                inCueOut = true;
-            } else if (line.includes('EXT-X-CUE-IN')) {
-                inCueOut = false;
-            }
-            lines[i] = line
-                .replaceAll(/(X-TV-TWITCH-AD(?:-[A-Z]+)*-URLS?=")[^"]*(")/g, `$1${newAdUrl}$2`);
-            const isLiveSegment = line.includes(',live');
-            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!isLiveSegment || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
-                const segmentUrl = lines[i + 1];
-                if (!AdSegmentCache.has(segmentUrl)) {
-                    streamInfo.NumStrippedAdSegments++;
-                }
-                AdSegmentCache.set(segmentUrl, Date.now());
-                hasStrippedAdSegments = true;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && AdSegmentURLPatterns.some((p) => lines[i + 1].includes(p))) {
-                AdSegmentCache.set(lines[i + 1], Date.now());
-                hasStrippedAdSegments = true;
-                streamInfo.NumStrippedAdSegments++;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && isLiveSegment) {
-                liveSegments.push({ extinf: line, url: lines[i + 1] });
-            }
-            if (AdSignifiers.some((s) => line.includes(s))) {
-                hasStrippedAdSegments = true;
-            }
-        }
-        if (hasStrippedAdSegments) {
-            for (let i = 0; i < lines.length; i++) {
-                if (lines[i].startsWith('#EXT-X-TWITCH-PREFETCH:')) {
-                    lines[i] = '';
-                }
-            }
-        } else {
-            streamInfo.NumStrippedAdSegments = 0;
-        }
-        if (liveSegments.length > 0) {
-            streamInfo.RecoverySegments = liveSegments.slice(-6);
-            const seq = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
-            if (!isNaN(seq)) {
-                streamInfo.RecoveryStartSeq = seq + Math.max(0, liveSegments.length - streamInfo.RecoverySegments.length);
-            }
-        }
-        if (hasStrippedAdSegments && liveSegments.length === 0 && streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0) {
-            if (streamInfo.RecoveryStartSeq !== undefined) {
-                for (let j = 0; j < lines.length; j++) {
-                    if (lines[j].startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-                        lines[j] = '#EXT-X-MEDIA-SEQUENCE:' + streamInfo.RecoveryStartSeq;
-                        break;
-                    }
-                }
-            }
-            for (let j = 0; j < streamInfo.RecoverySegments.length; j++) {
-                lines.push(streamInfo.RecoverySegments[j].extinf);
-                lines.push(streamInfo.RecoverySegments[j].url);
-            }
-        }
-        streamInfo.IsStrippingAdSegments = hasStrippedAdSegments;
-        const now = Date.now();
-        AdSegmentCache.forEach((value, key, map) => {
-            if (value < now - 120000) {
-                map.delete(key);
-            }
-        });
-        return lines.join('\n');
-    }
-
-    function parseAttributes(str) {
-        if (!str) return {};
-        if (str.charCodeAt(0) === 35) {
-            const idx = str.indexOf(':');
-            if (idx !== -1) str = str.slice(idx + 1);
-        }
-        return Object.fromEntries(
-            str.split(/(?:^|,)((?:[^=]*)=(?:"[^"]*"|[^,]*))/)
-            .filter(Boolean)
-            .map(x => {
-                const idx = x.indexOf('=');
-                const key = x.substring(0, idx);
-                const value = x.substring(idx + 1);
-                const num = Number(value);
-                return [key, Number.isNaN(num) ? value.startsWith('"') ? JSON.parse(value) : value : num];
-            }));
-    }
-
-    function reset() { AdSegmentCache.clear(); }
-
-    return { hasAdTags, stripAdSegments, parseAttributes, reset };
+    // The shipped functions, in a real worker scope built from the shipped declareOptions and
+    // createStreamInfo. Nothing is copied, so this cannot fall behind the script again.
+    const scope = workerScope('vaft/vaft.user.js');
+    return {
+        hasAdTags: scope.hasAdTags,
+        stripAdSegments: scope.stripAdSegments,
+        parseAttributes: scope.parseAttributes,
+        streamInfo: scope.streamInfo,
+        reset: scope.reset
+    };
 })();
 
 // ============================================================
@@ -310,6 +220,9 @@ function compare(label, pixeltrisFn, ryanbrFn, iterations) {
     console.log(`  result:     ryanbr is ${speedup}`);
 }
 
+// The pixeltris copy reads a handful of fields; the shipped function expects the full 51-field
+// StreamInfo its own createStreamInfo() declares. Giving the shipped side a hand-written stub
+// would quietly change what it executes, which is the mistake this rewrite exists to undo.
 function makeStreamInfo() {
     return {
         NumStrippedAdSegments: 0,
@@ -348,7 +261,7 @@ compare(
 compare(
     'stripAdSegments (clean playlist)',
     () => { pixeltris.reset(); pixeltris.stripAdSegments(CLEAN_PLAYLIST, false, makeStreamInfo()); },
-    () => { ryanbr.reset(); ryanbr.stripAdSegments(CLEAN_PLAYLIST, false, makeStreamInfo()); },
+    () => { ryanbr.reset(); ryanbr.stripAdSegments(CLEAN_PLAYLIST, false, ryanbr.streamInfo()); },
     50000
 );
 
@@ -356,7 +269,7 @@ compare(
 compare(
     'stripAdSegments (ad playlist)',
     () => { pixeltris.reset(); pixeltris.stripAdSegments(AD_PLAYLIST, false, makeStreamInfo()); },
-    () => { ryanbr.reset(); ryanbr.stripAdSegments(AD_PLAYLIST, false, makeStreamInfo()); },
+    () => { ryanbr.reset(); ryanbr.stripAdSegments(AD_PLAYLIST, false, ryanbr.streamInfo()); },
     50000
 );
 
@@ -364,7 +277,7 @@ compare(
 compare(
     'stripAdSegments (SCTE-35 playlist)',
     () => { pixeltris.reset(); pixeltris.stripAdSegments(SCTE35_PLAYLIST, false, makeStreamInfo()); },
-    () => { ryanbr.reset(); ryanbr.stripAdSegments(SCTE35_PLAYLIST, false, makeStreamInfo()); },
+    () => { ryanbr.reset(); ryanbr.stripAdSegments(SCTE35_PLAYLIST, false, ryanbr.streamInfo()); },
     50000
 );
 
@@ -404,7 +317,7 @@ compare(
     () => {
         ryanbr.reset();
         if (ryanbr.hasAdTags(AD_PLAYLIST)) {
-            ryanbr.stripAdSegments(AD_PLAYLIST, false, makeStreamInfo());
+            ryanbr.stripAdSegments(AD_PLAYLIST, false, ryanbr.streamInfo());
         }
     },
     50000

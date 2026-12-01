@@ -107,6 +107,7 @@ Upstream attribution (TTV-AB versions, issue numbers) belongs in **comments, not
 
 Two test suites run in CI alongside that, both dependency-free (`node tests/<file>`, ~0.08s for both):
 - `tests/test.js` — the older suite. Keeps its **own copies** of the functions under test, so a copy can drift from the script that ships; `tests/benchmark.js` is its perf harness.
+- `tests/benchmark.js` — the perf harness. It loads the shipped functions through `extract.js`'s shared `workerScope()`, so it cannot drift; it previously kept its own copy and spent 65 versions measuring a function that no longer existed. The `pixeltris` side is a frozen copy on purpose (upstream is archived). Current: the full ad cycle is ~8.8µs per poll, 1.37x the baseline — tens of microseconds per second in practice, so the hot path is not worth optimising. `test-shipped.js` asserts the harness still extracts rather than copies.
 - `tests/test-shipped.js` — loads function text out of the real scripts via `tests/extract.js` (slices `    function NAME(` through the first `    }`), so it cannot pass against a stale copy. Also asserts the helpers ported verbatim stay byte-identical across all four vaft files, and guards `test.js`'s copied `AdSignifiers` against `declareOptions`. Add tests for new helpers here, not to the copies.
 
 Byte-identical parity is **not** an invariant for pre-existing functions: the uBlock variants carry trimmed comments and log text, and the testing scripts may diverge outright.

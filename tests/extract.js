@@ -43,4 +43,26 @@ function load(sources, names, prelude) {
     return new Function(body)();
 }
 
-module.exports = { ROOT, read, extractFunction, load };
+// A real worker scope for the functions that run inside the Web Worker blob. The shipped
+// declareOptions supplies every binding they read (signifiers, URL patterns, the regexes, the
+// cache) and the shipped createStreamInfo supplies the StreamInfo shape, so nothing is copied and
+// nothing can drift. Shared by test-shipped.js and benchmark.js — benchmark.js used to carry its
+// own hand-reduced copy, which had rotted 65 versions behind the script it claimed to measure.
+function workerScope(script) {
+    const names = ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments', 'parseAttributes'];
+    const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
+        + names.map((n) => extractFunction(script, n)).join('\n')
+        + '\ndeclareOptions(__opts);'
+        + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
+        + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
+        + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
+        + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments;'
+        + '\nreturn { stripAdSegments, hasAdTags, parseAttributes, createStreamInfo,'
+        + '\n         cache: AdSegmentCache, signifiers: AdSignifiers };';
+    const scope = new Function(body)();
+    scope.streamInfo = () => scope.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
+    scope.reset = () => scope.cache.clear();
+    return scope;
+}
+
+module.exports = { ROOT, read, extractFunction, load, workerScope };

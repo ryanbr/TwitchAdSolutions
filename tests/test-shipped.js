@@ -6,7 +6,7 @@
 // the synced pairs stay byte-identical and that test.js's copied constants still match the
 // scripts. Covers the helpers added or changed in v68.5.4 - v68.5.12.
 const assert = require('assert');
-const { read, extractFunction, load } = require('./extract.js');
+const { read, extractFunction, load, workerScope: makeWorkerScope } = require('./extract.js');
 
 let passed = 0;
 let failed = 0;
@@ -184,20 +184,9 @@ console.log('--- getPlayerVideoElement (shipped) ---');
 // function reads (signifiers, URL patterns, the regexes, the cache), and the shipped
 // createStreamInfo supplies the StreamInfo shape. Nothing here is copied, so nothing can drift.
 console.log('--- stripAdSegments (shipped, real worker scope) ---');
-function workerScope() {
-    const names = ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments'];
-    const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
-        + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
-        + '\ndeclareOptions(__opts);'
-        + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
-        + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
-        + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
-        + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments;'
-        + '\nreturn { stripAdSegments, createStreamInfo, cache: AdSegmentCache, signifiers: AdSignifiers };';
-    const scope = new Function(body)();
-    scope.streamInfo = () => scope.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
-    return scope;
-}
+// Shared with benchmark.js — see extract.js. Keeping one definition is the point: the old
+// benchmark had its own copy and measured a function 65 versions out of date.
+function workerScope() { return makeWorkerScope(VAFT[0]); }
 const LIVE = (n) => '#EXTINF:2.000,live\nlive' + n + '.ts';
 const AD = (n) => '#EXTINF:2.000,\nad' + n + '.ts';
 
@@ -831,6 +820,32 @@ function parity(files, names, group) {
 // ============================================================
 // Drift guard: constants test.js copies must match the scripts
 // ============================================================
+// The benchmark used to carry its own copy of the hot path and silently fell 65 versions
+// behind, so its numbers described a function that no longer existed. It now extracts from the
+// script; this makes sure nobody reintroduces a local copy. The pixeltris baseline copy stays —
+// upstream is archived, so that one is a fixed reference, not drift.
+function benchmarkGuard() {
+    check('benchmark: measures the shipped hot path, not a copy', () => {
+        const b = read('tests/benchmark.js');
+        assert.ok(b.includes("require('./extract.js')"),
+            'benchmark.js must load the shipped functions through extract.js');
+        assert.ok(b.includes("workerScope('vaft/vaft.user.js')"),
+            'benchmark.js must build its scope from the shipped script');
+        const copies = (b.match(/function stripAdSegments\(/g) || []).length;
+        assert.strictEqual(copies, 1,
+            'benchmark.js should define exactly one stripAdSegments (the frozen pixeltris '
+            + 'baseline); a second one means the shipped side was copied again');
+        assert.ok(!/ryanbr\.stripAdSegments\([A-Z_]+, false, makeStreamInfo\(\)\)/.test(b),
+            'the shipped side must use its own createStreamInfo, not a hand-written stub');
+    });
+    check('workerScope lives in extract.js and is shared', () => {
+        assert.ok(read('tests/extract.js').includes('function workerScope('),
+            'workerScope must be defined once, in extract.js');
+        assert.ok(!/^function workerScope\(\) \{$/m.test(read('tests/test-shipped.js')),
+            'test-shipped.js must not redefine workerScope');
+    });
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -1490,6 +1505,7 @@ asyncChecks.then(() => {
     tabFocusIntent();
     postReloadResume();
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
+    benchmarkGuard();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Tests
+- **`tests/benchmark.js` now measures the shipped hot path.** It carried its own copy of `stripAdSegments` — 80 lines against the script's 204, with no `EXT-X-PRELOAD-HINT` handling, no recovery replay and no cache prune — and its header still said "ryanbr v51" while the script was at v116. Every number it printed described a function that had not existed for 65 versions. A benchmark measuring a stale copy is worse than none, because it answers confidently.
+
+  It now loads the shipped functions through `extract.js`, using the same `workerScope()` that `test-shipped.js` uses; that helper moved into `extract.js` so there is one definition rather than two. The pixeltris side stays a frozen copy deliberately — upstream is archived, so it is a fixed baseline, not drift. Two assertions in `test-shipped.js` guard it: the benchmark must load through `extract.js` and must define exactly one `stripAdSegments` (the baseline), and `workerScope` must not be redefined.
+
+  **Measured on the shipped code:** the full ad cycle (`hasAdTags` + `stripAdSegments`) runs at ~114k ops/s, i.e. **~8.8µs per m3u8 poll**, 1.37x slower than the pixeltris baseline. At a few polls a second that is tens of microseconds per second — roughly 0.004% of a core — and the gap buys the extra signifiers, URL patterns, caching and recovery segments. So there is nothing here worth optimising, which is now a measurement rather than an assumption. `parseAttributes` is at parity and ~1000x faster on null input, where the baseline throws.
+
 ## v68.5.30 (2026-12-01)
 
 ### Changed
