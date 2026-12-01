@@ -850,8 +850,26 @@ function playlistUris() {
     // Promoted to release in v68.5.22, so every vaft file must now carry it — and carry the
     // SAME text, since the scheme guard is the whole safety argument.
     const ALL = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
-                 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
-    check('uris: the helper is identical in all four vaft files', () => {
+                 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].concat(VSN);
+    check('uris: video-swap-new wraps all three of its foreign-playlist sites', () => {
+        // It has one vaft does not: it serves a BACKUP MASTER to the player, so that master's
+        // own usher URL has to be remembered to serve as the base.
+        for (const f of VSN) {
+            const src = read(f);
+            assert.ok(src.includes('absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url)'),
+                f + ': a media-playlist site is unwrapped');
+            assert.strictEqual((src.match(/absolutizePlaylistUris\(await streamM3u8Response\.text\(\), streamM3u8Url\)/g) || []).length, 2,
+                f + ': expected both media sites wrapped');
+            assert.ok(src.includes('BackupEncodingsUrl: null,'), f + ': base not declared in createStreamInfo');
+            assert.ok(src.includes('streamInfo.BackupEncodingsUrl = urlInfo.href;'), f + ': base never stored');
+            assert.ok(src.includes("const servedBase = streamInfo.BackupEncodings ? (streamInfo.BackupEncodingsUrl || '') : '';"),
+                f + ': the served master does not pick its base per branch');
+            // The primary's own master must NOT be rewritten — the player resolves it against
+            // this very request, so a rewrite could only introduce a difference.
+            assert.ok(!/absolutizePlaylistUris\(streamInfo\.Encodings/.test(src), f + ': rewrites the primary master');
+        }
+    });
+    check('uris: the helper is identical in all seven files that carry it', () => {
         const first = extractFunction(ALL[0], 'absolutizePlaylistUris');
         assert.ok(/return uri;/.test(first), 'scheme guard missing from the shipped helper');
         for (const f of ALL) {

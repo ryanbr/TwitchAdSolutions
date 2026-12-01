@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 59;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 60;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -87,6 +87,7 @@ twitch-videoad.js text/javascript
             ChannelName: channelName,
             LastSeenAt: Date.now(),
             UsherParams: usherParams,
+            BackupEncodingsUrl: null,// usher URL the backup master came from — the base for resolving its relative URIs
             Urls: new Map(),
             RequestedAds: new Set(),
             Encodings: null,
@@ -261,6 +262,7 @@ twitch-videoad.js text/javascript
                     ${getWasmWorkerJs.toString()}
                     ${getServerTimeFromM3u8.toString()}
                     ${replaceServerTimeInM3u8.toString()}
+                    ${absolutizePlaylistUris.toString()}
                     ${getStreamUrlForResolution.toString()}
                     ${updateAdblockBannerForStream.toString()}
                     ${pruneStreamInfos.toString()}
@@ -477,7 +479,7 @@ twitch-videoad.js text/javascript
                 const streamM3u8Url = getStreamUrlForResolution(streamInfo.BackupEncodings, resolutionInfo);
                 const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Cached backup variant fetch');
                 if (streamM3u8Response.status === 200) {
-                    return await streamM3u8Response.text();
+                    return absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                 }
             } catch {}
         }
@@ -529,7 +531,7 @@ twitch-videoad.js text/javascript
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, resolutionInfo);
                             const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status === 200) {
-                                const backTextStr = await streamM3u8Response.text();
+                                const backTextStr = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                                 if ((!hasAdTags(backTextStr) && (SimulatedAdsDepth == 0 || i >= SimulatedAdsDepth - 1)) || i >= playerTypes.length - 1) {
                                     result = backTextStr;
                                     backupPlayerTypeInfo = ' (' + playerType + ')';
@@ -565,6 +567,7 @@ twitch-videoad.js text/javascript
                                         encodingsM3u8 = normalLines.join('\n');
                                     }
                                     streamInfo.BackupEncodings = encodingsM3u8;
+                                    streamInfo.BackupEncodingsUrl = urlInfo.href;
                                     setStreamInfoUrls(streamInfo, encodingsM3u8);
                                 }
                             }
@@ -873,6 +876,7 @@ twitch-videoad.js text/javascript
                             streamInfo.EarlyReloadTriggered = false;
                             streamInfo.IsMovingOffBackupEncodings = true;
                             streamInfo.BackupEncodings = null;
+                            streamInfo.BackupEncodingsUrl = null;
                             streamInfo.BackupEncodingsStatus?.clear?.();
                             streamInfo.BackupEncodingsPlayerTypeIndex = -1;
                             streamInfo.CleanPlaylistCount = 0;
@@ -1056,7 +1060,12 @@ twitch-videoad.js text/javascript
                             }
                         }
                         streamInfo.IsMovingOffBackupEncodings = false;
-                        resolve(new Response(replaceServerTimeInM3u8(streamInfo.BackupEncodings ? streamInfo.BackupEncodings : streamInfo.Encodings, serverTime)));
+                        const servedMaster = streamInfo.BackupEncodings ? streamInfo.BackupEncodings : streamInfo.Encodings;
+                        // Only the BACKUP master is foreign. The primary's own master is resolved
+                        // by the player against this very request, so rewriting it could only
+                        // introduce a difference — passing '' makes the helper a no-op there.
+                        const servedBase = streamInfo.BackupEncodings ? (streamInfo.BackupEncodingsUrl || '') : '';
+                        resolve(new Response(replaceServerTimeInM3u8(absolutizePlaylistUris(servedMaster, servedBase), serverTime)));
                     });
                 }
             }
@@ -1136,6 +1145,47 @@ twitch-videoad.js text/javascript
             }
         }
         return out;
+    }
+    // A backup playlist belongs to a DIFFERENT session: when its text is handed to the player as
+    // the response to the player's own media-playlist request, any relative URI in it resolves
+    // against that original request's base — the wrong host and path — and the segments silently
+    // 404. Twitch currently serves absolute segment URLs, so this is latent rather than live, but
+    // #EXT-X-MAP on fragmented-MP4 renditions is exactly where a relative URI would appear.
+    // Mirrors chardido/twizen-adblock (absolute()/absMap()), including the guard that matters:
+    // anything that already carries a scheme is returned as the SAME STRING, never re-parsed.
+    // new URL(absolute).href can normalise percent-encoding, and Twitch segment URLs carry long
+    // signed tokens, so re-encoding a working URL would be the one way this could break playback.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    function absolutizePlaylistUris(textStr, baseUrl) {
+        if (typeof textStr !== 'string' || !textStr || typeof baseUrl !== 'string' || !baseUrl) { return textStr; }
+        const hasScheme = /^[a-z][a-z0-9+.-]*:/i;
+        const resolve = (uri) => {
+            if (!uri || hasScheme.test(uri)) { return uri; }
+            try { return new URL(uri, baseUrl).href; } catch { return uri; }
+        };
+        let rewritten = 0;
+        const lines = textStr.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (!line) { continue; }
+            if (line.charCodeAt(0) === 35) { // '#'
+                // Attribute URIs: EXT-X-MAP, EXT-X-PART, EXT-X-PRELOAD-HINT, EXT-X-KEY.
+                if (line.indexOf('URI="') === -1) { continue; }
+                const next = line.replace(/URI="([^"]*)"/, (m, uri) => {
+                    const abs = resolve(uri);
+                    return abs === uri ? m : 'URI="' + abs + '"';
+                });
+                if (next !== line) { lines[i] = next; rewritten++; }
+                continue;
+            }
+            const trimmed = line.trim();
+            if (!trimmed) { continue; }
+            const abs = resolve(trimmed);
+            if (abs !== trimmed) { lines[i] = abs; rewritten++; }
+        }
+        if (rewritten === 0) { return textStr; }// identity for the all-absolute case Twitch serves today
+        console.log('[AD DEBUG] Backup playlist had ' + rewritten + ' relative URI(s) — resolved against the backup\'s own base, which the player would otherwise have resolved against the primary request');
+        return lines.join('\n');
     }
     function getStreamUrlForResolution(encodingsM3u8, resolutionInfo) {
         const encodingsLines = encodingsM3u8.split(/\r?\n/);

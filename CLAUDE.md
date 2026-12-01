@@ -6,6 +6,8 @@ Fork of pixeltris/TwitchAdSolutions (archived). Remote `origin` = pixeltris, rem
 
 Functions serialized via `.toString()` into the Web Worker blob CANNOT reference outer-scope variables. This includes: `processM3U8`, `stripAdSegments`, `hookWorkerFetch`, `getAccessToken`, `gqlRequest`, `hasAdTags`, `getMatchedAdSignifiers`, `notifyAdComplete`, `getStreamUrlForResolution`, `parseAttributes`, `getServerTimeFromM3u8`, `replaceServerTimeInM3u8`, `pruneStreamInfos`, `createStreamInfo`, `getWasmWorkerJs`, `videoCodecFamily`, `removeClientSideAdSlotMarkers`, `fetchWithTimeout`, `absolutizePlaylistUris`.
 
+`absolutizePlaylistUris` has to wrap **every** place a foreign playlist's text reaches the player. vaft has one such site (the backup variant fetch); video-swap-new has **three** â€” the backup variant fetch, the cached-backup shortcut, and the served backup **master**, which vaft never does. The backup master's base is `streamInfo.BackupEncodingsUrl`, stored beside `BackupEncodings`. The primary's own master is deliberately not rewritten: the player resolves it against that very request, so a rewrite could only introduce a difference.
+
 - Declare variables in `declareOptions()` (also serialized) or in the inline blob template literal
 - To pass window-scope values to the worker, inject after `declareOptions(self)`: e.g. `ReloadPlayerAfterAd = ${ReloadPlayerAfterAd};`
 - Regex hoisting or referencing outer-scope variables from these functions causes `ReferenceError`
@@ -33,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.22/108, video-swap-new 1.91/59, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 695.0.0/695, video-swap-new -/625.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.22/108, video-swap-new 1.92/60, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 695.0.0/695, video-swap-new -/626.
 
 ## localStorage Config
 

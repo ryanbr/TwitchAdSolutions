@@ -1,5 +1,12 @@
 ## Unreleased
 
+## video-swap-new 1.92 (2026-12-01)
+
+### Fixed
+- **Relative URIs in a foreign playlist are resolved against their own base** — the same fix as vaft v68.5.22, but video-swap-new needed **three** sites where vaft needed one, which is why it was held back rather than copied: the backup variant fetch, the cached-backup shortcut that returns a previously fetched backup playlist, and — the one vaft has no equivalent for — the **backup master**, which video-swap-new serves to the player directly. That last one needed the master's own usher URL remembered (`streamInfo.BackupEncodingsUrl`, declared in `createStreamInfo` and cleared alongside `BackupEncodings`), since only the text was being kept.
+
+  The primary's own master is deliberately left alone: the player resolves it against that very request, so rewriting it could only introduce a difference. The base is therefore chosen per branch, and a test asserts the primary master is never passed through the helper. The helper itself is byte-identical across all seven files that now carry it.
+
 ## v68.5.22 (2026-12-01)
 
 ### Fixed
