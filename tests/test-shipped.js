@@ -88,6 +88,24 @@ console.log('--- removeClientSideAdSlotMarkers (shipped) ---');
         assert.strictEqual(strip(null), null);
         assert.strictEqual(strip(undefined), undefined);
     });
+    check('logging is bounded over a long session, not periodic', () => {
+        // The bug this pins (2026-12-01): a once-per-30s dedupe looked fine in review but
+        // produced two lines a minute forever, because the marker is present on playlists for
+        // minutes at a time rather than only during an ad slot. Counter-based logging cannot
+        // trickle — the line count is a function of the number removed, not of elapsed time.
+        const withLogs = load([extractFunction(VAFT[0], 'removeClientSideAdSlotMarkers')],
+            ['removeClientSideAdSlotMarkers', '__logs'],
+            'const logged = [];\nconst console = { log: (m) => logged.push(m) };\nfunction __logs() { return logged; }');
+        const one = '#EXT-X-DATERANGE:CLASS="twitch-maf-ad"\n#EXTINF:2.0,live\ns.ts\n';
+        for (let i = 0; i < 120; i++) { withLogs.removeClientSideAdSlotMarkers(one); }
+        const lines = withLogs.__logs();
+        // first + the 50th + the 100th = 3, not 120 and not a per-30s trickle.
+        assert.strictEqual(lines.length, 3, 'logged ' + lines.length + ' lines for 120 removals');
+        assert.match(lines[0], /1 removed this session/);
+        assert.match(lines[2], /100 removed this session/);
+        // And no TTV-AB attribution in user-facing output; it stays in the comments.
+        for (const l of lines) { assert.ok(!/TTV-AB/.test(l), 'log still carries an upstream reference'); }
+    });
 }
 
 // ============================================================

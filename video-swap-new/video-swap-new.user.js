@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.90
+// @version      1.91
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 58;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 59;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1124,7 +1124,7 @@
             return await realFetch(url, { signal: controller.signal });
         } catch (err) {
             if (timedOut) {
-                console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source (mirrors TTV-AB 23.0.2)');
+                console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source');
             }
             throw err;
         } finally {
@@ -1143,12 +1143,17 @@
             return '';
         });
         if (removed > 0) {
-            // Deduped to once per 30s: the marker is re-served on every poll for the slot's
-            // duration. Function property, not an outer-scope variable — this runs in the worker.
-            const now = Date.now();
-            if (!removeClientSideAdSlotMarkers.lastLoggedAt || now - removeClientSideAdSlotMarkers.lastLoggedAt > 30000) {
-                removeClientSideAdSlotMarkers.lastLoggedAt = now;
-                console.log('[AD DEBUG] Removed ' + removed + ' twitch-maf-ad DATERANGE marker(s) from the media playlist — stops Twitch shrinking the stream into a corner beside a blank ad area (mirrors TTV-AB 28.0.0 / TTV-AB#108)');
+            // First, then every 50th, with the running total — the same shape as
+            // countCsaiRequest. This replaces a once-per-30s dedupe written on the assumption
+            // that the marker only appears for an ad slot's duration. Field logs (2026-12-01)
+            // show it present on playlists for minutes at a time, including well outside any
+            // detected break, so a time-based window produced an unbounded two-lines-a-minute
+            // trickle while hiding the only interesting number: how many there actually are.
+            // Function property, not an outer-scope variable — this runs in the worker.
+            const before = removeClientSideAdSlotMarkers.count || 0;
+            const total = (removeClientSideAdSlotMarkers.count = before + removed);
+            if (before === 0 || Math.floor(before / 50) !== Math.floor(total / 50)) {
+                console.log('[AD DEBUG] Removed ' + removed + ' twitch-maf-ad DATERANGE marker(s) from the media playlist — stops Twitch shrinking the stream into a corner beside a blank ad area | ' + total + ' removed this session');
             }
         }
         return out;

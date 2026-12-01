@@ -33,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.20/106, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 694.0.0/694, video-swap-new -/624.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.21/107, video-swap-new 1.91/59, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 695.0.0/695, video-swap-new -/625.
 
 ## localStorage Config
 
@@ -88,6 +88,10 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 ## Debug Logging
 
 All logs use `[AD DEBUG]` prefix. Logs in `.toString()` functions must use `console.log` directly. Some logs are deduped (once per ad break or once per page load) to prevent console spam.
+
+Prefer **counter-based** dedupe (first, then every Nth, with the running total) over a time window for anything that can recur indefinitely. A time window silently becomes a permanent trickle if the condition lasts longer than assumed â€” which is what happened to the `twitch-maf-ad` line, whose 30s window was written believing the marker only appears for an ad slot's duration (field logs show minutes, outside breaks included). `tests/test-shipped.js` asserts that 120 removals produce 3 lines rather than a per-interval drip.
+
+Upstream attribution (TTV-AB versions, issue numbers) belongs in **comments, not console output**: it is provenance for maintainers and noise for users. A test asserts no `[AD DEBUG]` line carries it.
 
 ## Validation
 

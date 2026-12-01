@@ -1,5 +1,13 @@
 ## Unreleased
 
+## v68.5.21 / video-swap-new 1.91 (2026-12-01)
+
+### Fixed
+- **The `twitch-maf-ad` removal log no longer trickles forever** — it was deduped to once per 30s, written on the assumption (stated in its own comment) that the marker is only served for an ad slot's duration. A field log shows otherwise: five lines *before* any `Ad detected`, so over two minutes of marker presence outside a break, then eight more after an end-of-break reload. A time window against an open-ended condition is a permanent two-lines-a-minute drip that also hides the one useful number. It now logs the first removal and every fiftieth with the running total, the same shape as the CSAI request counter. A test pins it: 120 removals produce 3 lines.
+
+### Changed
+- **Upstream attribution removed from console output** — four `[AD DEBUG]` lines carried `(mirrors TTV-AB …)` tails (the fetch timeout, this marker removal, the post-break wedge, the in-ad gap seek). That belongs in comments, where it tells a maintainer where a fix came from, not in a user's console, where it is noise on an already long line. All 50 code comments keep it; a test asserts no log line does.
+
 ### Fixed (testing scripts)
 - **The testing scripts were dropping the first attribute of every `STREAM-INF` line** — their `parseAttributes` copy had lost the `#TAG:` normalization the release pair has, while two callers pass a whole playlist line (the `ResolutionList` build and `getStreamUrlForResolution`). The leading `#EXT-X-STREAM-INF:` was folded into the first attribute's *key*, so that attribute was silently unreachable — a mangled key just never matches a lookup. Harmless only as long as Twitch keeps an attribute vaft ignores (`BANDWIDTH`) in first position; with `CODECS` first, `Codecs` would read empty and the whole codec-aware backup selection would degrade to `unknown` family. Release's version is now in all four files, byte-identical.
 - This is the drift the parity assertion flagged this morning and I dismissed as a legitimate release/testing divergence. It wasn't, and `parseAttributes` is back in that list. Found while writing tests for the change below, which failed because every test variant classified as codec family `unknown`.
