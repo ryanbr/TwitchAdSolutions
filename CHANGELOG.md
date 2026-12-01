@@ -1,5 +1,19 @@
 ## Unreleased
 
+## v68.5.36 (2026-12-02)
+
+### Fixed
+- **v68.5.34 broke playback on any ad break. Five functions were called from worker scope without being serialized into the worker blob.** `getDeclaredAdWindow` and `getPlaylistEdgeMs` (v68.5.34) plus `redactPlaylistForCapture`, `capturePlaylistPoll` and `capturePostPoll` (v68.5.32/35) were all absent from the blob's `${fn.toString()}` list while being called from inside `processM3U8`.
+
+  The failure is exactly what the rule at the top of CLAUDE.md warns about, and it is severe: `getDeclaredAdWindow` is called at the ad-detect site **before** the `Ad detected` log, so the first ad-laden poll threw `ReferenceError` inside the worker, `processM3U8` died, the player received no playlist, and the user got a loading screen followed by Twitch error **#2000 (network error)**. The `IVS WASM worker error: RuntimeError` traps in the field log were **downstream of our own broken fetch hook**, not Amazon-side instability — a diagnosis this changelog got backwards across three separate replies before the reporter said plainly that v68.5.33 was fine and v68.5.34 was not.
+
+  The v68.5.32/35 capture functions had the same defect, latent: they are only called when `twitchAdSolutions_capturePlaylists` is on, so nobody reached them.
+
+### Tests
+- **Why this slipped through, precisely.** `getDeclaredAdWindow` and `getPlaylistEdgeMs` both had behavioural tests, and those evaluate an extracted function in a bare scope — which is why a stray *variable* read would have been caught instantly (a mutation adding one fails three tests with `isActivelyStrippingAds is not defined`, the real error shape). What had no test was the **caller**: `processM3U8`, the one function in the worker path that this suite has never covered, as CLAUDE.md already noted. A missing callee is invisible until the code path runs, and nothing ran it.
+- **Worker-blob closure.** Nothing caught this: acorn parses the file happily because the identifiers are syntactically valid, and `test-shipped.js` builds its own scopes from explicit `extractFunction` lists, so it never inspected what the blob actually contains. The suite now computes the transitive closure — for every function in the blob's list, any identifier it calls that is also a top-level function in the file must itself be in that list. Removing either `getDeclaredAdWindow` or `redactPlaylistForCapture` from the list reproduces the shipped bug and fails. It is breadth-first, so one run names every missing link rather than one per iteration, and it runs for all four vaft files and all three video-swap-new files.
+- **The blob now gets evaluated.** Two further guards on the same rule: the blob's function set is concatenated and evaluated, proving it is valid as a unit with every name resolving (listing a function that does not exist fails it), and no serialized function may read a top-level `const` or `let` — the other half of the CLAUDE.md rule, which the closure check cannot see. That second guard currently passes everywhere, so the variable half of the rule is not being violated today.
+
 ## v68.5.35 (2026-12-01)
 
 ### Fixed

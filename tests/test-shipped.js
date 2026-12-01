@@ -1402,6 +1402,118 @@ function hiddenPageGuards() {
 // rots: the vaft figure was 4 short and the video-swap-new figure 1 short by the time anyone
 // checked, and the vsn one had drifted before today. Either the number is enforced or it should
 // not be written down.
+// ---------------------------------------------------------------------------
+// Worker-blob closure. THE bug class this repo warns about first, and v68.5.34 shipped it: five
+// functions were called from worker-scope code while absent from the blob's ${fn.toString()} list,
+// so the first ad-laden poll threw ReferenceError inside processM3U8, the player received no
+// playlist, and the user got a loading screen and Twitch error #2000. The IVS WASM traps in that
+// log were downstream of our own broken fetch hook.
+//
+// Nothing caught it: acorn parses the file fine (the identifiers are valid), and test-shipped.js
+// builds its own scopes with explicit extractFunction lists, so it never checked what the BLOB
+// contains. This computes the transitive closure instead — every function reachable from a
+// serialized function must itself be serialized.
+function workerBlobClosure() {
+    const declaredNames = (src) => {
+        const out = [];
+        const re = /^    (?:async )?function ([A-Za-z_][A-Za-z0-9_]*)\(/gm;
+        let m;
+        while ((m = re.exec(src)) !== null) { out.push(m[1]); }
+        return out;
+    };
+    const blobList = (src) => {
+        const out = [];
+        const re = /\$\{([A-Za-z_][A-Za-z0-9_]*)\.toString\(\)\}/g;
+        let m;
+        while ((m = re.exec(src)) !== null) { out.push(m[1]); }
+        return out;
+    };
+
+    for (const f of VAFT.concat(VSN)) {
+        check(f + ': every function reachable from the worker blob is serialized into it', () => {
+            const src = read(f);
+            const declared = new Set(declaredNames(src));
+            const listed = blobList(src);
+            assert.ok(listed.length > 5, f + ': blob function list not found (' + listed.length + ')');
+            const inBlob = new Set(listed);
+            const missing = [];
+            // Breadth-first, so one run names everything missing rather than one link per run:
+            // a function reached only through another missing one still gets reported.
+            const queue = listed.slice();
+            const seen = new Set(listed);
+            while (queue.length) {
+                const name = queue.shift();
+                let body;
+                try { body = extractFunction(f, name); } catch { continue; }
+                // Identifiers this function calls that are themselves top-level functions here.
+                // Anything not in the blob is a ReferenceError at playlist time — invisible to
+                // acorn and to every other test in this file.
+                const ids = body.match(/\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()/g) || [];
+                for (const id of new Set(ids)) {
+                    if (id === name || !declared.has(id)) { continue; }
+                    if (!inBlob.has(id)) { missing.push(name + ' -> ' + id); }
+                    if (!seen.has(id)) { seen.add(id); queue.push(id); }
+                }
+            }
+            assert.deepStrictEqual(missing, [],
+                f + ': called from the worker but not serialized into the blob — '
+                  + missing.join(', '));
+        });
+    }
+}
+
+// The blob is assembled by concatenating these functions' source. Evaluate that concatenation:
+// it proves the set is syntactically valid as a unit and that every name resolves, which the
+// text-level closure check above cannot see. Nothing had ever evaluated the blob.
+function workerBlobEvaluates() {
+    for (const f of VAFT.concat(VSN)) {
+        check(f + ': the blob function set evaluates and every name resolves', () => {
+            const src = read(f);
+            const listed = [...src.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\.toString\(\)\}/g)]
+                .map((m) => m[1]);
+            assert.ok(listed.length > 5, f + ': blob function list not found');
+            const bodies = listed.map((n) => extractFunction(f, n)).join('\n');
+            const probe = new Function('self', 'postMessage', 'Response', 'Request', 'Headers',
+                                       'location', 'console',
+                bodies + '\nreturn {' + listed.map((n) => n + ": typeof " + n).join(', ') + '};');
+            const kinds = probe({}, () => {}, class {}, class {}, class {}, { href: '' },
+                                { log: () => {} });
+            const bad = Object.entries(kinds).filter(([, v]) => v !== 'function').map(([k]) => k);
+            assert.deepStrictEqual(bad, [], f + ': not resolving as functions in the blob: ' + bad);
+        });
+    }
+}
+
+// The other half of the same rule, which the closure check does not cover: a serialized function
+// must not reach for a top-level CONST or LET either. Those are not in the worker's scope, and
+// the failure is the same ReferenceError at playlist time.
+function workerBlobVariables() {
+    for (const f of VAFT.concat(VSN)) {
+        check(f + ': no serialized function reads a main-scope const or let', () => {
+            const src = read(f);
+            const listed = [...src.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\.toString\(\)\}/g)]
+                .map((m) => m[1]);
+            // Top-level declarations only — 4-space indent, i.e. outside any function body.
+            const topLevel = [...src.matchAll(/^    (?:const|let) ([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)]
+                .map((m) => m[1]);
+            const offenders = [];
+            for (const name of listed) {
+                let body;
+                try { body = extractFunction(f, name); } catch { continue; }
+                for (const v of new Set(topLevel)) {
+                    if (!new RegExp('\\b' + v + '\\b').test(body)) { continue; }
+                    // A same-named local shadows it, so that is not an outer-scope read.
+                    if (new RegExp('(?:const|let|var)\\s+' + v + '\\b').test(body)) { continue; }
+                    if (new RegExp('\\(\\s*(?:[A-Za-z0-9_,\\s]*,)?\\s*' + v + '\\b').test(body)) { continue; }
+                    offenders.push(name + ' -> ' + v);
+                }
+            }
+            assert.deepStrictEqual(offenders, [],
+                f + ': serialized functions reading main-scope variables: ' + offenders.join(', '));
+        });
+    }
+}
+
 function streamInfoFieldCounts() {
     check('createStreamInfo: the field counts in CLAUDE.md are correct', () => {
         const doc = read('CLAUDE.md');
@@ -2086,6 +2198,9 @@ asyncChecks.then(() => {
     playlistCapture();
     declaredAdDuration();
     hiddenPageGuards();
+    workerBlobClosure();
+    workerBlobEvaluates();
+    workerBlobVariables();
     streamInfoFieldCounts();
     benchmarkGuard();
     driftGuard();

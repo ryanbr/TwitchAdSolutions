@@ -4,9 +4,13 @@ Fork of pixeltris/TwitchAdSolutions (archived). Remote `origin` = pixeltris, rem
 
 ## Worker Blob Serialization (CRITICAL)
 
-Functions serialized via `.toString()` into the Web Worker blob CANNOT reference outer-scope variables. This includes: `processM3U8`, `stripAdSegments`, `hookWorkerFetch`, `getAccessToken`, `gqlRequest`, `hasAdTags`, `getMatchedAdSignifiers`, `notifyAdComplete`, `getStreamUrlForResolution`, `parseAttributes`, `getServerTimeFromM3u8`, `replaceServerTimeInM3u8`, `pruneStreamInfos`, `createStreamInfo`, `getWasmWorkerJs`, `videoCodecFamily`, `removeClientSideAdSlotMarkers`, `fetchWithTimeout`, `absolutizePlaylistUris`, `redactPlaylistForCapture`, `capturePlaylistPoll`.
+Functions serialized via `.toString()` into the Web Worker blob CANNOT reference outer-scope variables. This includes: `processM3U8`, `stripAdSegments`, `hookWorkerFetch`, `getAccessToken`, `gqlRequest`, `hasAdTags`, `getMatchedAdSignifiers`, `notifyAdComplete`, `getStreamUrlForResolution`, `parseAttributes`, `getServerTimeFromM3u8`, `replaceServerTimeInM3u8`, `pruneStreamInfos`, `createStreamInfo`, `getWasmWorkerJs`, `videoCodecFamily`, `removeClientSideAdSlotMarkers`, `fetchWithTimeout`, `absolutizePlaylistUris`, `redactPlaylistForCapture`, `capturePlaylistPoll`, `capturePostPoll`, `getDeclaredAdWindow`, `getPlaylistEdgeMs`.
 
 `absolutizePlaylistUris` has to wrap **every** place a foreign playlist's text reaches the player. vaft has one such site (the backup variant fetch); video-swap-new has **three** — the backup variant fetch, the cached-backup shortcut, and the served backup **master**, which vaft never does. The backup master's base is `streamInfo.BackupEncodingsUrl`, stored beside `BackupEncodings`. The primary's own master is deliberately not rewritten: the player resolves it against that very request, so a rewrite could only introduce a difference.
+
+**Adding a function to this list is not optional and not cosmetic.** v68.5.34 called `getDeclaredAdWindow` from `processM3U8` without adding it to the blob's `${fn.toString()}` list: the first ad-laden poll threw `ReferenceError` inside the worker, the player got no playlist, and users saw a loading screen then Twitch error **#2000**. The IVS `RuntimeError` traps that followed were caused by our broken fetch hook, and were misread as Amazon-side instability for three rounds of analysis. `acorn` cannot see this — the identifier is valid JavaScript — and a comment saying "serialized into the worker blob" does not serialize anything. `tests/test-shipped.js` now guards all three ways this can fail: the blob's transitive closure (a serialized function calling an unserialized one), the blob evaluating as a unit with every name resolving, and no serialized function reading a top-level `const`/`let`.
+
+Worth knowing why the v68.5.34 break was invisible: both new helpers *had* behavioural tests, and those evaluate an extracted function in a bare scope, so a stray variable read fails loudly. The untested thing was the **caller** — `processM3U8`, the one function in the worker path with no tests. A missing callee cannot be seen until the path runs. Adding a helper is therefore safe only if its caller is covered or the blob list is checked, and now the blob list is checked.
 
 - Declare variables in `declareOptions()` (also serialized) or in the inline blob template literal
 - To pass window-scope values to the worker, inject after `declareOptions(self)`: e.g. `ReloadPlayerAfterAd = ${ReloadPlayerAfterAd};`
@@ -35,7 +39,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.35/121, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 707.0.0/707, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.36/122, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 708.0.0/708, video-swap-new -/631.
 
 ## localStorage Config
 
