@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 123;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 124;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -222,6 +222,15 @@ twitch-videoad.js text/javascript
         const n = inBreak ? ++c.inBreak : ++c.noBreak;
         // First, then every 10th. Both totals and the channel ride on every line so a dump
         // spanning several channels reads as a ratio without the whole session in hand.
+        // A CSAI break leaves the m3u8 clean, so the worker's own capture trigger (hasAdTags)
+        // never fires and the break records as nothing. Arm it from here, where the ad request
+        // itself is visible. Rate-limited because a pod is a burst of requests and each arm only
+        // needs to extend the trailing window; placed before the log dedupe below, since the
+        // first request of a break is exactly the one that must arm.
+        if (CapturePlaylists && Date.now() - csaiCaptureArmedAt > 5000) {
+            csaiCaptureArmedAt = Date.now();
+            postTwitchWorkerMessage('ArmCapture');
+        }
         if (n !== 1 && n % 10 !== 0) { return; }
         const chan = playerBufferState.channelName ? ' on ' + playerBufferState.channelName : '';
         console.log('[AD DEBUG] CSAI ad request (' + transport + ') — type: ' + csaiType + chan
@@ -238,6 +247,7 @@ twitch-videoad.js text/javascript
     // video. Live pages are never touched: the cheap pathname test below runs first, and the URL
     // is only parsed once it passes. From PR #265 (qrospars).
     const VodAdRequestHosts = [/(^|\.)edge\.ads\.twitch\.tv$/, /(^|\.)amazon-adsystem\.com$/];
+    let csaiCaptureArmedAt = 0;// Rate limit for the CSAI capture arm (see countCsaiRequest)
     let vodAdBlockCount = 0;
     // Twitch is a single-page app, so the page type is checked per request, not at load.
     function shouldBlockVodAdRequest(url, transport) {
@@ -385,6 +395,7 @@ twitch-videoad.js text/javascript
                     ${getPlaylistEdgeMs.toString()}
                     ${redactPlaylistForCapture.toString()}
                     ${capturePostPoll.toString()}
+                    ${armCaptureForCsai.toString()}
                     ${capturePlaylistPoll.toString()}
                     ${getServerTimeFromM3u8.toString()}
                     ${replaceServerTimeInM3u8.toString()}
@@ -425,6 +436,8 @@ twitch-videoad.js text/javascript
                             ClientIntegrityHeader = e.data.value;
                         } else if (e.data.key == 'UpdateAuthorizationHeader') {
                             AuthorizationHeader = e.data.value;
+                        } else if (e.data.key == 'ArmCapture') {
+                            armCaptureForCsai();
                         } else if (e.data.key == 'FetchResponse') {
                             const responseData = e.data.value;
                             if (pendingFetchRequests.has(responseData.id)) {
@@ -1334,7 +1347,11 @@ twitch-videoad.js text/javascript
             return;
         }
         let pending;
-        if (hasAds && CaptureRecentClean.length > 0) {
+        // Flush the held clean polls as lead-in context on the transition from idle to
+        // posting, whichever trigger caused it. Gating this on hasAds dropped the lead-in
+        // for every CSAI-armed capture, since no poll in one ever has ad tags. The ring is
+        // only ever non-empty on that transition, so this stays equivalent for SSAI.
+        if (CaptureRecentClean.length > 0) {
             pending = CaptureRecentClean.concat([entry]);
             CaptureRecentClean = [];
         } else {
@@ -1348,6 +1365,19 @@ twitch-videoad.js text/javascript
     }
     // Posting one poll, split out so the retention rule above reads as a rule.
     // Serialized into the worker blob — no outer-scope references.
+    // Armed from the main thread when a CSAI ad request is seen. A CSAI break leaves the m3u8
+    // clean, so hasAdTags is false on every poll of it and the SSAI trigger in
+    // capturePlaylistPoll never fires: the break the flag was set to investigate was recorded as
+    // nothing at all, and nothing threw, so no failure could be reported either (v68.5.38).
+    // This reuses the trailing window rather than adding a second mechanism — the next poll
+    // flushes the clean ring as lead-in context and keeps posting until the window runs out, and
+    // each further CSAI request re-arms it, so a long pod stays covered without the main thread
+    // having to track break state it cannot see.
+    // Serialized into the worker blob — no outer-scope references.
+    function armCaptureForCsai() {
+        if (!CapturePlaylists) { return; }
+        CaptureTrailing = CaptureCleanContext + 2;
+    }
     function capturePostPoll(rawText, processedText, variantUrl) {
         CaptureCount++;
         const outLines = String(processedText).split(/\r?\n/);
@@ -3982,6 +4012,11 @@ twitch-videoad.js text/javascript
             channel: 'fixturechannel',
             polls: cap.length,
             pollsWithAds: withAds.length,
+            // A capture with no ad-laden poll can only have come from the CSAI arm, since
+            // the SSAI trigger requires one. Such a fixture cannot drive the strip path --
+            // there is nothing to strip -- and is instead a record of what the player was
+            // served while an unblockable ad ran.
+            trigger: withAds.length > 0 ? 'ssai' : 'csai',
             signifiers: [...new Set(cap.flatMap((c) => c.signifiers || []))],
             variantUrl: (cap.find((c) => c.variantUrl) || {}).variantUrl || '',
             // No `master` field: the master/encodings playlist is not captured, so a fixture

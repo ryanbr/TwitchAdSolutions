@@ -130,6 +130,8 @@ playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are r
    ```
 2. Reload. You should see `[AD DEBUG] Playlist capture ENABLED`.
 3. Watch until an ad break starts **and finishes**. Enable it whenever you like — retention is keyed on the break, not on page load, so a midroll twenty minutes later is still captured. Nothing is kept while the stream is clean beyond a few polls of lead-in context, and capture goes quiet again a few polls after the break ends.
+
+   You should then see `[AD DEBUG] Playlist capture armed` on the first poll that is kept. **If `ENABLED` appeared but `armed` never does, nothing was captured** and `tasCaptureFixture()` will return `null`. Before v68.5.38 that was the expected outcome of a CSAI-only break: the trigger was the m3u8's own ad markers, which a CSAI break does not have. Both break types arm the capture now — SSAI from the playlist, CSAI from the ad request the main thread sees — so `armed` not appearing on v68.5.38 or later means no break was detected at all.
 4. Dump it:
    ```js
    copy(JSON.stringify(window.tasCaptureFixture(), null, 1))
@@ -154,7 +156,12 @@ Two things to fix by hand before committing a fixture:
 
 **The master playlist is not captured.** A fixture built this way carries the media playlists only, so it cannot exercise backup variant selection — `getStreamUrlForResolution`, the codec-family tiering, or the `VIDEO`-group name matching. Those paths still have no real-world input. If you want to cover them, grab the master by hand from the Network tab (the `.m3u8` from `usher.ttvnw.net`) and add it as a `master` field, as the bundled fixture does.
 
-Shapes still missing, if you want to help: a **midroll**, a **CSAI-only** break, a **mixed**
+A CSAI capture has no ad markers in any poll — that is what CSAI means — so `trigger` is
+`'csai'` and `pollsWithAds` is `0`. It cannot drive the strip path, and it is worth keeping anyway:
+it records what the player was actually served while an unblockable ad ran, which no hand-written
+playlist can tell you.
+
+Shapes still missing, if you want to help: a **midroll**, a **mixed**
 playlist with both live and ad segments, and anything carrying `#EXT-X-PART`,
 `#EXT-X-PRELOAD-HINT` or `#EXT-X-TWITCH-PREFETCH` — the code handles all three and no captured
 input exercises any of them. For a **preroll**, use a fresh tab on a channel you neither follow nor

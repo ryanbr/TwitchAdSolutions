@@ -1094,6 +1094,64 @@ function playlistCapture() {
         }
     });
 
+
+    // A CSAI break leaves the m3u8 clean, so hasAdTags is false on every poll of it and the SSAI
+    // trigger never fires. Before v68.5.38 the whole break therefore recorded as nothing at all
+    // -- the one capture failure v68.5.37's reporting could not surface, because nothing threw.
+    check('capture: a CSAI break is captured, with lead-in context', () => {
+        const w = workerCapture();
+        const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nhttps://h.example.net/clean.ts\n';
+        for (let i = 0; i < 50; i++) { w.capturePlaylistPoll('u', CLEAN, CLEAN); }
+        assert.strictEqual(w.sent.length, 0, 'clean polls alone must not be posted');
+        // The main thread sees a CSAI ad request and arms the capture.
+        w.armCaptureForCsai();
+        w.capturePlaylistPoll('u', CLEAN, CLEAN);
+        assert.ok(w.sent.length >= 2,
+            'an armed capture must flush the clean ring as lead-in context, got ' + w.sent.length);
+        assert.ok(w.sent.every((m) => m.value.rawHasAds === false),
+            'a CSAI capture has no ad-laden poll, by definition');
+        const afterArm = w.sent.length;
+        // It keeps posting for a few polls, then goes quiet on its own.
+        for (let i = 0; i < 40; i++) { w.capturePlaylistPoll('u', CLEAN, CLEAN); }
+        assert.ok(w.sent.length > afterArm, 'the polls after the arm must be posted');
+        assert.ok(w.sent.length < afterArm + 12,
+            'an armed capture must go quiet again, got ' + w.sent.length);
+    });
+
+    check('capture: the arm is inert while the flag is off', () => {
+        const w = workerCapture();
+        w.setCapture(false);
+        const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nhttps://h.example.net/clean.ts\n';
+        w.capturePlaylistPoll('u', CLEAN, CLEAN);
+        w.armCaptureForCsai();
+        for (let i = 0; i < 10; i++) { w.capturePlaylistPoll('u', CLEAN, CLEAN); }
+        assert.strictEqual(w.sent.length, 0, 'arming must do nothing while capture is off');
+    });
+
+    check('capture: the CSAI arm is wired from the main thread to the worker', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf('function countCsaiRequest(');
+            assert.ok(i > 0, f + ': countCsaiRequest not found');
+            const fn = src.slice(i, src.indexOf('\n    }\n', i));
+            const arm = fn.indexOf("postTwitchWorkerMessage('ArmCapture')");
+            const dedupe = fn.indexOf('n % 10 !== 0');
+            assert.ok(arm > 0, f + ': the CSAI path must arm the playlist capture');
+            assert.ok(dedupe > 0, f + ': log dedupe not found');
+            // The first CSAI request of a break is exactly the one that must arm, so the arm
+            // cannot sit behind the once-per-10 logging return.
+            assert.ok(arm < dedupe, f + ': the arm must precede the log dedupe return');
+            assert.ok(fn.includes('CapturePlaylists &&'), f + ': the arm must be flag-gated');
+            assert.ok(src.includes("e.data.key == 'ArmCapture'"),
+                f + ': the worker needs an ArmCapture handler');
+            assert.ok(src.includes('armCaptureForCsai();'),
+                f + ': the handler must call the shared arm, not inline the rule');
+            // A fixture with no ad-laden poll must say why, or it reads as a broken capture.
+            assert.ok(src.includes("trigger: withAds.length > 0 ? 'ssai' : 'csai'"),
+                f + ': the fixture must record which trigger captured it');
+        }
+    });
+
     check('redact: strips USER-IP, session ids and ad tokens', () => {
         const input = [
             '#EXT-X-DATERANGE:ID="x",USER-IP="203.0.113.47",X-TV-TWITCH-SESSIONID="deadbeefcafe1234"',
@@ -1207,7 +1265,7 @@ function playlistCapture() {
     function workerCapture() {
         const names = ['declareOptions', 'hasAdTags', 'getMatchedAdSignifiers', 'createStreamInfo',
                        'stripAdSegments', 'redactPlaylistForCapture', 'capturePlaylistPoll',
-                       'capturePostPoll'];
+                       'capturePostPoll', 'armCaptureForCsai'];
         const sent = [];
         const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
             + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
@@ -1220,7 +1278,9 @@ function playlistCapture() {
             + '\n    CaptureRecentClean = __opts.CaptureRecentClean,'
             + '\n    CaptureCleanContext = __opts.CaptureCleanContext,'
             + '\n    CaptureTrailing = __opts.CaptureTrailing;'
-            + '\nreturn { capturePlaylistPoll, cache: AdSegmentCache, max: CaptureMaxPolls };';
+            + '\nlet CapturePlaylists = true;'
+            + '\nreturn { capturePlaylistPoll, armCaptureForCsai, cache: AdSegmentCache,'
+            + '\n         max: CaptureMaxPolls, setCapture: (v) => { CapturePlaylists = v; } };';
         const w = new Function('postMessage', body)((m) => sent.push(m));
         w.sent = sent;
         return w;
@@ -1452,6 +1512,15 @@ function workerBlobClosure() {
         while ((m = re.exec(src)) !== null) { out.push(m[1]); }
         return out;
     };
+    // The blob template literal, from its opening backtick to the line that closes it. vaft
+    // ends it with `; at 16 spaces and video-swap-new with a bare backtick at 17, so match a
+    // line that is only a backtick and an optional semicolon.
+    const blobBody = (src) => {
+        const i = src.indexOf('const newBlobStr = `');
+        if (i === -1) { return ''; }
+        const m = /^[ \t]*`;?[ \t]*$/m.exec(src.slice(i));
+        return m ? src.slice(i, i + m.index) : '';
+    };
     const blobList = (src) => {
         const out = [];
         const re = /\$\{([A-Za-z_][A-Za-z0-9_]*)\.toString\(\)\}/g;
@@ -1468,10 +1537,26 @@ function workerBlobClosure() {
             assert.ok(listed.length > 5, f + ': blob function list not found (' + listed.length + ')');
             const inBlob = new Set(listed);
             const missing = [];
+            // The blob's own inline body is JavaScript too: the injected assignments, the
+            // main->worker message handler and the trailing eval. A top-level function called
+            // from there has to be serialized exactly like one called from a serialized
+            // function, but the seeds below came only from the ${fn.toString()} list, so nothing
+            // ever looked at it. v68.5.38's ArmCapture handler calls armCaptureForCsai from the
+            // inline body: deleting its blob entry left every assertion in this file green, and
+            // would have thrown ReferenceError in the worker on the session's first CSAI ad
+            // request -- the v68.5.34 failure exactly, in the one place still unguarded.
+            const inlineBody = blobBody(src);
+            assert.ok(inlineBody.length > 500, f + ': blob inline body not found');
+            const inlineCalls = (inlineBody.match(/\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()/g) || [])
+                .filter((id) => declared.has(id));
+            for (const id of new Set(inlineCalls)) {
+                if (!inBlob.has(id)) { missing.push('(blob inline body) -> ' + id); }
+            }
             // Breadth-first, so one run names everything missing rather than one link per run:
             // a function reached only through another missing one still gets reported.
-            const queue = listed.slice();
-            const seen = new Set(listed);
+            const seeds = listed.concat(inlineCalls);
+            const queue = seeds.slice();
+            const seen = new Set(seeds);
             while (queue.length) {
                 const name = queue.shift();
                 let body;

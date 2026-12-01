@@ -1,5 +1,22 @@
 ## Unreleased
 
+## v68.5.38 (2026-12-02)
+
+### Fixed
+- **A CSAI-only ad break captured nothing at all, silently.** `capturePlaylistPoll` could only start a capture from `hasAdTags(rawText)`, which sees SSAI markers in the m3u8. A CSAI break is delivered from `edge.ads.twitch.tv` and leaves the playlist clean, so every poll of one took the idle branch into the ring, nothing was ever posted, `window.__tasCapture` was never created and `tasCaptureFixture()` returned `null` — with the flag correctly set, nothing thrown, and so nothing for v68.5.37's new failure reporting to report. This was the fault behind the `null` that v68.5.36 and v68.5.37 both failed to find: the capture was working exactly as written, and what was written could not see the break type that now dominates.
+
+  The main thread does see those ad requests, in `countCsaiRequest`, so it now arms the capture from there with an `ArmCapture` message. The arm reuses the existing trailing window rather than adding a second mechanism: the next poll flushes the clean ring as lead-in context and posting continues until the window runs out, and each further CSAI request re-arms it, so a long pod stays covered without the main thread tracking break state it cannot see. It is rate-limited to one message per 5s because a pod is a burst of requests, and sits **before** the once-per-10 log dedupe — the first request of a break is precisely the one that has to arm.
+- **The clean lead-in context was gated on the wrong condition.** The ring flushed only `if (hasAds && CaptureRecentClean.length > 0)`, so a CSAI-armed capture would have lost the pre-break polls that make a capture diagnosable. The ring is only ever non-empty on the transition from idle to posting, so dropping `hasAds` from the test is equivalent for SSAI and correct for both.
+
+### Changed
+- `tasCaptureFixture()` records `trigger: 'ssai' | 'csai'`. A fixture with no ad-laden poll can only have come from the CSAI arm, and without the label it reads as a broken capture rather than a record of what the player was served while an unblockable ad ran. Such a fixture cannot drive the strip path — there is nothing to strip.
+
+### Tests
+- **The worker-blob closure check never looked at the blob's own inline body.** It seeded the search from the `${fn.toString()}` list and walked calls *inside* those functions, so a top-level function called from the injected assignments, the `message` handler or the trailing `eval` was unguarded. Deleting `armCaptureForCsai`'s blob entry left all 455 assertions green — the v68.5.34 failure exactly, in the one place still unchecked. The check now scans the inline body as well, and both that deletion and a revert of the ring-flush fix were confirmed to fail the suite.
+- Behavioural coverage for the CSAI path in a real worker scope: an armed capture flushes lead-in context, posts, and goes quiet again; the arm is inert while the flag is off; and the main-thread-to-worker wiring is asserted, including that the arm precedes the log dedupe.
+
+458 assertions, up from 455.
+
 ## v68.5.37 (2026-12-02)
 
 ### Fixed
@@ -7,6 +24,8 @@
 - **A capture flag set to the wrong value is reported.** `=== 'true'` is the right comparison, but silently ignoring any other value costs the user a whole ad break and tells them nothing. If the key exists and is not exactly `true`, the script now says so and names the usual cause.
 
 Both are hardening found while diagnosing a report of `tasCaptureFixture()` returning `null` with the flag correctly set on v68.5.36. Neither is a diagnosis of that: the path reads correct end to end — flag read before the `Config:` log, which the field logs show preceding `Worker intercepted`; `CapturePlaylists = ${CapturePlaylists};` injected at the blob; all five capture functions serialized as of v68.5.36 — and the fault has not been located yet. `window.CapturePlaylists` in the console splits it: `true` means the main thread read the flag and the fault is worker-side.
+
+**Superseded by v68.5.38**, which found it: the capture could only be triggered by ad markers in the m3u8, and the break in question was CSAI, which has none. The path was correct end to end; the trigger was blind to the break type. `window.CapturePlaylists` would have read `true` and sent the search to the worker, where nothing was wrong either.
 
 ## v68.5.36 (2026-12-02)
 
