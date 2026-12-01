@@ -574,6 +574,61 @@ function inAdGapSeek() {
     });
 }
 
+// ============================================================
+// IVS crash handler behaviour (v68.5.18)
+// ============================================================
+// The handler is an inline arrow inside the Worker override, so it cannot be extracted by name;
+// slice its body and run it with stubs instead. Worth real coverage rather than a source check:
+// the ordering (count, then cap, then suppress) is what stops suppression hiding a crash loop.
+function crashHandlerBehaviour() {
+    console.log('--- IVS crash handler behaviour ---');
+    const src = read(VAFT[0]);
+    const a = src.indexOf('                    const now = Date.now();');
+    const b = src.indexOf('                });', a);
+    const body = src.slice(a, b);
+    check('crash handler: extracted the shipped body', () => {
+        assert.ok(a !== -1 && b > a, 'handler body not found');
+        assert.ok(/sinceReload < 5000/.test(body), 'extraction missed the suppression guard');
+    });
+    const run = (msSinceReload, times) => {
+        const logs = [];
+        let reloads = 0;
+        const state = { lastReloadAt: msSinceReload === null ? 0 : Date.now() - msSinceReload, ivsCrashTimes: [] };
+        const fn = new Function('e', 'playerBufferState', 'doTwitchPlayerTask', 'console',
+            'let crashed = false;\n' + body);
+        for (let i = 0; i < (times || 1); i++) {
+            if (msSinceReload !== null) { state.lastReloadAt = Date.now() - msSinceReload; }
+            fn({ message: 'RuntimeError: index out of bounds' }, state, () => { reloads++; }, { log: (m) => logs.push(m) });
+        }
+        return { logs, reloads, crashes: state.ivsCrashTimes.length };
+    };
+    check('crash handler: a crash just after a reload is suppressed but still counted', () => {
+        const r = run(400);
+        assert.strictEqual(r.reloads, 0, 'stacked a reload on the in-flight rebuild');
+        assert.strictEqual(r.crashes, 1, 'crash was not counted');
+        assert.match(r.logs[0], /SUPPRESSED/);
+        assert.match(r.logs[0], /0\.4s after a reload/);
+    });
+    check('crash handler: a crash far from any reload still recovers', () => {
+        const r = run(30000);
+        assert.strictEqual(r.reloads, 1, 'did not recover');
+        assert.match(r.logs[0], /triggering hard reload/);
+    });
+    check('crash handler: with no reload this session it recovers and says so', () => {
+        const r = run(null);
+        assert.strictEqual(r.reloads, 1);
+        assert.match(r.logs[0], /no reload yet this session/);
+    });
+    check('crash handler: suppression does not defeat the 3-in-60s cap', () => {
+        // The failure this guards against: suppressing without counting would let a rebuild that
+        // crashes every time loop silently instead of pausing auto-recovery.
+        const r = run(400, 3);
+        assert.strictEqual(r.crashes, 3, 'suppressed crashes were not counted');
+        assert.strictEqual(r.reloads, 0);
+        assert.match(r.logs[2], /auto-recovery paused/);
+    });
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -591,6 +646,7 @@ asyncChecks.then(() => {
     spoofAndGqlGuards();
     crashBreaker();
     inAdGapSeek();
+    crashHandlerBehaviour();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

@@ -33,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.17/103, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 687.0.0/687, video-swap-new -/624.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.18/104, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 688.0.0/688, video-swap-new -/624.
 
 ## localStorage Config
 
@@ -76,7 +76,7 @@ All read at init, injected into worker blob:
 - **Sticky CSAI fast path** — once a break enters CSAI fast path (all segments live), stays on it for the whole break. Has its own early-reload trigger + `EarlyReloadAwaitingResult` check (normal-path check unreachable due to early return).
 - **Latency-aware reload health check** — measures `seekable.end - currentTime` before skipping post-ad reload. If >7s behind live or seekable unavailable/garbage, proceeds with reload. Guards against 2^30 sentinel values via `Number.isFinite` + 3600s cap.
 - **User pause intent** — tracks video pause/play events to distinguish user vs script pauses. `weJustPaused` only resets when player wasn't paused (guards against clearing intent during stall recovery).
-- **IVS crash recovery** — the Amazon IVS WASM worker can die with a `RuntimeError`; the `error` handler hard-reloads so Twitch re-spawns it. The per-worker `crashed` flag only dedupes one crash's burst of events, and this path calls `doTwitchPlayerTask` directly, so the worker-side reload cooldown does **not** apply (v68.5.16 — the comment that claimed it did was wrong). Bounded instead by `playerBufferState.ivsCrashTimes`, a 60s rolling window that pauses auto-recovery at 3 crashes and self-heals after a quiet minute.
+- **IVS crash recovery** — the Amazon IVS WASM worker can die with a `RuntimeError`; the `error` handler hard-reloads so Twitch re-spawns it. The per-worker `crashed` flag only dedupes one crash's burst of events, and this path calls `doTwitchPlayerTask` directly, so the worker-side reload cooldown does **not** apply (v68.5.16 — the comment that claimed it did was wrong). Bounded instead by `playerBufferState.ivsCrashTimes`, a 60s rolling window that pauses auto-recovery at 3 crashes and self-heals after a quiet minute. A crash within 5s of our own reload suppresses the recovery reload and relies on the rebuild already in flight (v68.5.18) — the crash is still counted, so a rebuild that keeps crashing trips the cap. Every crash line now reports the time since the last reload, which is what distinguishes a teardown-triggered crash from Amazon-side instability.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (51 fields vaft, 34 fields video-swap-new). Serialized into worker blob.
 

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 103;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 104;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -518,11 +518,31 @@ twitch-videoad.js text/javascript
                     const crashTimes = (playerBufferState.ivsCrashTimes = (playerBufferState.ivsCrashTimes || []).filter(t => now - t < 60000));
                     crashTimes.push(now);
                     const msg = (e && e.message) || 'unknown error';
+                    // Time since OUR last reload, on every crash line. A crash landing within a
+                    // second of a player rebuild points at the MediaSource teardown; one landing
+                    // far from any reload points at Amazon's WASM. Field logs could not tell the
+                    // two apart, and they call for different fixes.
+                    const sinceReload = playerBufferState.lastReloadAt ? now - playerBufferState.lastReloadAt : Infinity;
+                    const when = Number.isFinite(sinceReload)
+                        ? ' — ' + (sinceReload / 1000).toFixed(1) + 's after a reload'
+                        : ' — no reload yet this session';
                     if (crashTimes.length >= 3) {
-                        console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + ' — ' + crashTimes.length + ' crashes in 60s; auto-recovery paused (Amazon IVS-side instability — reloading is not helping)');
+                        console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — ' + crashTimes.length + ' crashes in 60s; auto-recovery paused (Amazon IVS-side instability — reloading is not helping)');
                         return;
                     }
-                    console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + ' — triggering hard reload to recover (' + crashTimes.length + '/3 in 60s)');
+                    // Don't stack a teardown on a rebuild that is still in flight. Twitch re-spawns
+                    // the worker as part of the new player instance, so a reload already running IS
+                    // the recovery — a second hard reload is redundant at best, and at worst repeats
+                    // whatever killed the WASM. Same idiom as the post-break wedge and loading-circle
+                    // reload sites, which were the only two that had it. The crash is counted above
+                    // regardless, so a rebuild that keeps crashing still trips the 3-in-60s cap and
+                    // the loop ends there; if the rebuild somehow does not restore playback, the
+                    // buffer monitor's own stall paths remain the backstop.
+                    if (sinceReload < 5000) {
+                        console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — recovery reload SUPPRESSED, relying on the in-flight rebuild (' + crashTimes.length + '/3 in 60s)');
+                        return;
+                    }
+                    console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — triggering hard reload to recover (' + crashTimes.length + '/3 in 60s)');
                     try { doTwitchPlayerTask(false, true, 'early'); } catch (err) {
                         console.log('[AD DEBUG] Worker crash recovery failed: ' + err.message);
                     }

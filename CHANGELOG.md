@@ -1,5 +1,13 @@
 ## Unreleased
 
+## v68.5.18 (2026-12-01)
+
+### Fixed
+- **A WASM crash during a player rebuild no longer stacks a second rebuild on top** — field log: an end-of-break hard reload, then `RuntimeError: index out of bounds` from the IVS worker, then another hard reload, twice in a row. The crash handler was the only reload site in vaft without a "a reload just fired, rely on it" guard; the post-break wedge and loading-circle paths have had one for a while. Twitch re-spawns the worker as part of the new player instance, so a reload already in flight *is* the recovery — a second hard reload is redundant at best, and at worst repeats the MediaSource teardown that may have killed the WASM in the first place. A crash within 5s of our own reload now suppresses the recovery reload. The crash is still recorded in the 60s window first, so a rebuild that crashes every time still trips the 3-crash cap and stops rather than looping silently; if a rebuild somehow fails to restore playback, the buffer monitor's stall paths remain the backstop.
+- **Every crash line now reports the time since the last reload** — `0.4s after a reload` versus `30.0s after a reload` versus `no reload yet this session`. The log that prompted this could not distinguish a crash caused by our own teardown from Amazon-side instability, and the two call for different fixes. This was chosen over adding a tenth localStorage flag to A/B the `twitch-maf-ad` removal: that removal is a far smaller playlist mutation than the strip path performs routinely, and this crash class predates it, so the flag would have been surface area spent on a weak hypothesis.
+
+Verified behaviourally against the shipped handler text: a crash 0.4s after a reload is suppressed but counted, one 30s later still recovers, one with no prior reload recovers and says so, and three suppressed crashes still pause auto-recovery.
+
 ## v68.5.17 (2026-12-01)
 
 ### Added
