@@ -1,5 +1,13 @@
 ## Unreleased
 
+## v68.5.15 (2026-12-01)
+
+### Fixed
+- **The relay's 5s timeout now covers a response that hangs mid-body** — `clearTimeout` ran immediately after the headers arrived and before `await response.text()`, so the abort only bounded slow headers. A GQL response that stalled mid-body blocked the worker's backup-search iteration for as long as the browser allowed, which is the failure the timeout exists to prevent. Cleared after the read instead; on abort, `text()` rejects with `AbortError` and the existing catch clears the timer. This is the same gap I left in `fetchWithTimeout` for the m3u8 fetches in v68.5.11, now closed for the GQL relay. Mirrors TTV-AB v9.6.1
+- **Ad-spoof pod accounting no longer trusts an undeclared pod length** — `podLength` falls back to *this poll's* match count when Twitch omits `X-TV-TWITCH-AD-POD-LENGTH`, which made every `size >= podLength` comparison meaningless: the hot-path early-out bailed after the first ad (under-spoofing the rest of the pod) and `pod_complete` could fire on every poll. All three comparisons are now gated on the attribute actually being present, and a within-poll cap stops a single poll spoofing past the declared pod when Twitch surfaces more DATERANGEs than it declares. **Dormant for most users:** ad spoofing is default off since v68.2.0, so this only affects sessions that opt in with `twitchAdSolutions_disableAdSpoofing=false`. Mirrors TTV-AB v9.4.1 / v9.6.4 / v9.7.3. Closes #240
+
+Both halves were already running in the testing scripts; this ports them to the release pair, which is now identical, with `tests/test-shipped.js` asserting all four files for both. PR #235's session-spoof counter is in those testing files too but is a separate open PR and was deliberately left out of this port.
+
 ## video-swap-new 1.90 / twitch-brave-fix 1.3.2 (2026-12-01)
 
 Three follow-ups to v68.5.13, found by checking whether that fix was complete rather than assuming it was.

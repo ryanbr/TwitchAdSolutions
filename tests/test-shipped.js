@@ -482,6 +482,42 @@ function monitorScheduling() {
     }
 }
 
+// ============================================================
+// Ad-spoof pod accounting + GQL body-read timeout (v68.5.15, PR #240)
+// ============================================================
+// Both halves shipped in the testing scripts first and sat un-ported in the release pair, the
+// same drift as PRs #242 and #243. These assertions make the four files answer for it.
+function spoofAndGqlGuards() {
+    console.log('--- ad-spoof pod gating + GQL body timeout ---');
+    for (const f of VAFT) {
+        check('spoof: ' + f + ' gates every pod-size check on a declared pod length', () => {
+            const src = read(f);
+            assert.ok(src.includes('const hasExplicitPodLength = !!podLenMatch;'), 'no hasExplicitPodLength');
+            // Without a declared pod length, podLength is only this poll's match count, so an
+            // ungated comparison bails after the first ad and mis-fires pod_complete.
+            assert.ok(src.includes('if (hasExplicitPodLength && spoofedSet && spoofedSet.size >= podLength) {'),
+                'the hot-path early-out is ungated');
+            assert.ok(src.includes('if (hasExplicitPodLength && spoofedSet && spoofedSet.size >= podLength) break;'),
+                'the within-poll cap is missing');
+            assert.ok(src.includes('if (!spoofedSet || (hasExplicitPodLength && spoofedSet.size === podLength)) {'),
+                'pod_complete is ungated');
+            assert.ok(!/if \(spoofedSet && spoofedSet\.size >= podLength\)/.test(src), 'an ungated check remains');
+        });
+        check('gql: ' + f + ' clears the relay timeout after reading the body', () => {
+            const src = read(f);
+            const read_ = src.indexOf('const responseBody = await response.text();');
+            assert.ok(read_ !== -1, 'relay body read not found');
+            const clear = src.indexOf('clearTimeout(timeoutId);', read_);
+            assert.ok(clear !== -1, 'no clearTimeout after the body read');
+            // Close by, i.e. the success path — not the one in the catch far below. A clear
+            // BEFORE the read would leave a mid-body hang unbounded.
+            assert.ok(clear - read_ < 500, 'the nearest clearTimeout is too far to be the success path');
+            const before = src.lastIndexOf('clearTimeout(timeoutId);', read_);
+            assert.ok(before === -1 || read_ - before > 500, 'timeout is still cleared before the body read');
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -496,6 +532,7 @@ asyncChecks.then(() => {
     parity(VSN, ['removeClientSideAdSlotMarkers', 'fetchWithTimeout'], 'the video-swap-new files');
     relayGuard();
     monitorScheduling();
+    spoofAndGqlGuards();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
