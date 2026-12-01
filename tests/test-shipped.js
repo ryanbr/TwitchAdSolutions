@@ -422,6 +422,33 @@ function driftGuard() {
     });
 }
 
+// ============================================================
+// Worker fetch relay: the null-body-status guard (v68.5.13, PR #243)
+// ============================================================
+// This fix shipped in the testing scripts first and then sat un-ported in the release pair for
+// months, which is exactly the drift these source-level assertions exist to catch.
+function relayGuard() {
+    console.log('--- relay null-body-status guard ---');
+    check('relay: the platform really throws for a body on a null-body status', () => {
+        // Pins the premise rather than assuming it. TypeError, not RangeError — RangeError is
+        // what a status outside 200-599 gives.
+        assert.throws(() => new Response('', { status: 304 }), TypeError);
+        assert.throws(() => new Response('', { status: 204 }), TypeError);
+        assert.doesNotThrow(() => new Response(null, { status: 304 }));
+        assert.doesNotThrow(() => new Response('', { status: 200 }));
+    });
+    for (const f of VAFT) {
+        check('relay: ' + f + ' drops the body for a null-body status', () => {
+            const src = read(f);
+            assert.ok(src.includes('new Response(_nullBodyStatus ? null : responseData.body, {'),
+                'relays the body unguarded');
+            for (const status of ['101', '204', '205', '304']) {
+                assert.ok(src.includes('responseData.status === ' + status), 'status ' + status + ' not covered');
+            }
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -434,6 +461,7 @@ asyncChecks.then(() => {
                   'getPlayerVideoElement', 'getIndependentVideoAdLabel', 'hasAdTags'],
            'the vaft pair + testing pair');
     parity(VSN, ['removeClientSideAdSlotMarkers', 'fetchWithTimeout'], 'the video-swap-new files');
+    relayGuard();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

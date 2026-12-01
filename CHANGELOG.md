@@ -1,5 +1,10 @@
 ## Unreleased
 
+## v68.5.13 (2026-12-01)
+
+### Fixed
+- **The worker fetch relay no longer throws on a null-body HTTP status** — the relay rebuilds the worker's responses with `new Response(body, { status })`, and the main thread hands it the body as `await response.text()`, which is an empty string rather than `null`. Pairing a non-null body with a null-body status (101/204/205/304) makes the constructor throw a `TypeError` (verified in node: `new Response('', { status: 304 })` → *"Invalid response status code 304"*, while `new Response(null, { status: 304 })` is fine), so a **304 Not Modified** or **204** relayed through this path — a conditional playlist or token request, say — threw instead of resolving, and the worker's fetch hung until the relay timeout. The body is now dropped for those statuses. This has been in the testing scripts for a while; this ports it to the release pair, so all four files now carry identical text, and `tests/test-shipped.js` asserts that. Mirrors GosuDRM/TTV-AB v9.7.1 / v9.9.0. Closes #243. vaft only
+
 ### Tests
 - **`stripAdSegments` now has behavioural tests against the shipped source** — 15 cases in `tests/test-shipped.js`, built on a real worker scope: the shipped `declareOptions` supplies every binding the function reads and the shipped `createStreamInfo` supplies the StreamInfo, so nothing is copied and nothing can drift. `test.js` also covers this function, but against a 68-line hand-reduced copy of a 204-line function, which cannot reach the recovery replay, the `MEDIA-SEQUENCE` rewrite, the LL-HLS part/prefetch handling, the post-ad re-entry guard or the cache prune. All of those are covered now, along with the invariant that ad lines stay in the playlist and only their URLs are cached. Verified by mutation: shortening the recovery slice, blanking the `MEDIA-SEQUENCE` rewrite, dropping the recovery URL push and removing `inCueOut` from the strip condition are each caught by the matching assertion and only that one. No shipped script changed.
 - CLAUDE.md's StreamInfo field counts were stale (46/31 documented, 51/34 actual), counted from the source by the new extractor.
