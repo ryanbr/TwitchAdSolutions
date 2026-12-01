@@ -1,5 +1,16 @@
 ## Unreleased
 
+### Corrected
+- **`expect.leakedAdSegments` does not contradict our retention design — that claim was wrong.** The previous entry and CLAUDE.md both said the fixture's own criterion was unusable because our strip path deliberately keeps ad lines in the playlist. Reading how upstream actually computes it settles it the other way: they count non-live output segments whose URL is **not** in `AdSegmentCache`, precisely because strip mode keeps the lines and the worker's fetch hook serves `BLANK_MP4` for cached URLs. Their own comment says so.
+
+  So it is not only compatible, it is the better assertion: it answers the end-to-end question — would the player actually fetch and decode real ad media? — where the component assertions only check that each ad URL was cached and each line retained. It is now asserted per poll against `fx.expect.leakedAdSegments`, and a mutation that caches only some ad segments fails three assertions.
+
+  Verified rather than argued, after being wrong about it once: the loop is not vacuous (it examines all 39 non-live segments across the six polls and finds none uncached, and the partial-caching mutation makes it fail naming the specific poll), and its three conditions match upstream's expression term for term.
+
+  That check also caught a flaw of a different kind in the new tests: they hardcoded `['/adsquared/', '/_404/', '/processing']` where upstream reads `AdSegmentURLPatterns` from scope. Copying a constant is precisely what this suite exists not to do, and a new pattern would have left the copy stale and silent. `workerScope()` now exposes `urlPatterns` and both tests read it; a mutation adding a pattern that matches the capture's hosts is caught.
+
+  Worth noting what produced the error: the fixture's `expect` key was read without reading the code that generates it, and "leaked" was assumed to mean "ad lines present in the output". The upstream instrumentation that computes it is twenty lines long and says exactly what it means.
+
 ### Tests
 - **A real captured ad break now drives the strip path.** Every other strip test builds its playlists by hand — two tags and a segment. `tests/fixtures/preroll-stitched-ad-2026-11-08.json` is six consecutive media-playlist polls from an actual Twitch pre-roll (logged out, redacted; fixture from unkarelian/rebound-twitch, MIT, checked for credentials before adoption). It differs from the synthetic inputs in ways that matter:
   - **six DATERANGE classes at once**, four of which are *not* ad markers (`timestamp`, `twitch-session`, `twitch-stream-source`, `twitch-ad-quartile`)
@@ -8,7 +19,7 @@
 
   The strongest assertion is the discrimination one, which no synthetic playlist here could make: the capture's own non-ad DATERANGE lines, verbatim, with the two ad markers removed, must **not** read as an ad break. A signifier loose enough to match `twitch-session` or `twitch-stream-source` would mark every live stream as an ad break — the PR #120 false-positive class — and a mutation adding `'twitch-s'` to `AdSignifiers` fails four assertions. Also pinned: that ad lines are **retained** in the output, which is deliberate (the worker's fetch hook serves `BLANK_MP4` for cached URLs; removing them would renumber the playlist under the player). A mutation blanking them fails two.
 
-  The fixture's own `expect.leakedAdSegments: 0` is deliberately **not** used — that is the upstream harness's criterion and it contradicts the retention design.
+  The fixture's own `expect.leakedAdSegments: 0` **is** used, and is the strongest assertion of the set — see the correction in the next entry; an earlier version of this note claimed otherwise and was wrong.
 
   Two things this does not do, worth stating: it is not a browser test, and it is a **frozen snapshot**. If Twitch changes playlist shape this keeps passing against November 2026 — green means "still correct for the captured shape", not "correct today". That is the rot that left `benchmark.js` measuring a v51 function, so the capture date stays in the filename.
 

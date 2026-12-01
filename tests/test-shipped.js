@@ -864,10 +864,12 @@ function benchmarkGuard() {
 //     is a pre-roll accumulating from the break's start rather than a sliding live window
 //   - ad segments served from cloudfront.hls.ttvnw.net, matching none of AdSegmentURLPatterns
 //
-// The fixture's own `expect.leakedAdSegments: 0` is deliberately NOT used: that is the upstream
-// harness's criterion, and our strip path keeps ad lines in the playlist on purpose (the worker's
-// fetch hook serves BLANK_MP4 for cached URLs; removing the lines would renumber the playlist
-// under the player). The assertions below are ours.
+// The fixture's own `expect.leakedAdSegments: 0` IS used, and is the strongest assertion here.
+// Its definition already accounts for our retention design — upstream computes it as non-live
+// segments in the output that are NOT in AdSegmentCache, precisely because strip mode keeps the
+// ad lines and the worker's fetch hook serves BLANK_MP4 for cached URLs. So it answers the
+// end-to-end question (would the player receive real ad media?) where the assertions below only
+// answer the component questions (is every ad URL cached, are the lines retained).
 //
 // It is a frozen snapshot. If Twitch changes playlist shape this keeps passing against November
 // 2026 — green means "still correct for the captured shape", not "correct today". Same rot that
@@ -891,7 +893,10 @@ function realCapture() {
         const w = workerScope(VAFT[0]);
         const urls = polls[0].split('\n').filter((l) => l && !l.startsWith('#'));
         assert.ok(urls.length > 0, 'no segment URLs in the capture');
-        const patterns = ['/adsquared/', '/_404/', '/processing'];
+        // From the shipped declareOptions, not a copy: this suite's whole premise is that no
+        // constant is duplicated here, and a new URL pattern must not leave this stale.
+        const patterns = w.urlPatterns;
+        assert.ok(Array.isArray(patterns) && patterns.length > 0, 'urlPatterns not exposed');
         for (const u of urls) {
             assert.ok(!patterns.some((pat) => u.includes(pat)),
                 'this capture is not supposed to match a URL pattern: ' + u);
@@ -921,6 +926,32 @@ function realCapture() {
         assert.ok(si.IsStrippingAdSegments, 'should be stripping after a real all-ads break');
         assert.ok(si.NumStrippedAdSegments >= 9,
             'expected at least 9 stripped across the polls, got ' + si.NumStrippedAdSegments);
+    });
+
+    // The composite measure, using the fixture's own expect block. Mirrors how upstream computes
+    // it: an output #EXTINF whose following URL is not in AdSegmentCache is media the player
+    // would actually fetch and decode. A non-live segment that IS cached is served BLANK_MP4 by
+    // the worker's fetch hook, so it is not a leak. Everything else here checks a component of
+    // this; this checks the thing that matters.
+    check('capture: no ad media leaks to the player, per the fixture expectation', () => {
+        const w = workerScope(VAFT[0]);
+        const si = w.streamInfo();
+        assert.strictEqual(fx.expect.rawHasAds, true, 'fixture should declare the raw playlist ad-laden');
+        for (let i = 0; i < polls.length; i++) {
+            assert.ok(w.hasAdTags(polls[i]), 'poll ' + (i + 1) + ' not ad-laden');
+            const out = w.stripAdSegments(polls[i], false, si).split('\n');
+            let leaked = 0;
+            for (let li = 0; li < out.length - 1; li++) {
+                if (!out[li].startsWith('#EXTINF')) { continue; }
+                const isLive = out[li].includes(',live');
+                const url = out[li + 1];
+                const patternMatch = w.urlPatterns.some((pat) => url.includes(pat));
+                if ((!isLive || patternMatch) && !w.cache.has(url)) { leaked++; }
+            }
+            assert.strictEqual(leaked, fx.expect.leakedAdSegments,
+                'poll ' + (i + 1) + ': ' + leaked + ' ad segment(s) would reach the player, expected '
+                + fx.expect.leakedAdSegments);
+        }
     });
 
     // The real discrimination test, and the one the synthetic playlists cannot do: the capture's

@@ -58,7 +58,8 @@ function workerScope(script) {
         + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
         + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments;'
         + '\nreturn { stripAdSegments, hasAdTags, parseAttributes, createStreamInfo,'
-        + '\n         cache: AdSegmentCache, signifiers: AdSignifiers };';
+        + '\n         cache: AdSegmentCache, signifiers: AdSignifiers,'
+        + '\n         urlPatterns: AdSegmentURLPatterns };';
     const scope = new Function(body)();
     scope.streamInfo = () => scope.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
     scope.reset = () => scope.cache.clear();
