@@ -1,6 +1,10 @@
 ## Unreleased
 
 ### Tests
+- **`stripAdSegments` now has behavioural tests against the shipped source** — 15 cases in `tests/test-shipped.js`, built on a real worker scope: the shipped `declareOptions` supplies every binding the function reads and the shipped `createStreamInfo` supplies the StreamInfo, so nothing is copied and nothing can drift. `test.js` also covers this function, but against a 68-line hand-reduced copy of a 204-line function, which cannot reach the recovery replay, the `MEDIA-SEQUENCE` rewrite, the LL-HLS part/prefetch handling, the post-ad re-entry guard or the cache prune. All of those are covered now, along with the invariant that ad lines stay in the playlist and only their URLs are cached. Verified by mutation: shortening the recovery slice, blanking the `MEDIA-SEQUENCE` rewrite, dropping the recovery URL push and removing `inCueOut` from the strip condition are each caught by the matching assertion and only that one. No shipped script changed.
+- CLAUDE.md's StreamInfo field counts were stale (46/31 documented, 51/34 actual), counted from the source by the new extractor.
+
+### Tests
 - **A second suite that runs against the shipped scripts** — `tests/test-shipped.js` loads function text out of `vaft/*.js` and `video-swap-new/*.js` rather than keeping copies, covering the helpers added in v68.5.4-v68.5.12 (`videoCodecFamily`, `removeClientSideAdSlotMarkers`, `getIndependentVideoAdLabel`, `getPlayerVideoElement`, `fetchWithTimeout`), plus byte-identical parity for the verbatim ports and a drift guard on the constants `tests/test.js` copies. No shipped script changed.
 - **Two pieces of drift it found immediately** — `tests/test.js` carried a stale copy of `AdSignifiers` missing `twitch-trigger`, which was added to the scripts in `f612a24`, *and* an assertion that `twitch-trigger` is not a signifier. The stale copy and the stale assertion agreed with each other, so the suite passed while testing the opposite of what ships. Both corrected.
 

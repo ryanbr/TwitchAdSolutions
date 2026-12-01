@@ -150,6 +150,182 @@ console.log('--- getPlayerVideoElement (shipped) ---');
 }
 
 // ============================================================
+// stripAdSegments — the core strip path, against the shipped source
+// ============================================================
+// test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
+// that is 204 lines in the script — so it cannot see the recovery replay, the MEDIA-SEQUENCE
+// rewrite, the LL-HLS part/prefetch handling, the post-ad re-entry guard or the cache prune.
+// This builds a real worker scope instead: the shipped declareOptions supplies every binding the
+// function reads (signifiers, URL patterns, the regexes, the cache), and the shipped
+// createStreamInfo supplies the StreamInfo shape. Nothing here is copied, so nothing can drift.
+console.log('--- stripAdSegments (shipped, real worker scope) ---');
+function workerScope() {
+    const names = ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments'];
+    const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
+        + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
+        + '\ndeclareOptions(__opts);'
+        + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
+        + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
+        + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
+        + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments;'
+        + '\nreturn { stripAdSegments, createStreamInfo, cache: AdSegmentCache, signifiers: AdSignifiers };';
+    const scope = new Function(body)();
+    scope.streamInfo = () => scope.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
+    return scope;
+}
+const LIVE = (n) => '#EXTINF:2.000,live\nlive' + n + '.ts';
+const AD = (n) => '#EXTINF:2.000,\nad' + n + '.ts';
+
+check('strip: caches the ad segment URL and counts it, keeps the live one', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n' + LIVE(1) + '\n' + AD(1) + '\n', false, si);
+    assert.ok(w.cache.has('ad1.ts'), 'ad URL not cached');
+    assert.ok(!w.cache.has('live1.ts'), 'live URL cached');
+    assert.strictEqual(si.NumStrippedAdSegments, 1);
+    assert.strictEqual(si.IsStrippingAdSegments, true);
+    // The ad lines stay in the playlist on purpose — the worker's fetch hook serves BLANK_MP4
+    // for cached URLs. Removing them here would renumber the playlist under the player.
+    assert.ok(out.includes('ad1.ts'), 'ad line was removed from the output');
+    assert.ok(out.includes('live1.ts'), 'live line was dropped');
+});
+
+check('strip: recovery cache keeps the last 6 live segments with the right start sequence', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    const lines = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:100'];
+    for (let i = 1; i <= 8; i++) { lines.push(LIVE(i)); }
+    w.stripAdSegments(lines.join('\n') + '\n', false, si);
+    assert.strictEqual(si.RecoverySegments.length, 6);
+    assert.strictEqual(si.RecoverySegments[0].url, 'live3.ts');
+    // 8 seen, 6 kept, so the oldest kept segment sits 2 past the playlist's MEDIA-SEQUENCE.
+    assert.strictEqual(si.RecoveryStartSeq, 102);
+});
+
+check('strip: blanks LL-HLS prefetch and preload hints once stripping', () => {
+    const w = workerScope();
+    const out = w.stripAdSegments('#EXTM3U\n' + AD(1) + '\n#EXT-X-TWITCH-PREFETCH:https://x/next.ts\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI="p.ts"\n', false, w.streamInfo());
+    assert.ok(!out.includes('EXT-X-TWITCH-PREFETCH'), 'prefetch hint survived');
+    assert.ok(!out.includes('EXT-X-PRELOAD-HINT'), 'preload hint survived');
+});
+
+check('strip: a clean playlist strips nothing and resets the counter', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    si.NumStrippedAdSegments = 5;
+    const text = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n' + LIVE(1) + '\n';
+    const out = w.stripAdSegments(text, false, si);
+    assert.strictEqual(si.NumStrippedAdSegments, 0);
+    assert.strictEqual(si.IsStrippingAdSegments, false);
+    assert.strictEqual(out, text);
+    assert.strictEqual(w.cache.size, 0);
+});
+
+check('strip: a live segment inside an SCTE-35 CUE-OUT range is still an ad', () => {
+    const w = workerScope();
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-CUE-OUT:DURATION=30\n' + LIVE(1) + '\n#EXT-X-CUE-IN\n' + LIVE(2) + '\n', false, w.streamInfo());
+    assert.ok(w.cache.has('live1.ts'), 'segment inside CUE-OUT not treated as an ad');
+    assert.ok(!w.cache.has('live2.ts'), 'segment after CUE-IN wrongly treated as an ad');
+    assert.ok(out.includes('live2.ts'));
+});
+
+check('strip: matches an ad by URL pattern even when marked live', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    w.stripAdSegments('#EXTM3U\n#EXTINF:2.000,live\nhttps://cdn/adsquared/x.ts\n', false, si);
+    assert.ok(w.cache.has('https://cdn/adsquared/x.ts'));
+    assert.strictEqual(si.NumStrippedAdSegments, 1);
+});
+
+check('strip: rewrites the ad tracking URL attribute', () => {
+    const w = workerScope();
+    const out = w.stripAdSegments('#EXT-X-DATERANGE:X-TV-TWITCH-AD-CLICK-TRACKING-URL="http://tracker/x"\n' + LIVE(1) + '\n', false, w.streamInfo());
+    assert.ok(out.includes('X-TV-TWITCH-AD-CLICK-TRACKING-URL="https://twitch.tv"'), 'tracking URL not rewritten: ' + out);
+    assert.ok(!out.includes('http://tracker/x'));
+});
+
+check('strip: all segments stripped replays the recovery cache and rewrites MEDIA-SEQUENCE', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    // First poll is clean, which fills the recovery cache and RecoveryStartSeq.
+    w.stripAdSegments('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n' + LIVE(1) + '\n', false, si);
+    assert.strictEqual(si.RecoveryStartSeq, 10);
+    // Second poll is all ads: nothing playable, so the cached segment is appended and the
+    // playlist's own sequence number is replaced with the cached segment's.
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:12\n' + AD(1) + '\n' + AD(2) + '\n', false, si);
+    assert.ok(out.includes('#EXT-X-MEDIA-SEQUENCE:10'), 'MEDIA-SEQUENCE not rewritten: ' + out);
+    assert.ok(!out.includes('#EXT-X-MEDIA-SEQUENCE:12'));
+    assert.ok(out.includes('live1.ts'), 'recovery segment not appended');
+    assert.strictEqual(si.ConsecutiveAllStrippedPolls, 1);
+    assert.ok(si.FreezeStartedAt > 0);
+});
+
+check('strip: a fresh clean snapshot is preferred over the per-segment cache', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    const snapshot = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n' + LIVE(9) + '\n';
+    si.LastCleanNativeM3U8 = snapshot;
+    si.LastCleanNativePlaylistAt = Date.now();
+    const out = w.stripAdSegments('#EXTM3U\n' + AD(1) + '\n', false, si);
+    assert.strictEqual(out, snapshot, 'snapshot not served verbatim');
+});
+
+check('strip: the post-ad re-entry guard skips a snapshot straddling a reload', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    w.stripAdSegments('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n' + LIVE(1) + '\n', false, si);
+    si.LastCleanNativeM3U8 = '#EXTM3U\n' + LIVE(9) + '\n';
+    si.LastCleanNativePlaylistAt = Date.now();
+    si.LastPlayerReload = Date.now();// inside the 8s window
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:12\n' + AD(1) + '\n', false, si);
+    assert.ok(!out.includes('live9.ts'), 'stale snapshot served inside the re-entry window');
+    assert.ok(out.includes('live1.ts'), 'did not fall back to the recovery cache');
+});
+
+check('strip: a signifier with no strippable segment still counts as stripping', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n' + LIVE(1) + '\n#EXT-X-TWITCH-PREFETCH:https://x/n.ts\n', false, si);
+    assert.strictEqual(si.IsStrippingAdSegments, true);
+    assert.ok(out.includes('live1.ts'), 'live segment dropped');
+    assert.ok(!out.includes('EXT-X-TWITCH-PREFETCH'), 'prefetch kept during a break');
+});
+
+check('strip: a known non-ad DATERANGE is not treated as an ad', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    const out = w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-session"\n' + LIVE(1) + '\n', false, si);
+    assert.strictEqual(si.IsStrippingAdSegments, false);
+    assert.ok(out.includes('live1.ts'));
+    assert.strictEqual(w.cache.size, 0);
+});
+
+check('strip: stripAllSegments treats even live segments as ads', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    w.stripAdSegments('#EXTM3U\n' + LIVE(1) + '\n' + LIVE(2) + '\n', true, si);
+    assert.ok(w.cache.has('live1.ts') && w.cache.has('live2.ts'), 'stripAllSegments did not cache live segments');
+    assert.strictEqual(si.NumStrippedAdSegments, 2);
+});
+
+check('strip: the cache prune drops entries past the 120s TTL', () => {
+    const w = workerScope();
+    const si = w.streamInfo();
+    w.cache.set('stale.ts', Date.now() - 200000);
+    w.cache.set('fresh.ts', Date.now());
+    w.stripAdSegments('#EXTM3U\n' + LIVE(1) + '\n', false, si);
+    assert.ok(!w.cache.has('stale.ts'), 'stale entry survived the prune');
+    assert.ok(w.cache.has('fresh.ts'), 'fresh entry was pruned');
+    assert.ok(si.LastAdCachePruneAt > 0);
+});
+
+check('strip: signifiers come from the shipped declareOptions, not a copy', () => {
+    const w = workerScope();
+    assert.ok(w.signifiers.includes('EXT-X-DATERANGE:CLASS="twitch-trigger"'),
+        'worker scope did not pick up the shipped signifier list');
+});
+
+// ============================================================
 // fetchWithTimeout — v68.5.11 (TTV-AB 23.0.2)
 // ============================================================
 console.log('--- fetchWithTimeout (shipped) ---');

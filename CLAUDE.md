@@ -75,7 +75,7 @@ All read at init, injected into worker blob:
 - **Latency-aware reload health check** — measures `seekable.end - currentTime` before skipping post-ad reload. If >7s behind live or seekable unavailable/garbage, proceeds with reload. Guards against 2^30 sentinel values via `Number.isFinite` + 3600s cap.
 - **User pause intent** — tracks video pause/play events to distinguish user vs script pauses. `weJustPaused` only resets when player wasn't paused (guards against clearing intent during stall recovery).
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
-- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (46 fields vaft, 31 fields video-swap-new). Serialized into worker blob.
+- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (51 fields vaft, 34 fields video-swap-new). Serialized into worker blob.
 
 ## Debug Logging
 
@@ -89,7 +89,11 @@ Two test suites run in CI alongside that, both dependency-free (`node tests/<fil
 - `tests/test.js` — the older suite. Keeps its **own copies** of the functions under test, so a copy can drift from the script that ships; `tests/benchmark.js` is its perf harness.
 - `tests/test-shipped.js` — loads function text out of the real scripts via `tests/extract.js` (slices `    function NAME(` through the first `    }`), so it cannot pass against a stale copy. Also asserts the helpers ported verbatim stay byte-identical across all four vaft files, and guards `test.js`'s copied `AdSignifiers` against `declareOptions`. Add tests for new helpers here, not to the copies.
 
-Byte-identical parity is **not** an invariant for pre-existing functions: the uBlock variants carry trimmed comments and log text, and the testing scripts may diverge outright. `stripAdSegments` and `processM3U8` still have no behavioural tests — they need a worker-scope prelude (`AdSegmentCache`, signifiers, `postMessage`) and are the obvious next step.
+Byte-identical parity is **not** an invariant for pre-existing functions: the uBlock variants carry trimmed comments and log text, and the testing scripts may diverge outright.
+
+`stripAdSegments` has behavioural tests in `test-shipped.js` built on a **real worker scope**: the shipped `declareOptions` supplies every binding it reads (signifiers, URL patterns, the two regexes, `AdSegmentCache`) and the shipped `createStreamInfo` supplies the StreamInfo, so no constant is copied. Reuse `workerScope()` there for anything else in the strip path. Note the strip path deliberately **keeps** ad lines in the playlist and only caches their URLs — the fetch hook serves `BLANK_MP4` for cached URLs, and removing the lines would renumber the playlist under the player.
+
+`processM3U8` still has none. It is async and reaches `StreamInfosByUrl`, `postMessage`, `getAccessToken` and the network, so it needs stubs for all of those rather than a prelude; that is the next step, and the backup-search paths are where the value is.
 
 ## Testing
 
