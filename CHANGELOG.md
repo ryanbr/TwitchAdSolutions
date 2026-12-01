@@ -9,10 +9,16 @@
 
   Two limits, both stated rather than papered over: it reconstructs the **strip** path, so a break served from a committed backup will not look as it did live; and raw files carry no timestamps, so `maxPollGapMs` is `null` — unknown, not `0`. A HAR carries them and gets a real figure.
 
-### Tests
-- Six checks over the tool: the fixture rebuild, idempotent redaction, `null` rather than `0` for an unmeasured gap, HAR parsing (base64 bodies, timestamp ordering, master playlists and segments excluded), media-playlist detection, and the no-copied-rules guard. Mutation-confirmed on three: adding redaction text to the tool, reporting `0` for an unknown gap, and accepting master playlists as polls each fail the suite.
+  It also supplies the one input no capture has ever had: the **master** playlist. That is the `usher.ttvnw.net` response carrying `#EXT-X-STREAM-INF`, and it is what `getStreamUrlForResolution`, the codec-family tiering and the `VIDEO`-group name matching read — the paths where a bad pick splices codecs into Twitch error 4000. The in-page flag cannot see it, because usher is fetched before the worker's m3u8 hook is in play, which is why those three functions have never had real input. A HAR contains it, so `--har` finds it unaided; `--master` overrides or supplies one beside raw poll files.
 
-470 assertions, up from 464.
+  A session can fetch several masters, so the tool takes the last one at or before the first poll — one fetched afterwards never served these polls — and says on stderr when there was more than one. With no master the field is omitted rather than written empty, and the tool says those three functions cannot be exercised without one. Redaction was checked against a real master before trusting it: `RESOLUTION`, `CODECS`, `FRAME-RATE`, `VIDEO` and the media group names all survive, while the session identifiers and signed variant URLs do not. With `--master` the **whole** bundled fixture is reproducible from its own inputs — `expect`, `mediaPolls` and `master`, all byte-identical.
+
+### Tests
+- Eleven checks over the tool: the full fixture rebuild including the master, idempotent redaction, master redaction preserving the selection attributes, the master omitted rather than emptied, master/media playlist discrimination, argument validation, `null` rather than `0` for an unmeasured gap, and HAR parsing (base64 bodies, timestamp ordering, segments excluded, and the right master chosen from three).
+- Mutation-confirmed on six: adding redaction text to the tool, reporting `0` for an unknown gap, accepting master playlists as polls, picking the first master rather than the last before the first poll, emitting an empty master, and skipping master redaction all fail the suite.
+- The no-copied-rules guard is strict enough to fire on a comment naming the redacted attributes, and did. The comment was reworded rather than the guard relaxed: the failure mode it guards is a session identifier reaching a public issue.
+
+475 assertions, up from 464.
 
 ## v68.5.40 (2026-12-02)
 

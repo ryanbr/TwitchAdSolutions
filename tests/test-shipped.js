@@ -1798,6 +1798,53 @@ function fixtureTool() {
         assert.deepStrictEqual(built.mediaPolls, fx.mediaPolls);
     });
 
+    // The master is what getStreamUrlForResolution, the codec-family tiering and the VIDEO-group
+    // name matching read, and no capture had ever carried one: the in-page flag cannot see it,
+    // since usher is fetched before the worker's m3u8 hook is in play. With --master the whole
+    // committed fixture is reproducible from its own inputs, master included.
+    check('tool: --master reproduces the real fixture whole, master included', () => {
+        const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })), fx.master);
+        assert.ok(fx.master && fx.master.includes('#EXT-X-STREAM-INF'),
+            'the bundled fixture should carry a master');
+        assert.strictEqual(built.master, fx.master, 'master not reproduced byte-for-byte');
+        assert.deepStrictEqual(built.expect, fx.expect);
+        assert.deepStrictEqual(built.mediaPolls, fx.mediaPolls);
+    });
+
+    // Redaction must not touch what the variant-selection code reads, or a real master is useless
+    // as a fixture. It must still strip the session identifiers and the signed variant URLs.
+    check('tool: redacting a master keeps the attributes selection depends on', () => {
+        const built = tool.build([{ text: fx.mediaPolls[0], at: null, url: '' }], fx.master);
+        for (const attr of ['RESOLUTION=', 'CODECS=', 'FRAME-RATE=', 'VIDEO=', 'GROUP-ID=']) {
+            assert.ok(built.master.includes(attr), 'master lost ' + attr + ' to redaction');
+        }
+        const dirty = fx.master.replace('USER-IP="0.0.0.0"', 'USER-IP="203.0.113.9"');
+        const out = tool.build([{ text: fx.mediaPolls[0], at: null, url: '' }], dirty).master;
+        assert.ok(!out.includes('203.0.113.9'), 'a master is not being redacted');
+        assert.ok(out.includes('CODECS='), 'redaction removed CODECS from a fresh master');
+    });
+
+    check('tool: the master field is omitted, not emptied, when there is none', () => {
+        const built = tool.build([{ text: fx.mediaPolls[0], at: null, url: '' }]);
+        // master: '' would read as a master that listed no variants.
+        assert.ok(!('master' in built), 'an absent master must not appear as a key');
+    });
+
+    check('tool: a media playlist is not a master, and vice versa', () => {
+        assert.strictEqual(tool.isMasterPlaylist(fx.mediaPolls[0]), false);
+        assert.strictEqual(tool.isMasterPlaylist(fx.master), true);
+        assert.strictEqual(tool.isMediaPlaylist(fx.master), false);
+        assert.strictEqual(tool.isMasterPlaylist(undefined), false);
+    });
+
+    check('tool: --har and poll files together are refused', () => {
+        assert.throws(() => tool.parseArgs(['a.m3u8', '--har', 'c.har']), /not both/);
+        const ok = tool.parseArgs(['--har', 'c.har', '--master', 'm.m3u8']);
+        assert.strictEqual(ok.har, 'c.har');
+        assert.strictEqual(ok.master, 'm.m3u8');
+        assert.deepStrictEqual(ok.files, []);
+    });
+
     check('tool: an unknown poll gap is null, not zero', () => {
         const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
         // Raw files carry no timestamps. Reporting 0 would assert contiguity that was never
@@ -1819,19 +1866,32 @@ function fixtureTool() {
             { startedDateTime: '2026-12-02T10:00:00.000Z', request: { url: 'https://x/p.m3u8' },
               response: { content: { text: Buffer.from(ad(1)).toString('base64'), encoding: 'base64' } } },
             // A master playlist and a segment: neither is a poll.
-            { startedDateTime: '2026-12-02T10:00:01.000Z', request: { url: 'https://x/master.m3u8' },
-              response: { content: { text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/v.m3u8\n' } } },
+            // Two masters. The one that served these polls is the LAST fetched at or before the
+            // first poll; the later one belongs to whatever happened after.
+            { startedDateTime: '2026-12-01T09:00:00.000Z', request: { url: 'https://x/master.m3u8' },
+              response: { content: { text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/stale.m3u8\n' } } },
+            { startedDateTime: '2026-12-02T09:59:59.000Z', request: { url: 'https://x/master.m3u8' },
+              response: { content: { text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2\nhttps://x/right.m3u8\n' } } },
+            { startedDateTime: '2026-12-02T10:00:30.000Z', request: { url: 'https://x/master.m3u8' },
+              response: { content: { text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3\nhttps://x/later.m3u8\n' } } },
             { startedDateTime: '2026-12-02T10:00:02.000Z', request: { url: 'https://x/seg.ts' },
               response: { content: { text: 'not a playlist' } } }
         ] } };
         const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tas-har-')), 'c.har');
         fs.writeFileSync(f, JSON.stringify(har));
         try {
-            const polls = tool.readHar(f);
+            const har2 = tool.readHar(f);
+            const polls = har2.polls;
             assert.strictEqual(polls.length, 2, 'expected 2 media playlists, got ' + polls.length);
             assert.ok(polls[0].text.includes('MEDIA-SEQUENCE:1'), 'polls not sorted into time order');
             assert.ok(polls[1].text.includes('MEDIA-SEQUENCE:2'), 'base64 entry not decoded or misordered');
             assert.strictEqual(tool.build(polls).maxPollGapMs, 6000, 'gap not taken from the HAR times');
+            // The master is found without --master, and it is the right one of the three.
+            assert.strictEqual(har2.masterCount, 3, 'masters not counted');
+            assert.ok(har2.master && har2.master.includes('right.m3u8'),
+                'picked the wrong master: a master after the first poll never served it');
+            assert.ok(tool.build(polls, har2.master).master.includes('right.m3u8'),
+                'the HAR master did not reach the fixture');
         } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
     });
 

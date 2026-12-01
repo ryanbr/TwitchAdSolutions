@@ -144,6 +144,22 @@ playlists out of it, in timestamp order, skipping the master and the segments:
 node tools/fixture-from-polls.js --har capture.har > tests/fixtures/<name>.json
 ```
 
+**The HAR route also picks up the master playlist**, which is the one input no capture has ever
+had. It is the `usher.ttvnw.net` response carrying `#EXT-X-STREAM-INF`, and it is what
+`getStreamUrlForResolution`, the codec-family tiering and the `VIDEO`-group name matching read —
+the paths where a bad pick splices codecs and produces Twitch error 4000. The in-page flag cannot
+see it, because usher is fetched before the worker's m3u8 hook is in play. A session can fetch
+several masters (quality changes, channel switches); the tool takes the last one at or before the
+first poll, since a master fetched afterwards never served these polls, and says so on stderr when
+there was more than one. Override or supply one by hand with:
+
+```
+node tools/fixture-from-polls.js --master master.m3u8 poll1.m3u8 poll2.m3u8 ...
+```
+
+If no master is found the field is **omitted** rather than written empty, and the tool says on
+stderr that those three functions cannot be exercised without one.
+
 **A HAR contains your cookies and `Authorization` header. Never attach one to an issue** — it is
 safe only as local input to this tool, whose output carries neither. The same goes for the raw
 `.m3u8` files: until the tool has redacted them they hold your `X-TV-TWITCH-SESSIONID`, `USER-IP`
@@ -194,7 +210,7 @@ Two things to fix by hand before committing a fixture:
 - **`expect`** records what the script *did* on that run, not what it *should* do. Review it. If the
   run was buggy, committing it as-is locks the bug in as the expectation.
 
-**The master playlist is not captured.** A fixture built this way carries the media playlists only, so it cannot exercise backup variant selection — `getStreamUrlForResolution`, the codec-family tiering, or the `VIDEO`-group name matching. Those paths still have no real-world input. If you want to cover them, grab the master by hand from the Network tab (the `.m3u8` from `usher.ttvnw.net`) and add it as a `master` field, as the bundled fixture does.
+**The in-page flag does not capture the master playlist**, so a fixture built from it carries the media playlists only and cannot exercise backup variant selection — `getStreamUrlForResolution`, the codec-family tiering, or the `VIDEO`-group name matching. Use `tools/fixture-from-polls.js` with a HAR, or pass `--master`, to get one; the bundled fixture's was added by hand before the tool existed.
 
 A CSAI capture has no ad markers in any poll — that is what CSAI means — so `trigger` is
 `'csai'` and `pollsWithAds` is `0`. It cannot drive the strip path, and it is worth keeping anyway:

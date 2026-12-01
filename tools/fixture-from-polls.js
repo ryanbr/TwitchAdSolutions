@@ -14,6 +14,13 @@
 // Usage:
 //   node tools/fixture-from-polls.js poll1.m3u8 poll2.m3u8 ...   # in playlist order
 //   node tools/fixture-from-polls.js --har capture.har
+//   node tools/fixture-from-polls.js --har capture.har --master master.m3u8
+//
+// The master (the usher.ttvnw.net response, carrying #EXT-X-STREAM-INF) is what
+// getStreamUrlForResolution, the codec-family tiering and the VIDEO-group name matching read,
+// and no capture has ever included one: the in-page flag cannot see it, because it is fetched
+// before the worker's m3u8 hook is in play. A HAR does contain it, so --har picks it up on its
+// own; --master overrides that, or supplies one alongside raw poll files.
 //
 // Writes the fixture JSON to stdout. See DEBUG.md for how to collect the inputs, and read the
 // output before committing it: `description` is a placeholder and `expect` records what the code
@@ -42,7 +49,8 @@ function captureScope() {
         + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments,'
         + '\n    CaptureMaxPolls = __opts.CaptureMaxPolls, CaptureCount = __opts.CaptureCount;'
         + '\nreturn { hasAdTags, stripAdSegments, capturePostPoll, createStreamInfo,'
-        + '\n         removeClientSideAdSlotMarkers, cache: AdSegmentCache };';
+        + '\n         removeClientSideAdSlotMarkers, redactPlaylistForCapture,'
+        + '\n         cache: AdSegmentCache };';
     const scope = new Function('postMessage', body)((m) => sent.push(m));
     scope.sent = sent;
     return scope;
@@ -50,6 +58,12 @@ function captureScope() {
 
 function isMediaPlaylist(text) {
     return typeof text === 'string' && text.includes('#EXTINF:') && !text.includes('#EXT-X-STREAM-INF');
+}
+
+// A master lists variants and carries no segments, so the two tests are disjoint: a master must
+// never enter the poll sequence, where it would read as a playlist that had lost its segments.
+function isMasterPlaylist(text) {
+    return typeof text === 'string' && text.includes('#EXT-X-STREAM-INF');
 }
 
 // HAR entries carry a timestamp, so a capture taken this way can report real poll gaps. Files
@@ -62,15 +76,29 @@ function readHar(file) {
         return url.includes('.m3u8');
     });
     const polls = [];
+    const masters = [];
     for (const e of entries) {
         const c = (e.response && e.response.content) || {};
         if (typeof c.text !== 'string') { continue; }
         const text = c.encoding === 'base64' ? Buffer.from(c.text, 'base64').toString('utf8') : c.text;
+        const at = Date.parse(e.startedDateTime);
+        if (isMasterPlaylist(text)) { masters.push({ text: text, at: at }); continue; }
         if (!isMediaPlaylist(text)) { continue; }
-        polls.push({ text: text, at: Date.parse(e.startedDateTime), url: e.request.url });
+        polls.push({ text: text, at: at, url: e.request.url });
     }
     polls.sort((a, b) => a.at - b.at);
-    return polls;
+    masters.sort((a, b) => a.at - b.at);
+    // The master that served these polls is the last one fetched at or before the first poll. A
+    // session can fetch several (quality changes, channel switches), and picking the wrong one
+    // would pair a variant list with polls it never served.
+    let master = null;
+    if (masters.length && polls.length) {
+        const before = masters.filter((m) => m.at <= polls[0].at);
+        master = (before.length ? before[before.length - 1] : masters[0]).text;
+    } else if (masters.length) {
+        master = masters[0].text;
+    }
+    return { polls: polls, master: master, masterCount: masters.length };
 }
 
 function readFiles(files) {
@@ -83,7 +111,7 @@ function readFiles(files) {
     });
 }
 
-function build(polls) {
+function build(polls, masterText) {
     const w = captureScope();
     const si = w.createStreamInfo('fixturechannel', '#EXTM3U', '');
     for (const poll of polls) {
@@ -110,6 +138,14 @@ function build(polls) {
         maxPollGapMs: haveTimes && polls.length > 1
             ? Math.max(...polls.slice(1).map((p, i) => p.at - polls[i].at)) : null,
         builtBy: 'tools/fixture-from-polls.js',
+        // Redacted with the same shipped function as the polls, and verified not to disturb what
+        // the variant-selection code reads: RESOLUTION, CODECS, FRAME-RATE, VIDEO and the
+        // media group names all survive, while the session identifiers and the signed variant
+        // URLs do not (DEBUG.md lists them; naming them here would trip the test that keeps
+        // this file free of redaction rules, and that test is worth more than the detail).
+        // Omitted entirely when absent rather than emitted empty: a fixture carrying an empty
+        // master would read as a master that listed no variants.
+        ...(masterText ? { master: w.redactPlaylistForCapture(String(masterText)) } : {}),
         mediaPolls: cap.map((c) => c.raw),
         expect: {
             rawHasAds: withAds.length > 0,
@@ -118,15 +154,52 @@ function build(polls) {
     };
 }
 
+function parseArgs(argv) {
+    const out = { files: [], har: null, master: null };
+    for (let i = 0; i < argv.length; i++) {
+        if (argv[i] === '--har') { out.har = argv[++i]; }
+        else if (argv[i] === '--master') { out.master = argv[++i]; }
+        else { out.files.push(argv[i]); }
+    }
+    if (out.har && out.files.length) {
+        throw new Error('pass either --har or a list of poll files, not both');
+    }
+    if (out.har === undefined || out.master === undefined) {
+        throw new Error('--har and --master each need a file argument');
+    }
+    return out;
+}
+
 function main(argv) {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
-        process.stderr.write('usage: fixture-from-polls.js poll1.m3u8 [poll2.m3u8 ...]\n'
-                           + '       fixture-from-polls.js --har capture.har\n');
+        process.stderr.write('usage: fixture-from-polls.js poll1.m3u8 [poll2.m3u8 ...] [--master master.m3u8]\n'
+                           + '       fixture-from-polls.js --har capture.har [--master master.m3u8]\n');
         return 1;
     }
-    const polls = argv[0] === '--har' ? readHar(argv[1]) : readFiles(argv);
+    const args = parseArgs(argv);
+    let polls, master = null, masterCount = 0;
+    if (args.har) {
+        const har = readHar(args.har);
+        polls = har.polls; master = har.master; masterCount = har.masterCount;
+    } else {
+        polls = readFiles(args.files);
+    }
     if (!polls.length) { throw new Error('no media playlists found in the input'); }
-    process.stdout.write(JSON.stringify(build(polls), null, 1) + '\n');
+    // An explicit --master wins over whatever the HAR happened to contain.
+    if (args.master) {
+        const text = fs.readFileSync(args.master, 'utf8');
+        if (!isMasterPlaylist(text)) {
+            throw new Error(args.master + ': not a master playlist (no #EXT-X-STREAM-INF)');
+        }
+        master = text;
+    } else if (masterCount > 1) {
+        process.stderr.write('note: ' + masterCount + ' master playlists in the HAR; used the last'
+                           + ' one fetched at or before the first poll. Pass --master to override.\n');
+    } else if (!master) {
+        process.stderr.write('note: no master playlist found. getStreamUrlForResolution and the'
+                           + ' codec tiering cannot be exercised without one \u2014 pass --master.\n');
+    }
+    process.stdout.write(JSON.stringify(build(polls, master), null, 1) + '\n');
     return 0;
 }
 
@@ -135,4 +208,4 @@ if (require.main === module) {
     catch (err) { process.stderr.write('error: ' + (err && err.message ? err.message : err) + '\n'); process.exit(1); }
 }
 
-module.exports = { build, readHar, readFiles, isMediaPlaylist };
+module.exports = { build, readHar, readFiles, isMediaPlaylist, isMasterPlaylist, parseArgs };
