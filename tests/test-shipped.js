@@ -414,6 +414,198 @@ const asyncChecks = (async () => {
 // ============================================================
 // Synced-pair parity: the shipped copies must be byte-identical
 // ============================================================
+// ---------------------------------------------------------------------------
+// Tab-focus resume handler (#245): paused VODs resuming themselves with FFZ on.
+//
+// The handler is nested inside onContentLoaded, so extractFunction() cannot slice it. Instead
+// the real text is cut from the shipped file between two fixed anchors and evaluated with a fake
+// document whose `hidden` getter can be made to lie exactly as an extension makes it lie — by
+// shadowing it as an own property of the instance.
+function tabFocusResume(file) {
+    const src = read(file);
+    const START = '        // Read the REAL visibility rather than document.hidden.';
+    const END = "        document.addEventListener('visibilitychange', visibilityChange);";
+    const a = src.indexOf(START);
+    const b = src.indexOf(END, a);
+    assert.ok(a > 0 && b > a, 'anchors found in ' + file);
+    const body = src.slice(a, b);
+
+    // A fake document: native `hidden` getter on the prototype, like a browser.
+    function makeDoc(realHidden) {
+        function FakeDocument() {}
+        Object.defineProperty(FakeDocument.prototype, 'hidden',
+            { get() { return realHidden.value; }, configurable: true });
+        const doc = new FakeDocument();
+        doc.addEventListener = () => {};
+        return { doc, FakeDocument };
+    }
+
+    function build(opts) {
+        const realHidden = { value: false };
+        const { doc, FakeDocument } = makeDoc(realHidden);
+        if (opts.lie) {
+            // What FFZ does, and what broke this: shadow the getter on the instance so
+            // document.hidden always reads false.
+            Object.defineProperty(doc, 'hidden', { get() { return false; }, configurable: true });
+        }
+        // played.length > 0 unless the scenario says otherwise: a real element always has a
+        // `played` TimeRanges, and anything that has rendered a frame has a non-empty one.
+        const player = { paused: false, ended: false, muted: false, plays: 0,
+                         played: { length: opts.neverPlayed ? 0 : 1 },
+                         play() { this.plays++; return { catch: () => {} }; } };
+        const adVideo = { paused: true, ended: false, muted: false, plays: 0,
+                          play() { this.plays++; return { catch: () => {} }; } };
+        // video-swap-new has no getPlayerVideoElement() and still resolves by DOM order.
+        doc.getElementsByTagName = () => [player];
+        const state = { hasStreamStarted: false, userPauseIntent: false };
+        const fn = new Function('document', 'Document', 'getPlayerVideoElement',
+                                'playerBufferState', 'playPlayer', 'backgroundResumeState',
+                                'clearBackgroundResumeTimers', 'setTimeout', 'clearTimeout',
+                                'console',
+            body + '\n return visibilityChange;');
+        const visibilityChange = fn(doc, FakeDocument,
+            () => (opts.adFirst ? player : player), state,
+            (v) => { v.play(); }, { chains: 0, loggedGiveUp: false }, () => {},
+            () => 0, () => {}, { log: () => {} });
+        return { visibilityChange, realHidden, player, adVideo, state,
+                 goHidden() { realHidden.value = true; visibilityChange(); },
+                 goVisible() { realHidden.value = false; visibilityChange(); } };
+    }
+
+    // 1. The case the handler exists for: playing, tab leaves, Twitch pauses it, tab returns.
+    check(file + ': resumes a Twitch-paused video on tab focus', () => {
+        const t = build({});
+        t.goHidden();
+        t.player.paused = true;          // Twitch paused it while hidden
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 1);
+    });
+
+    // 2. #245 proper: the user paused it, so returning to the tab must leave it paused.
+    check(file + ': leaves a user-paused video paused across a tab switch', () => {
+        const t = build({});
+        t.player.paused = true;          // user paused while visible
+        t.goHidden();
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 0);
+    });
+
+    // 3. #245 with the lying getter — the actual report. Every visibilitychange used to fall
+    //    through to the resume branch with wasVideoPlaying stuck at its initial true.
+    check(file + ': a shadowed document.hidden cannot resume a user-paused video', () => {
+        const t = build({ lie: true });
+        t.player.paused = true;
+        t.goHidden();
+        t.goVisible();
+        t.goHidden();
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 0);
+    });
+
+    // 4. The lie must not cost us the feature. sawHidden alone would block the harm in test 3
+    //    by never being set — but it would equally block this legitimate resume, since the hidden
+    //    branch is where it is set. Only reading the real visibility keeps both halves working,
+    //    so this is the assertion that fails if nativeHidden() is swapped back to document.hidden.
+    check(file + ': still resumes a Twitch-paused video when document.hidden lies', () => {
+        const t = build({ lie: true });
+        t.goHidden();
+        t.player.paused = true;          // Twitch paused it while genuinely hidden
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 1);
+    });
+
+    // 5. Tab opened in the background: no hidden transition was ever observed, so there is no
+    //    evidence the video was ever playing. sawHidden keeps it paused.
+    check(file + ': never resumes without having seen the tab go hidden', () => {
+        const t = build({});
+        t.player.paused = true;
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 0);
+    });
+
+    // 6. The flip side of test 5: a tab that loaded hidden, whose video has never rendered a
+    //    frame, cannot be holding a user's pause — so focusing it must still start playback.
+    //    Without this branch the sawHidden gate would have silently killed background-tab
+    //    autoplay, which is a regression the #245 fix must not cause.
+    check(file + ': starts playback on focus when the video has never played', () => {
+        const t = build({ neverPlayed: true });
+        t.player.paused = true;
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 1);
+    });
+
+    // 7. And the guard on that branch: an unreadable `played` must not be taken as never-played,
+    //    or an unknown becomes a licence to resume a user's pause.
+    check(file + ': an unreadable played range is not treated as never-played', () => {
+        const t = build({});
+        t.player.played = undefined;
+        t.player.paused = true;
+        t.goHidden();
+        t.goVisible();
+        assert.strictEqual(t.player.plays, 0);
+    });
+
+    return body;
+}
+
+function tabFocusIntent() {
+    // Release honours userPauseIntent as a final guard; testing deliberately clears it, licensed
+    // by sawHidden (see the comment at that site), so the two are asserted separately.
+    // userPauseIntent must NOT gate this resume in any script: Twitch's own ad pause fires a
+    // pause event the script did not cause, which is what sets the flag, so honouring it here
+    // would block the resume the handler exists for. All four vaft files clear it instead.
+    check('vaft: the tab-focus resume clears userPauseIntent rather than honouring it', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const a = src.indexOf('        // Read the REAL visibility rather than document.hidden.');
+            const b = src.indexOf("        document.addEventListener('visibilitychange', visibilityChange);", a);
+            const slice = src.slice(a, b).split('\n')
+                .filter((l) => !l.trim().startsWith('//')).join('\n');
+            assert.ok(slice.includes('playerBufferState.userPauseIntent = false;'),
+                f + ' clears userPauseIntent before resuming');
+            const cond = slice.split('\n').find((l) => l.includes('|| neverPlayed)'));
+            assert.ok(cond, f + ' has the resume condition');
+            assert.ok(!cond.includes('userPauseIntent'),
+                f + ' does not gate the resume itself on userPauseIntent');
+        }
+    });
+    check('all scripts: the resume requires sawHidden', () => {
+        for (const f of VAFT.concat(VSN)) {
+            const src = read(f);
+            assert.ok(/if \(\(\(sawHidden && wasVideoPlaying\) \|\| neverPlayed\)/.test(src),
+                f + ' gates on sawHidden, with the never-played branch beside it');
+            assert.ok(src.includes('let wasVideoPlaying = false;'),
+                f + ' no longer defaults wasVideoPlaying to true');
+            assert.ok(!/if \(document\.hidden\) \{\n\s+sawHidden/.test(src),
+                f + ' reads visibility through nativeHidden()');
+        }
+    });
+    check('all scripts: nativeHidden prefers the prototype descriptor over __lookupGetter__', () => {
+        for (const f of VAFT.concat(VSN)) {
+            const src = read(f);
+            const i = src.indexOf('const nativeHidden');
+            const j = src.indexOf('let wasVideoPlaying', i);
+            // Code lines only: the comment above the lookup names __lookupGetter__ while
+            // explaining why it is the fallback, which would invert a raw text comparison.
+            const slice = src.slice(i, j).split('\n')
+                .filter((l) => !l.trim().startsWith('//')).join('\n');
+            assert.ok(slice.includes("Object.getOwnPropertyDescriptor(proto, 'hidden')"),
+                f + ' uses the Document.prototype descriptor');
+            assert.ok(slice.indexOf('getOwnPropertyDescriptor') < slice.indexOf('__lookupGetter__'),
+                f + ' tries the descriptor before __lookupGetter__');
+        }
+    });
+    check('vaft: no videos[0] left outside comments', () => {
+        for (const f of VAFT) {
+            for (const line of read(f).split('\n')) {
+                if (!line.includes('videos[0]')) continue;
+                assert.ok(line.trim().startsWith('//'),
+                    f + ' resolves the player element by helper, not DOM order: ' + line.trim());
+            }
+        }
+    });
+}
+
 function parity(files, names, group) {
     console.log('--- parity: ' + group + ' ---');
     for (const name of names) {
@@ -1080,6 +1272,8 @@ asyncChecks.then(() => {
     playlistUris();
     variantNameMatch();
     prerollOnlyGate();
+    for (const f of VAFT.concat(VSN)) { tabFocusResume(f); }
+    tabFocusIntent();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

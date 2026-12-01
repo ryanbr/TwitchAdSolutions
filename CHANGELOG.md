@@ -1,5 +1,24 @@
 ## Unreleased
 
+## v68.5.25 (2026-12-01)
+
+### Fixed
+- **Paused videos resuming themselves (#245)** — with FFZ installed, pausing a VOD and switching tabs (or just waiting) started it playing again. The cause was in the tab-focus resume handler, which exists to restart a player Twitch paused during an ad on a hidden tab. It read `document.hidden` to decide which half of its job to do, and FFZ redefines that getter. With the getter lying, the hidden branch never ran: `wasVideoPlaying` kept its initial value of `true`, and *every* `visibilitychange` — in both directions — fell through to the resume branch and played a video the user had deliberately paused. The testing scripts were worse, clearing `userPauseIntent` first and then retrying twice.
+
+  Three independent changes, because one is not enough:
+  - **Read the real visibility.** The native getter is taken from `Document.prototype`, not via `document.__lookupGetter__('hidden')` as the fix circulated in #245 does. `__lookupGetter__` walks from the instance upwards, so once an extension has shadowed `hidden` as an own property of `document` it returns the override and reads the very lie we are looking past; it only yields the native getter when captured *before* the override, which against a third-party extension is a load-order coin flip. The prototype descriptor is immune to instance shadowing whatever the load order. `__lookupGetter__` remains the fallback.
+  - **Require having seen the tab go hidden.** `wasVideoPlaying` now starts `false` and a resume additionally needs `sawHidden`. The old `true` default meant a tab that was already hidden when the script loaded would resume a paused video it had never observed playing.
+  - **Let the never-played case through.** A tab that loaded hidden never produces a hidden transition to observe, so `sawHidden` alone would have killed background-tab autoplay. A video whose `played` range is confirmed empty cannot be holding a user's pause, and muted autoplay is permitted, so that resume can genuinely succeed. An *unreadable* `played` is not treated as never-played — an unknown must not become a licence to resume.
+
+  `userPauseIntent` is deliberately **not** consulted. Twitch's own ad pause fires a pause event the script did not cause, which is precisely what sets that flag, so gating the resume on it would block the case the handler exists for; a first cut of this fix did exactly that. It is cleared instead, on the strength of the `sawHidden` evidence, which is what the testing pair already did.
+
+  The first change keeps the feature working under a lying getter; the rest keep it from acting without evidence. Both halves have behavioural tests built on a fake document whose `hidden` getter can be made to lie exactly as an extension makes it lie, and both were mutation-checked.
+
+  Applied to all seven scripts: both vaft pairs (697) and all three video-swap-new files (1.93/61, testing 627), since #245 reports the same symptom under both. video-swap-new gets the visibility reader and the `sawHidden` gate; it has no `getPlayerVideoElement()` or `userPauseIntent` to use, and adding them there is not worth it in a script the README does not recommend.
+
+  Upstream context: the reporter's own fix for this on the FFZ side, FrankerFaceZ/FrankerFaceZ#1855, was never applied — so the override is permanent as far as we are concerned, and the robustness has to be ours.
+- **The last two `videos[0]` sites** — the post-reload unmute and drift-correction block resolved the player by DOM order, so a side or chat ad `<video>` first in the DOM could have taken the unmute and the seek to live edge. These were the two the v68.5.4 sweep missed; `getPlayerVideoElement()` everywhere now, and a test fails on any `videos[0]` outside a comment.
+
 ## v68.5.24 (2026-12-01)
 
 ### Added

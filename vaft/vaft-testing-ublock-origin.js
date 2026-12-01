@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 696;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 697;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3254,28 +3254,31 @@ twitch-videoad.js text/javascript
                                 localStorage.setItem(k, v);
                             }
                         }
-                        const videos = document.getElementsByTagName('video');
+                        // getPlayerVideoElement(), not videos[0]: the last two sites in the
+                        // script that still resolved by DOM order, so an ad element first in the
+                        // DOM could have taken this unmute and this drift seek (#249/#245).
+                        const postReloadVideo = getPlayerVideoElement();
                         // Respect user's mute intent: only force-unmute if LS didn't say mute.
                         // Twitch writes video-muted as '{"default":true}' when user muted via UI;
                         // Chrome autoplay policy can mute even if user didn't (no LS signal).
                         const userIntendedMute = lsSnapshot['video-muted']?.includes('"default":true');
-                        if (videos.length > 0 && videos[0].muted && !userIntendedMute) {
-                            videos[0].muted = false;
+                        if (postReloadVideo && postReloadVideo.muted && !userIntendedMute) {
+                            postReloadVideo.muted = false;
                         }
                         // Correct live drift after reload.
                         // For hard reload with large drift (>5s), hard-seek to live edge to flush
                         // any A/V timestamp desync from strip+BLANK_MP4+recovery activity. Drift
                         // correction at 1.1x would take minutes to catch up 30-60s of drift.
                         // For soft reload or small drift, use existing gradual catch-up.
-                        if (videos.length > 0 && videos[0].buffered.length > 0 && videos[0].readyState >= 3) {
-                            const liveEdge = videos[0].buffered.end(videos[0].buffered.length - 1);
-                            const drift = liveEdge - videos[0].currentTime;
+                        if (postReloadVideo && postReloadVideo.buffered.length > 0 && postReloadVideo.readyState >= 3) {
+                            const liveEdge = postReloadVideo.buffered.end(postReloadVideo.buffered.length - 1);
+                            const drift = liveEdge - postReloadVideo.currentTime;
                             if (hardReload && drift > 5 && Number.isFinite(liveEdge) && liveEdge < 3600) {
                                 console.log('[AD DEBUG] Post-hard-reload seek to live — ' + drift.toFixed(1) + 's behind, jumping to live edge to flush A/V drift');
-                                videos[0].currentTime = liveEdge;
+                                postReloadVideo.currentTime = liveEdge;
                             } else if (drift > 2) {
                                 console.log('[AD DEBUG] Post-reload live drift correction: ' + drift.toFixed(1) + 's behind');
-                                startDriftCorrection(videos[0]);
+                                startDriftCorrection(postReloadVideo);
                             }
                         }
                     } catch {}
@@ -3411,13 +3414,55 @@ twitch-videoad.js text/javascript
         // Issue #255 hardening: the hidden side now has its own resume guard (see
         // scheduleBackgroundResume), and the focus-side resume is verified — a rejected play()
         // here used to strand the player paused ("still frozen when I come back").
-        let wasVideoPlaying = true;
+        // Read the REAL visibility rather than document.hidden. Another extension can redefine
+        // that getter — FFZ does, per issue #245 — and when it lies, the hidden branch below
+        // never runs: wasVideoPlaying keeps its starting value and every visibilitychange then
+        // resumes a video the user paused deliberately. __lookupGetter__ fetches the native
+        // getter, bypassing any page- or extension-level override. Falls back to document.hidden
+        // where the lookup is unavailable. Fix identified by cLearBody03 in #245, from pixeltris
+        // commit 401dc9d, hardened below to survive any load order.
+        const nativeHidden = (function() {
+            try {
+                // Document.prototype first, NOT document.__lookupGetter__('hidden'): that walks
+                // from the instance upwards, so once an extension has shadowed `hidden` as an own
+                // property of document it hands back the override and reads the very lie we are
+                // trying to see past. It only returns the native getter if captured before the
+                // override was installed, which against a third-party extension is a load-order
+                // coin flip. The prototype descriptor is where the native getter lives and is
+                // immune to instance shadowing. __lookupGetter__ stays as the fallback.
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    return function() {
+                        try {
+                            if (g && g.call(document) === true) { return true; }
+                            if (wg && wg.call(document) === true) { return true; }
+                            return false;
+                        } catch { return !!document.hidden; }
+                    };
+                }
+            } catch {}
+            return function() { return !!document.hidden; };
+        })();
+        // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
+        // `true` default meant a tab that was already hidden when the script loaded — or any
+        // session where the hidden branch was skipped — would resume a paused video it had never
+        // observed playing. Belt and braces with the reader above: if visibility is unreadable for
+        // any reason, nothing is resumed rather than everything.
+        let sawHidden = false;
+        let wasVideoPlaying = false;
         const focusResumeTimers = [];
         const visibilityChange = () => {
-            const videos = document.getElementsByTagName('video');
-            if (videos.length === 0) return;
-            if (document.hidden) {
-                wasVideoPlaying = !videos[0].paused && !videos[0].ended;
+            // getPlayerVideoElement(), not videos[0]: the first <video> in the DOM can be a side
+            // or chat ad element (#249).
+            const video = getPlayerVideoElement();
+            if (!video) return;
+            if (nativeHidden()) {
+                sawHidden = true;
+                wasVideoPlaying = !video.paused && !video.ended;
                 return;
             }
             // Back to visible: the hidden-side guard is done — reset its strike budget
@@ -3429,16 +3474,22 @@ twitch-videoad.js text/javascript
             if (!playerBufferState.hasStreamStarted) {
                 playerBufferState.hasStreamStarted = true;
             }
-            if (wasVideoPlaying && !videos[0].ended && videos[0].paused) {
-                // It was playing when the tab went away, so the pause isn't the user's — clear
-                // any misclassified intent before resuming
+            // sawHidden is what licenses clearing the intent below: only if we actually observed
+            // this tab go hidden WHILE PLAYING can the pause be attributed to Twitch rather than
+            // the user. Without it, a lying visibility getter made this resume — and clear a real
+            // user pause, then retry twice — on any visibilitychange (#245).
+            // Never-played is let through alongside sawHidden: a tab that loaded hidden has no
+            // hidden transition to observe, and a video that has not rendered a frame cannot be
+            // one the user paused.
+            const neverPlayed = !!video.played && video.played.length === 0;
+            if (((sawHidden && wasVideoPlaying) || neverPlayed) && !video.ended && video.paused) {
                 playerBufferState.userPauseIntent = false;
-                console.log('[AD DEBUG] Tab focused with the video paused — resuming (muted: ' + videos[0].muted + ')');
-                playPlayer(videos[0], 'tab focus');
+                console.log('[AD DEBUG] Tab focused with the video paused — resuming (muted: ' + video.muted + ')');
+                playPlayer(video, 'tab focus');
                 for (const delay of [400, 1500]) {
                     focusResumeTimers.push(setTimeout(() => {
-                        const v = document.getElementsByTagName('video')[0];
-                        if (v && !document.hidden && v.paused && !v.ended && !playerBufferState.userPauseIntent) {
+                        const v = getPlayerVideoElement();
+                        if (v && !nativeHidden() && v.paused && !v.ended && !playerBufferState.userPauseIntent) {
                             playPlayer(v, 'tab-focus resume retry');
                         }
                     }, delay));

@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 626;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 627;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1585,15 +1585,59 @@ twitch-videoad.js text/javascript
         // extensions that key off real visibility (e.g. BetterTTV "Mute Invisible Player").
         // Resume-on-focus alone is enough to keep playback alive across hidden→visible
         // transitions during ads. Sync'd with TTV-AB v6.5.0.
-        let wasVideoPlaying = true;
+        // Read the REAL visibility rather than document.hidden. Another extension can redefine
+        // that getter — FFZ does, per issue #245 — and when it lies, the hidden branch below
+        // never runs: wasVideoPlaying keeps its starting value and every visibilitychange then
+        // resumes a video the user paused deliberately. __lookupGetter__ fetches the native
+        // getter, bypassing any page- or extension-level override. Falls back to document.hidden
+        // where the lookup is unavailable. Fix identified by cLearBody03 in #245, from pixeltris
+        // commit 401dc9d, hardened below to survive any load order.
+        const nativeHidden = (function() {
+            try {
+                // Document.prototype first, NOT document.__lookupGetter__('hidden'): that walks
+                // from the instance upwards, so once an extension has shadowed `hidden` as an own
+                // property of document it hands back the override and reads the very lie we are
+                // trying to see past. It only returns the native getter if captured before the
+                // override was installed, which against a third-party extension is a load-order
+                // coin flip. The prototype descriptor is where the native getter lives and is
+                // immune to instance shadowing. __lookupGetter__ stays as the fallback.
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    return function() {
+                        try {
+                            if (g && g.call(document) === true) { return true; }
+                            if (wg && wg.call(document) === true) { return true; }
+                            return false;
+                        } catch { return !!document.hidden; }
+                    };
+                }
+            } catch {}
+            return function() { return !!document.hidden; };
+        })();
+        // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
+        // `true` default meant a tab that was already hidden when the script loaded — or any
+        // session where the hidden branch was skipped — would resume a paused video it had never
+        // observed playing. Belt and braces with the reader above: if visibility is unreadable for
+        // any reason, nothing is resumed rather than everything.
+        let sawHidden = false;
+        let wasVideoPlaying = false;
         const visibilityChange = () => {
             const videos = document.getElementsByTagName('video');
             if (videos.length === 0) return;
-            if (document.hidden) {
+            if (nativeHidden()) {
+                sawHidden = true;
                 wasVideoPlaying = !videos[0].paused && !videos[0].ended;
                 return;
             }
-            if (wasVideoPlaying && !videos[0].ended && videos[0].paused) {
+            // Never-played is let through alongside sawHidden: a tab that loaded hidden has no
+            // hidden transition to observe, and a video that has not rendered a frame cannot be
+            // one the user paused.
+            const neverPlayed = !!videos[0].played && videos[0].played.length === 0;
+            if (((sawHidden && wasVideoPlaying) || neverPlayed) && !videos[0].ended && videos[0].paused) {
                 videos[0].play()?.catch?.(() => {});
             }
         };

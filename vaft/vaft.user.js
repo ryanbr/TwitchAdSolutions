@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.24
+// @version      68.5.25
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 110;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 111;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3346,28 +3346,31 @@
                         if (currentPersistenceLS !== null) {
                             localStorage.setItem(lsKeyPersistence, currentPersistenceLS);
                         }
-                        const videos = document.getElementsByTagName('video');
+                        // getPlayerVideoElement(), not videos[0]: the last two sites in the
+                        // script that still resolved by DOM order, so an ad element first in the
+                        // DOM could have taken this unmute and this drift seek (#249/#245).
+                        const postReloadVideo = getPlayerVideoElement();
                         // Respect user's mute intent: only force-unmute if LS didn't say mute.
                         // Twitch writes video-muted as '{"default":true}' when user muted via UI;
                         // Chrome autoplay policy can mute even if user didn't (no LS signal).
                         const userIntendedMute = currentMutedLS && currentMutedLS.includes('"default":true');
-                        if (videos.length > 0 && videos[0].muted && !userIntendedMute) {
-                            videos[0].muted = false;
+                        if (postReloadVideo && postReloadVideo.muted && !userIntendedMute) {
+                            postReloadVideo.muted = false;
                         }
                         // Correct live drift after reload.
                         // For hard reload with large drift (>5s), hard-seek to live edge to flush
                         // any A/V timestamp desync from strip+BLANK_MP4+recovery activity. Drift
                         // correction at 1.1x would take minutes to catch up 30-60s of drift.
                         // For soft reload or small drift, use existing gradual catch-up.
-                        if (videos.length > 0 && videos[0].buffered.length > 0 && videos[0].readyState >= 3) {
-                            const liveEdge = videos[0].buffered.end(videos[0].buffered.length - 1);
-                            const drift = liveEdge - videos[0].currentTime;
+                        if (postReloadVideo && postReloadVideo.buffered.length > 0 && postReloadVideo.readyState >= 3) {
+                            const liveEdge = postReloadVideo.buffered.end(postReloadVideo.buffered.length - 1);
+                            const drift = liveEdge - postReloadVideo.currentTime;
                             if (hardReload && drift > 5 && Number.isFinite(liveEdge) && liveEdge < 3600) {
                                 console.log('[AD DEBUG] Post-hard-reload seek to live — ' + drift.toFixed(1) + 's behind, jumping to live edge to flush A/V drift');
-                                videos[0].currentTime = liveEdge;
+                                postReloadVideo.currentTime = liveEdge;
                             } else if (drift > 2) {
                                 console.log('[AD DEBUG] Post-reload live drift correction: ' + drift.toFixed(1) + 's behind');
-                                startDriftCorrection(videos[0]);
+                                startDriftCorrection(postReloadVideo);
                             }
                         }
                     } catch {}
@@ -3508,19 +3511,77 @@
         // visibility (e.g. BetterTTV "Mute Invisible Player"). Resume-on-focus alone is
         // enough to keep playback alive across hidden→visible transitions during ads.
         // Sync'd with TTV-AB v6.5.0.
-        let wasVideoPlaying = true;
+        // Read the REAL visibility rather than document.hidden. Another extension can redefine
+        // that getter — FFZ does, per issue #245 — and when it lies, the hidden branch below
+        // never runs: wasVideoPlaying keeps its starting value and every visibilitychange then
+        // resumes a video the user paused deliberately. __lookupGetter__ fetches the native
+        // getter, bypassing any page- or extension-level override. Falls back to document.hidden
+        // where the lookup is unavailable. Fix identified by cLearBody03 in #245, from pixeltris
+        // commit 401dc9d, hardened below to survive any load order.
+        const nativeHidden = (function() {
+            try {
+                // Document.prototype first, NOT document.__lookupGetter__('hidden'): that walks
+                // from the instance upwards, so once an extension has shadowed `hidden` as an own
+                // property of document it hands back the override and reads the very lie we are
+                // trying to see past. It only returns the native getter if captured before the
+                // override was installed, which against a third-party extension is a load-order
+                // coin flip. The prototype descriptor is where the native getter lives and is
+                // immune to instance shadowing. __lookupGetter__ stays as the fallback.
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    return function() {
+                        try {
+                            if (g && g.call(document) === true) { return true; }
+                            if (wg && wg.call(document) === true) { return true; }
+                            return false;
+                        } catch { return !!document.hidden; }
+                    };
+                }
+            } catch {}
+            return function() { return !!document.hidden; };
+        })();
+        // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
+        // `true` default meant a tab that was already hidden when the script loaded — or any
+        // session where the hidden branch was skipped — would resume a paused video it had never
+        // observed playing. Belt and braces with the reader above: if visibility is unreadable for
+        // any reason, nothing is resumed rather than everything.
+        let sawHidden = false;
+        let wasVideoPlaying = false;
         const visibilityChange = () => {
-            const videos = document.getElementsByTagName('video');
-            if (videos.length === 0) return;
-            if (document.hidden) {
-                wasVideoPlaying = !videos[0].paused && !videos[0].ended;
+            // getPlayerVideoElement(), not videos[0]: the first <video> in the DOM can be a side
+            // or chat ad element (#249), and resuming or reading the paused state of one of those
+            // is exactly the mix-up v68.5.4 fixed everywhere except here.
+            const video = getPlayerVideoElement();
+            if (!video) return;
+            if (nativeHidden()) {
+                sawHidden = true;
+                wasVideoPlaying = !video.paused && !video.ended;
                 return;
             }
             if (!playerBufferState.hasStreamStarted) {
                 playerBufferState.hasStreamStarted = true;
             }
-            if (wasVideoPlaying && !videos[0].ended && videos[0].paused) {
-                videos[0].play()?.catch?.(() => {});
+            // sawHidden is the evidence that licenses a resume: only if we actually saw this tab
+            // go hidden WHILE PLAYING can the pause be attributed to Twitch rather than the user.
+            //
+            // userPauseIntent is deliberately NOT consulted. Twitch's own ad pause fires a pause
+            // event we did not cause, which is exactly what sets that flag, so honouring it here
+            // would block the resume this handler exists for. It is cleared instead, as the
+            // testing pair already does, on the strength of the sawHidden evidence.
+            //
+            // The never-played case is also let through: a tab that loaded hidden never produces
+            // a hidden transition to observe, and a video that has not rendered a single frame
+            // cannot be one the user paused. Muted autoplay is permitted, so this play() can
+            // genuinely succeed there — without this branch, opening a stream in a background tab
+            // and then focusing it would no longer start playback.
+            const neverPlayed = !!video.played && video.played.length === 0;
+            if (((sawHidden && wasVideoPlaying) || neverPlayed) && !video.ended && video.paused) {
+                playerBufferState.userPauseIntent = false;
+                video.play()?.catch?.(() => {});
             }
         };
         document.addEventListener('visibilitychange', visibilityChange);

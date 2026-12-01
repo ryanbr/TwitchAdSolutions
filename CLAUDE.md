@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.24/110, video-swap-new 1.92/60, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 696.0.0/696, video-swap-new -/626.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.25/111, video-swap-new 1.93/61, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 697.0.0/697, video-swap-new -/627.
 
 ## localStorage Config
 
@@ -132,6 +132,10 @@ Testing-only functions also serialized into the worker blob (same no-outer-scope
 - **Separate `<video>` ad elements** beside the player and in chat (#249) — hidden, muted and paused (a `display:none` video still plays audio), marked `dataset.tasAdHidden = '1'`, and restored when the element is recycled onto real content. Two detection signals, mirroring TTV-AB's `_isIndependentVideoAd`:
   1. **Amazon ad-CDN host** (`media-amazon.com`) on `currentSrc`, the `src` attribute or any `<source>` child. Cannot false-positive on the live stream: MediaSource always gives the primary player a `blob:` URL.
   2. **`aria-label` on the element** — exactly `video advertisement` or prefixed `this advertisement`, or an `aria-labelledby` pointing at a *hidden* sibling (v68.5.10, TTV-AB 24.0.0/#93 — Twitch also serves these from other hosts with custom labels). Weaker, so it is gated on: non-`blob:` source, host not Twitch-owned (`twitch.tv`/`ttvnw.net`/`twitchcdn.net`/`jtvnw.net` — a clip or VOD plays from a Twitch CDN over a plain URL), and the element confirmed not to be the player's own. With the player handle unavailable (nulled across reloads) only an already-marked element stays suppressed, which is what stops the ad flashing with sound through a player restart. English-only, as upstream is.
+
+**Visibility is not trustworthy.** The tab-focus resume handler must never read `document.hidden` directly: FFZ redefines that getter (the reporter's fix for it, FrankerFaceZ/FrankerFaceZ#1855, was never applied), and when it lies the handler's hidden branch never runs, so it resumes videos the user paused (#245). Take the native getter from `Document.prototype` via `Object.getOwnPropertyDescriptor` — **not** `document.__lookupGetter__('hidden')`, which walks from the instance up and returns an own-property override, so it reads the lie unless captured before the override was installed. A resume also requires `sawHidden` — having actually observed this tab go hidden while playing — or a confirmed-empty `played` range, which is what keeps background-tab autoplay working for a tab that loaded hidden and so never produced a transition to observe. An unreadable `played` is not never-played. Do **not** gate the resume on `userPauseIntent`: Twitch's ad pause fires a pause event the script did not cause, which sets that flag, so honouring it blocks the resume the handler exists for. All four vaft files clear it instead, licensed by the `sawHidden` evidence. Tests in `test-shipped.js` cover both halves on a fake document whose getter lies the same way.
+
+Resolve the player element with `getPlayerVideoElement()`, never `document.getElementsByTagName('video')[0]`. A test fails the build on any `videos[0]` outside a comment in the vaft files; video-swap-new still resolves by DOM order, as it has no such helper.
 
 Both signals feed one `isAdVideo` flag, which also gates the restore branch — a label-detected ad would otherwise be un-hidden on the next tick.
 
