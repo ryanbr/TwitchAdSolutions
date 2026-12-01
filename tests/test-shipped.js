@@ -1201,6 +1201,59 @@ function playlistCapture() {
         }
     });
 
+// Twitch's master moved from one #EXT-X-TWITCH-INFO line of NAME="value" attributes to one
+    // #EXT-X-SESSION-DATA line per field, name in DATA-ID and payload in VALUE. Every rule keyed
+    // on NAME="value" matched nothing in the new form, and a master captured 2026-12-01 leaked
+    // USER-IP, SERVING-ID, VIDEO-SESSION-ID and the 1KB base64 C and E values in full (v68.5.41).
+    //
+    // These run the redactor over UNREDACTED input on purpose. Asserting over the committed
+    // fixture instead passes with the rules deleted, because the file on disk is already clean --
+    // which is exactly how the first version of these tests failed to catch anything.
+    check('redact: the new SESSION-DATA master form is redacted', () => {
+        const master = [
+            '#EXTM3U',
+            '#EXT-X-SESSION-DATA:DATA-ID="USER-IP",VALUE="203.0.113.7"',
+            '#EXT-X-SESSION-DATA:DATA-ID="SERVING-ID",VALUE="1e8b400ee9e8405ea96fe203c1711b9f"',
+            '#EXT-X-SESSION-DATA:DATA-ID="VIDEO-SESSION-ID",VALUE="5790326975089850241"',
+            '#EXT-X-SESSION-DATA:DATA-ID="C",VALUE="aHR0cHM6Ly9zZWNyZXQuZXhhbXBsZS5uZXQv"',
+            '#EXT-X-SESSION-DATA:DATA-ID="E",VALUE="aHR0cHM6Ly9vdGhlci5leGFtcGxlLm5ldC8"',
+            '#EXT-X-SESSION-DATA:DATA-ID="NODE",VALUE="7dba300ff494.j.cloudfront.hls.ttvnw.net"',
+            '#EXT-X-SESSION-DATA:DATA-ID="USER-COUNTRY",VALUE="NZ"',
+            '#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.4D401F,mp4a.40.2",VIDEO="chunked"',
+            'https://usw24.playlist.ttvnw.net/v1/playlist/short.m3u8'
+        ].join('\n');
+        const out = redact(master);
+        assert.ok(/DATA-ID="USER-IP",VALUE="0\.0\.0\.0"/.test(out), 'USER-IP not neutralised');
+        for (const id of ['SERVING-ID', 'VIDEO-SESSION-ID', 'C', 'E']) {
+            assert.ok(new RegExp('DATA-ID="' + id + '",VALUE="REDACTED"').test(out),
+                id + ' not redacted in the SESSION-DATA form');
+        }
+        // These are not address-shaped, so the IPv4 backstop cannot cover them: this is what
+        // distinguishes the structured rule from the backstop.
+        for (const v of ['1e8b400ee9e8405ea96fe203c1711b9f', '5790326975089850241',
+                         'aHR0cHM6Ly9zZWNyZXQuZXhhbXBsZS5uZXQv']) {
+            assert.ok(!out.includes(v), 'a sensitive value survived: ' + v.slice(0, 16));
+        }
+        // Benign fields survive, or a captured master stops being diagnosable.
+        assert.ok(out.includes('VALUE="7dba300ff494.j.cloudfront.hls.ttvnw.net"'), 'NODE lost');
+        assert.ok(out.includes('VALUE="NZ"'), 'USER-COUNTRY lost');
+        assert.ok(out.includes('CODECS="avc1.4D401F,mp4a.40.2"'), 'CODECS must survive');
+    });
+
+    check('redact: any dotted quad is neutralised, whatever carries it', () => {
+        // The backstop, for the next format change. Twitch has now moved this field once.
+        const out = redact('#EXT-X-SOMETHING:HOST="198.51.100.23",OTHER="x"\n');
+        assert.ok(!out.includes('198.51.100.23'), 'an address in an unknown attribute survived');
+        assert.ok(out.includes('0.0.0.0'), 'the address was removed but not replaced');
+        // And it must not eat things that merely look numeric.
+        const keep = redact('#EXT-X-STREAM-INF:CODECS="avc1.4D401F,mp4a.40.2"\n'
+                          + '#EXT-X-SESSION-DATA:DATA-ID="SERVER-TIME",VALUE="1796164630.92"\n'
+                          + '#EXTINF:2.000,live\n');
+        assert.ok(keep.includes('mp4a.40.2'), 'a codec string was mangled as an address');
+        assert.ok(keep.includes('1796164630.92'), 'a timestamp was mangled as an address');
+        assert.ok(keep.includes('#EXTINF:2.000'), 'a duration was mangled as an address');
+    });
+
     check('redact: drops query strings and tokenises long path segments', () => {
         const u = 'https://video-edge-abc.fra02.abs.hls.ttvnw.net/v1/segment/'
                 + 'CpUEveryLongOpaqueSignedSegmentNameThatExceedsThirtyTwoChars.ts?sig=SECRETSIG&token=SECRETTOKEN';
@@ -2068,6 +2121,103 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
     });
 }
 
+// ---------------------------------------------------------------------------
+// The second real capture: a MIDROLL with a five-ad pod, taken 2026-12-01 via CDP rather than the
+// in-page flag. It is the input v68.5.39 was written for and had none of, and its master arrives
+// in Twitch's new #EXT-X-SESSION-DATA format, which the redaction rules did not cover.
+function realMidroll() {
+    console.log('--- real captured midroll (2026-12-01) ---');
+    const fx = require('./fixtures/midroll-stitched-ad-2026-12-01.json');
+
+    // The headline property: nothing sensitive may be in a committed fixture. This is the
+    // regression test for the leak that shipped in redactPlaylistForCapture until v68.5.41 --
+    // a master captured on this date carried USER-IP, SERVING-ID, VIDEO-SESSION-ID and the 1KB
+    // base64 C and E values in full, because every rule keyed on NAME="value" and the new format
+    // puts the name in DATA-ID and the payload in VALUE.
+    check('midroll fixture: carries no address, signature or session id', () => {
+        const blob = JSON.stringify(fx);
+        const ips = [...new Set(blob.match(/\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b/g) || [])];
+        assert.deepStrictEqual(ips.filter((ip) => ip !== '0.0.0.0'), [],
+            'an address survived redaction in a committed fixture');
+        for (const probe of ['?sig=', 'token=', '&sig=']) {
+            assert.ok(!blob.includes(probe), 'a signed query survived: ' + probe);
+        }
+        for (const id of ['SERVING-ID', 'VIDEO-SESSION-ID']) {
+            const m = fx.master.match(new RegExp('DATA-ID="' + id + '",VALUE="([^"]*)"'));
+            assert.ok(m, 'expected the new master to carry ' + id);
+            assert.strictEqual(m[1], 'REDACTED', id + ' was not redacted in the new format');
+        }
+        const ip = fx.master.match(/DATA-ID="USER-IP",VALUE="([^"]*)"/);
+        assert.ok(ip, 'expected the new master to carry USER-IP');
+        assert.strictEqual(ip[1], '0.0.0.0', 'USER-IP was not neutralised in the new format');
+    });
+
+    // Benign fields must survive, or a captured master stops being diagnosable.
+    check('midroll fixture: the master keeps the fields that make it useful', () => {
+        for (const keep of ['NODE', 'CLUSTER', 'ORIGIN', 'USER-COUNTRY', 'TRANSCODEMODE']) {
+            const m = fx.master.match(new RegExp('DATA-ID="' + keep + '",VALUE="([^"]*)"'));
+            assert.ok(m && m[1] && m[1] !== 'REDACTED', keep + ' should not be redacted');
+        }
+        assert.ok(fx.master.includes('#EXT-X-STREAM-INF'), 'the master lost its variant list');
+        assert.ok(/CODECS="/.test(fx.master), 'the master lost CODECS');
+    });
+
+    // This is the shape v68.5.39's tail qualification exists for, with real numbers at last.
+    check('midroll fixture: a five-ad pod discloses one ad and never catches up', () => {
+        const w = workerScope(VAFT[0]);
+        const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                         ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+        const ad = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'));
+        assert.strictEqual(ad.length, 6, 'expected six ad-laden polls, got ' + ad.length);
+        for (const poll of ad) {
+            assert.ok(w.hasAdTags(poll), 'an ad-laden poll was not detected');
+            assert.ok(/X-TV-TWITCH-AD-POD-LENGTH="5"/.test(poll), 'expected a five-ad pod');
+            assert.ok(/ROLL-TYPE="MIDROLL"/.test(poll), 'expected a midroll');
+            // One marked ad per poll, every poll, start to finish: the union across the whole
+            // break is still 1 of 5, which is exactly when the tail line must qualify itself.
+            assert.strictEqual(win(poll).ads, 1, 'expected exactly one marked ad in every poll');
+        }
+        const starts = new Set();
+        for (const poll of ad) { for (const st of win(poll).starts) { starts.add(st); } }
+        assert.strictEqual(starts.size, 1,
+            'the union across the break should still be one ad -- the refresh never caught the '
+          + 'other four, which is the open question this fixture exists to document');
+    });
+
+    // Shapes no fixture had before this capture.
+    check('midroll fixture: carries tags no other fixture has', () => {
+        const all = fx.mediaPolls.join('\n');
+        assert.ok(all.includes('#EXT-X-TWITCH-PREFETCH'), 'expected prefetch hints');
+        assert.ok(all.includes('#EXT-X-TWITCH-LIVE-SEQUENCE'), 'expected the live-sequence tag');
+        // And a contiguous, advancing MEDIA-SEQUENCE, unlike the preroll fixture pinned at 0.
+        const seqs = fx.mediaPolls.map((t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]));
+        for (let i = 1; i < seqs.length; i++) {
+            assert.strictEqual(seqs[i], seqs[i - 1] + 1, 'MEDIA-SEQUENCE is not contiguous at ' + i);
+        }
+        assert.strictEqual(fx.maxPollGapMs, 2000, 'expected a contiguous 2s poll cadence');
+        assert.strictEqual(fx.trigger, 'ssai');
+    });
+
+    check('midroll fixture: the strip path leaks no ad media', () => {
+        const w = workerScope(VAFT[0]);
+        const si = w.streamInfo();
+        let leaked = 0;
+        for (const poll of fx.mediaPolls) {
+            const out = w.stripAdSegments(poll, false, si);
+            const lines = out.split('\n');
+            for (let i = 0; i < lines.length - 1; i++) {
+                if (!lines[i].startsWith('#EXTINF')) { continue; }
+                const next = lines[i + 1];
+                if ((!lines[i].includes(',live') || w.urlPatterns.some((pat) => next.includes(pat)))
+                    && !w.cache.has(next)) { leaked++; }
+            }
+        }
+        assert.strictEqual(leaked, fx.expect.leakedAdSegments,
+            'leak count disagrees with the fixture: got ' + leaked);
+        assert.strictEqual(leaked, 0, 'the player would fetch real ad media');
+    });
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -2736,6 +2886,7 @@ asyncChecks.then(() => {
     workerBlobVariables();
     streamInfoFieldCounts();
     benchmarkGuard();
+    realMidroll();
     fixtureTool();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');

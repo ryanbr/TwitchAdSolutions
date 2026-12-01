@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.40
+// @version      68.5.41
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 126;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 127;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1396,7 +1396,31 @@
         };
         return textStr
             .replace(/USER-IP="[^"]*"/g, 'USER-IP="0.0.0.0"')
+            // Twitch's master playlist moved from one #EXT-X-TWITCH-INFO line carrying
+            // NAME="value" attributes to one #EXT-X-SESSION-DATA line per field, where the name
+            // is in DATA-ID and the payload in VALUE. Every rule above keys on NAME="value" and
+            // therefore matches nothing in the new form: a master captured on 2026-12-01 leaked
+            // USER-IP, SERVING-ID, VIDEO-SESSION-ID and the 1KB base64 C and E values (encoded
+            // signed URLs) in full. The in-page flag never reached this, because it cannot see
+            // the master at all; tools/fixture-from-polls.js can, which is how it surfaced.
+            // Benign DATA-IDs are deliberately kept -- NODE, CLUSTER, ORIGIN, USER-COUNTRY and
+            // the timing fields are what make a captured master diagnosable.
+            .replace(/(#EXT-X-SESSION-DATA:DATA-ID=")([^"]+)(",VALUE=")[^"]*(")/g,
+                function(all, pre, dataId, mid, post) {
+                    if (dataId === 'USER-IP') { return pre + dataId + mid + '0.0.0.0' + post; }
+                    const secret = ['C', 'E', 'SERVING-ID', 'VIDEO-SESSION-ID',
+                                    'X-TV-TWITCH-SESSIONID'];
+                    if (secret.indexOf(dataId) !== -1) {
+                        return pre + dataId + mid + 'REDACTED' + post;
+                    }
+                    return all;
+                })
             .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|X-TV-TWITCH-AD-RADS-TOKEN|X-TV-TWITCH-AD-AD-SESSION-ID|X-TV-TWITCH-AD-CLICK-BEACON-ID)="[^"]*"/g, '$1="REDACTED"')
+            // Backstop for the next format change: any remaining dotted quad is an address,
+            // never a codec string (mp4a.40.2 has three parts) or a timestamp (two). Twitch
+            // has now moved this field once, so a rule that does not depend on the shape of
+            // the surrounding attribute is worth having.
+            .replace(/\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\b/g, '0.0.0.0')
             .replace(/https?:\/\/[^\s",]+/g, function(u) {
                 // Query strings carry the signature; drop them entirely rather than try to parse.
                 const q = u.indexOf('?');

@@ -1,5 +1,32 @@
 ## Unreleased
 
+## v68.5.41 (2026-12-02)
+
+### Fixed
+- **The capture leaked the viewer's IP, serving id, video session id and two signed URL blobs.** Twitch's master playlist moved from a single `#EXT-X-TWITCH-INFO` line of `NAME="value"` attributes to one `#EXT-X-SESSION-DATA:DATA-ID="NAME",VALUE="..."` line per field. Every rule in `redactPlaylistForCapture` keys on `NAME="value"`, so none of them matched the new form: a master captured on 2026-12-01 carried `USER-IP`, `SERVING-ID`, `VIDEO-SESSION-ID` and the two ~1KB base64 `C`/`E` values (encoded signed URLs) **in full**.
+
+  A capture exists to be pasted into a public issue, so this is the one class of defect in that path that matters most. It is now redacted by a `DATA-ID`-keyed rule, plus a dotted-quad backstop that neutralises an address in any attribute at all — Twitch has moved this field once, and a rule that does not depend on the shape of the surrounding attribute is worth having. Benign `DATA-ID`s are kept on purpose (`NODE`, `CLUSTER`, `ORIGIN`, `USER-COUNTRY`, the timing fields): they are what make a captured master diagnosable, and the backstop is narrow enough to leave `mp4a.40.2`, `1796164630.92` and `#EXTINF:2.000` alone.
+
+  The in-page flag never reached this, because it cannot see the master at all. `tools/fixture-from-polls.js` can, which is how it surfaced — on the first real master anyone has captured.
+
+### Added
+- **`tests/fixtures/midroll-stitched-ad-2026-12-01.json`** — a real **midroll**, captured from `twitch.tv/aspen` over CDP in an anonymous session. 3 clean lead-in polls then 6 ad-laden, `MEDIA-SEQUENCE` advancing 8426-8434 contiguously (the preroll fixture is pinned at 0), segments 14→17, `maxPollGapMs` 2000, and a master in the new format.
+
+  Its value is the pod: **`POD-LENGTH="5"` with exactly one stitched-ad DATERANGE ever marked** (`POD-POSITION="0"`, `DURATION=30.235`), which never catches up across the break. That is precisely the shape behind the field report that drove v68.5.39's `only N of M pod ads ever marked`, and it had no real input until now. It also carries `#EXT-X-TWITCH-PREFETCH` and `#EXT-X-TWITCH-LIVE-SEQUENCE`, in no other fixture.
+
+  It documents an open question rather than settling it: the per-poll declared-end refresh never saw ads 2-5 over the whole break, and whether Twitch withholds them or we read them wrongly is still unanswered.
+
+### Changed
+- `AdSignifiers`' CLASS-anchored entries: the attribute-order finding is now confirmed on **independent** data. This capture carries 7060 DATERANGE lines across eight classes — including `twitch-maf-ad`, which no capture had before — and **all 7060 put `ID` first**. The `twitch-maf-ad` half was an inference from one session; it is now observed.
+
+### Tests
+- Redaction is asserted against **unredacted** SESSION-DATA input, not against the committed fixture. The first version of these tests asserted over the fixture and passed with both new rules deleted, because the file on disk is already clean — the fifth harness defect of that shape in this file. Both rules are now mutation-confirmed, and the structured rule is distinguished from the backstop by asserting values that are not address-shaped.
+- The committed midroll fixture is asserted to contain no address but `0.0.0.0`, no signed query, and `REDACTED` for the session identifiers; and separately that the master keeps `NODE`, `CLUSTER`, `ORIGIN`, `USER-COUNTRY`, `TRANSCODEMODE`, its variant list and `CODECS`.
+- Five checks over the new fixture: the five-ad pod disclosing one ad with a union of one across the break, the never-before-captured tags, contiguous `MEDIA-SEQUENCE`, and the strip path leaking no ad media.
+
+490 assertions, up from 483.
+
+
 ### Fixed (documentation and tests only)
 - **Two of the five `AdSignifiers` do not match any Twitch output we have captured**, found while running the new tool over a playlist carrying every exotic tag and noticing `twitch-maf-ad` was absent from the reported signifiers. `EXT-X-DATERANGE:CLASS="twitch-maf-ad"` and `EXT-X-DATERANGE:CLASS="twitch-trigger"` anchor `CLASS=` directly to `EXT-X-DATERANGE:`, and Twitch emits `ID=` first — in 44 of 44 DATERANGE lines across the fixture's six polls and its master, over six distinct CLASS values. The bare `stitched-ad` and `twitch-stitched` substrings have been doing all the work, which is why nothing ever looked wrong.
 
