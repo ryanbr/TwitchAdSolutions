@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      679.0.0
+// @version      680.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 679;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 680;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -207,7 +207,24 @@
             LoggedTokenFailureStreak: false,
         };
     }
-    const loggedCsaiTypes = new Set();
+    // CSAI ad-request counters, keyed by type and split on whether a detected ad break was in
+    // progress. The no-break tally is the point: an ad served while the m3u8 carried no markers
+    // is one vaft never sees — nothing stripped, no backup searched, nothing else in the log.
+    // The previous once-per-session latch could not surface that at all.
+    const csaiRequestCounts = Object.create(null);
+    function countCsaiRequest(csaiType, transport) {
+        const inBreak = playerBufferState.inAdBreak === true;
+        const c = csaiRequestCounts[csaiType] || (csaiRequestCounts[csaiType] = { inBreak: 0, noBreak: 0 });
+        const n = inBreak ? ++c.inBreak : ++c.noBreak;
+        // First, then every 10th. Both totals and the channel ride on every line so a dump
+        // spanning several channels reads as a ratio without the whole session in hand.
+        if (n !== 1 && n % 10 !== 0) { return; }
+        const chan = playerBufferState.channelName ? ' on ' + playerBufferState.channelName : '';
+        console.log('[AD DEBUG] CSAI ad request (' + transport + ') — type: ' + csaiType + chan
+            + (inBreak ? ' during a detected break' : ' with NO break detected — vaft never saw this ad')
+            + ' | this type so far: ' + c.noBreak + ' unseen, ' + c.inBreak + ' during breaks'
+            + (n === 1 ? ' (client-side insertion, not blockable via m3u8)' : ''));
+    }
     let isActivelyStrippingAds = false;
     let localStorageHookFailed = false;
     const twitchWorkers = [];
@@ -474,7 +491,11 @@
                         if (e.data.hasAds && (driftCatchUpInterval || driftCatchUpTimeout)) {
                             if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
                             if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
-                            try { document.querySelector('video').playbackRate = 1.0; } catch {}
+                            // Fall back to the element drift correction started on: both timers are
+                            // cleared above, so a null here would leave the rate at DriftCorrectionRate
+                            // with nothing left to clamp it.
+                            try { const dv = getPlayerVideoElement() || driftVideoElement; if (dv) { dv.playbackRate = 1.0; } } catch {}
+                            driftVideoElement = null;
                         }
                     } else if (e.data.key == 'PauseResumePlayer') {
                         doTwitchPlayerTask(true, false);
@@ -1913,21 +1934,27 @@
     let playerForMonitoringBuffering = null;
     let driftCatchUpInterval = null;
     let driftCatchUpTimeout = null;
+    // The element startDriftCorrection() set the rate on. getPlayerVideoElement() can return
+    // null (every <video> marked as an ad), and the ad-start handler clears both timers before
+    // resetting the rate — with no element and nothing left scheduled, 1.1x would stick.
+    let driftVideoElement = null;
     function startDriftCorrection(videoElement) {
         if (DriftCorrectionRate <= 1) return;
         if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
         if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
         videoElement.playbackRate = DriftCorrectionRate;
+        driftVideoElement = videoElement;
         console.log('[AD DEBUG] Drift correction: catching up at ' + DriftCorrectionRate + 'x');
         driftCatchUpInterval = setInterval(() => {
             try {
-                const vid = document.querySelector('video');
+                const vid = getPlayerVideoElement();
                 if (vid && vid.buffered.length > 0) {
                     if (vid.buffered.end(vid.buffered.length - 1) - vid.currentTime <= 1) {
                         vid.playbackRate = 1.0;
                         console.log('[AD DEBUG] Drift correction complete — resumed normal playback speed');
                         clearInterval(driftCatchUpInterval); driftCatchUpInterval = null;
                         if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
+                        driftVideoElement = null;
                     }
                 }
             } catch { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
@@ -1936,6 +1963,7 @@
             try { videoElement.playbackRate = 1.0; } catch {}
             if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
             driftCatchUpTimeout = null;
+            driftVideoElement = null;
         }, 30000);
     }
     const playerBufferState = {
@@ -2428,6 +2456,17 @@
             setTimeout(monitorPlayerBuffering, rescheduleDelay);
         }
     }
+    // document.querySelector('video') returns the first <video> in the DOM, which since
+    // July 2026 can be a separate Twitch ad element beside the player or in chat (#249).
+    // Skip anything the guard below has marked, so mute/playbackRate work always lands on
+    // the real player instead of being aimed at — or skipped because of — an ad element.
+    function getPlayerVideoElement() {
+        const videos = document.getElementsByTagName('video');
+        for (let i = 0; i < videos.length; i++) {
+            if (!videos[i].dataset.tasAdHidden) { return videos[i]; }
+        }
+        return null;
+    }
     // Hide Twitch's ad break / Turbo promo / stream display ad overlays when we're already blocking ads
     function hideTwitchAdOverlays() {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) return;
@@ -2472,7 +2511,7 @@
                 try { vid.muted = true; if (!vid.paused) vid.pause(); } catch {}
                 if (!vid.dataset.tasAdHidden) {
                     // '1', not '': dataset returns the empty string as-is, which is falsy —
-                    // the once-only log and the restore branch below would both misread it.
+                    // the once-only log, the restore branch and getPlayerVideoElement() would all misread it.
                     vid.dataset.tasAdHidden = '1';
                     console.log('[AD DEBUG] Hidden separate Twitch video ad (' + adHost + ') — issue #249');
                 }
@@ -2737,7 +2776,7 @@
             // there is no click to hide, so muting would be a pure regression on those devices.
             if (hardReload || refreshToken) {
                 try {
-                    const v = document.querySelector('video');
+                    const v = getPlayerVideoElement();
                     const wasInitiallyUnmuted = v && !v.muted;
                     // Issue #200 fix v636: session-scoped vaftEverUnmuted (was timestamp-decay
                     // in v635, which was too tight for AFK users — Tgod1991's 2026-05-12 log
@@ -2770,13 +2809,11 @@
                             document.removeEventListener('playing', listener, true);
                             document.removeEventListener('loadeddata', listener, true);
                             try {
-                                const cur = document.querySelector('video');
+                                const cur = getPlayerVideoElement();
                                 const trigger = sourceEvent && sourceEvent.type ? sourceEvent.type : 'safety-timeout(4000ms)';
                                 const targetMatch = (sourceEvent && sourceEvent.target && sourceEvent.target.tagName === 'VIDEO') ? (cur === sourceEvent.target ? 'same' : 'different') : 'n/a';
                                 console.log('[AD DEBUG] Restore — trigger=' + trigger + ', cur=' + (cur ? 'present' : 'null') + ', cur.muted-before=' + (cur ? cur.muted : 'n/a') + ', target-match=' + targetMatch + ', initial-mute=' + (wasInitiallyUnmuted ? 'unmuted' : 'already-muted'));
-                                // Never unmute an element the separate video-ad guard is suppressing:
-                                // `cur` is the first <video> in the DOM, which can be a side/chat ad (#249).
-                                if (cur && !cur.dataset.tasAdHidden && restoreUnmutes) {
+                                if (cur && restoreUnmutes) {
                                     cur.muted = false;
                                     playerBufferState.vaftEverUnmuted = true;
                                 }
@@ -2803,9 +2840,9 @@
                         setTimeout(() => restore(null), 4000);
                         setTimeout(() => {
                             try {
-                                const cur = document.querySelector('video');
+                                const cur = getPlayerVideoElement();
                                 console.log('[AD DEBUG] Backstop @5500ms — cur=' + (cur ? 'present' : 'null') + ', cur.muted=' + (cur ? cur.muted : 'n/a') + ', userPauseIntent=' + !!playerBufferState.userPauseIntent + ', restore-fired=' + done + ', initial-mute=' + (wasInitiallyUnmuted ? 'unmuted' : 'already-muted'));
-                                if (cur && cur.muted && !cur.dataset.tasAdHidden) {
+                                if (cur && cur.muted) {
                                     if (playerBufferState.userPauseIntent) {
                                         console.log('[AD DEBUG] Hard reload backstop SKIPPED — element muted at 5500ms but userPauseIntent set (likely false-positive pause event during MSE teardown — issue #200 follow-up)');
                                     } else {
@@ -2992,6 +3029,10 @@
                         }
                     }
                 }
+                if (url.includes('edge.ads.twitch.tv')) {
+                    const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+                    countCsaiRequest(csaiType, 'fetch');
+                }
             }
             return realFetch.apply(this, arguments);
         }, 'fetch');
@@ -3173,6 +3214,15 @@
     console.log('[AD DEBUG] Config: ReloadPlayerAfterAd = ' + ReloadPlayerAfterAd + ', ForceAccessTokenPlayerType = ' + ForceAccessTokenPlayerType + ', PinBackupPlayerType = ' + PinBackupPlayerType);
     hookWindowWorker();
     hookFetch();
+    // Hook XHR to detect CSAI ad requests that bypass fetch
+    const realXHROpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
+        if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
+            const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+            countCsaiRequest(csaiType, 'xhr');
+        }
+        return realXHROpen.apply(this, arguments);
+    }, 'open');
     if (PlayerBufferingFix) {
         monitorPlayerBuffering();
     }

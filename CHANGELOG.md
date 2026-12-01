@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Testing scripts
+- **The two #249-era fixes the release scripts had and these did not** — `getPlayerVideoElement()` (v68.5.4) now backs all five video lookups in place of `document.querySelector('video')`. The pre-mute entry snapshot was the one that misbehaved: taken off whatever `<video>` came first in the DOM, and the separate-video-ad guard force-mutes ad elements, so an ad element ahead of the player read as "user already muted" and skipped the whole restore + backstop path. The v68.5.8 drift-clamp fallback came with it, since the helper can return `null` where `querySelector` could not. CSAI ad-request detection turned out to be *new* here rather than ported — these scripts carried a `loggedCsaiTypes` declaration but never hooked `edge.ads.twitch.tv` at all — so the fetch check, the XHR `open` hook and the v68.5.7 in-break/no-break counter are added together. Logging only on that half. Testing v680.0.0
+
 ## v68.5.8 (2026-12-01)
 
 ### Fixed
