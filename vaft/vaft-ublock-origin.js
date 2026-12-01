@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 99;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 100;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2015,6 +2015,12 @@ twitch-videoad.js text/javascript
         console.log('[AD DEBUG] Offline (navigator.onLine=false) — skipping ' + what + '; it cannot succeed and would spend the recovery budget needed once the connection returns');
     }
     function monitorPlayerBuffering() {
+        // Always reschedule the next tick, even if the body throws — a single unexpected
+        // exception (e.g. a Twitch-side player-shape change) would otherwise silently kill
+        // every stall / frozen-playhead / mute recovery for the rest of the session.
+        // Mirrors GosuDRM/TTV-AB v9.8.4.
+        let rescheduleDelay = PlayerBufferingDelay;
+        try {
         // Fresh player lookup every tick (avoids stale ref when Twitch restarts its own player)
         playerForMonitoringBuffering = null;
         {
@@ -2339,8 +2345,17 @@ twitch-videoad.js text/javascript
         // stall some users hit when a break starts on a backgrounded tab (issue #129). Workaround, not a full fix:
         // background media deprioritization is browser-level. Negligible cost — only polls faster while hidden + in-break.
         const shouldThrottle = typeof document !== 'undefined' && document.hidden && !document.pictureInPictureElement && !playerBufferState.inAdBreak;
-        const nextDelay = shouldThrottle ? PlayerBufferingDelay * 3 : PlayerBufferingDelay;
-        setTimeout(monitorPlayerBuffering, nextDelay);
+        rescheduleDelay = shouldThrottle ? PlayerBufferingDelay * 3 : PlayerBufferingDelay;
+        } finally {
+            // One chain only. The visibilitychange hook below fires an extra tick to catch stalls
+            // fast on return, that tick reschedules through this same tail, and the original
+            // chain's successor is still pending — so without this every hidden->visible
+            // transition left another loop running alongside, doubling the monitor's rate (and
+            // its reload attempts) for the rest of the session. Cancel the pending successor
+            // before installing this tick's.
+            clearTimeout(monitorPlayerBuffering.timer);
+            monitorPlayerBuffering.timer = setTimeout(monitorPlayerBuffering, rescheduleDelay);
+        }
     }
     // document.querySelector('video') returns the first <video> in the DOM, which since
     // July 2026 can be a separate Twitch ad element beside the player or in chat (#249).

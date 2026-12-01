@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      684.0.0
+// @version      685.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 684;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 685;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2564,7 +2564,14 @@
         const shouldThrottle = typeof document !== 'undefined' && document.hidden && !document.pictureInPictureElement && !playerBufferState.inAdBreak;
         rescheduleDelay = shouldThrottle ? PlayerBufferingDelay * 3 : PlayerBufferingDelay;
         } finally {
-            setTimeout(monitorPlayerBuffering, rescheduleDelay);
+            // One chain only. The visibilitychange hook below fires an extra tick to catch stalls
+            // fast on return, that tick reschedules through this same tail, and the original
+            // chain's successor is still pending — so without this every hidden->visible
+            // transition left another loop running alongside, doubling the monitor's rate (and
+            // its reload attempts) for the rest of the session. Cancel the pending successor
+            // before installing this tick's.
+            clearTimeout(monitorPlayerBuffering.timer);
+            monitorPlayerBuffering.timer = setTimeout(monitorPlayerBuffering, rescheduleDelay);
         }
     }
     // document.querySelector('video') returns the first <video> in the DOM, which since

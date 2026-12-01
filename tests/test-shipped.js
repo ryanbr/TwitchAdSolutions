@@ -449,6 +449,30 @@ function relayGuard() {
     }
 }
 
+// ============================================================
+// Buffer monitor scheduling (v68.5.14, PR #242 + the chain guard)
+// ============================================================
+function monitorScheduling() {
+    console.log('--- buffer monitor scheduling ---');
+    for (const f of VAFT) {
+        check('monitor: ' + f + ' always reschedules and keeps one chain', () => {
+            const src = read(f);
+            // The tick body must be wrapped so an exception cannot kill the loop...
+            assert.ok(/let rescheduleDelay = PlayerBufferingDelay;\n\s*try \{/.test(src),
+                'tick body is not wrapped in try');
+            assert.ok(src.includes('} finally {'), 'no finally block');
+            // ...and the reschedule must cancel the pending successor first, or an extra tick
+            // (the visibilitychange hook fires one) leaves a second loop running alongside.
+            assert.ok(src.includes('clearTimeout(monitorPlayerBuffering.timer);'),
+                'does not cancel the pending successor');
+            const total = (src.match(/setTimeout\(monitorPlayerBuffering,/g) || []).length;
+            const guarded = (src.match(/monitorPlayerBuffering\.timer = setTimeout\(monitorPlayerBuffering,/g) || []).length;
+            assert.strictEqual(total, 1, 'expected exactly one direct reschedule, found ' + total);
+            assert.strictEqual(guarded, 1, 'the reschedule does not store its timer');
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -462,6 +486,7 @@ asyncChecks.then(() => {
            'the vaft pair + testing pair');
     parity(VSN, ['removeClientSideAdSlotMarkers', 'fetchWithTimeout'], 'the video-swap-new files');
     relayGuard();
+    monitorScheduling();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

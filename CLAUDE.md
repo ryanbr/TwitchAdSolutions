@@ -32,7 +32,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.13/99, video-swap-new 1.89/57, strip 1.10/27. Testing: vaft 684.0.0/684, video-swap-new -/623.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.14/100, video-swap-new 1.89/57, strip 1.10/27. Testing: vaft 685.0.0/685, video-swap-new -/623.
 
 ## localStorage Config
 
@@ -64,7 +64,7 @@ All read at init, injected into worker blob:
 
 ## Key Architecture (vaft)
 
-- **Buffer monitor** (`monitorPlayerBuffering`) — polls player state every 1-3s (visibility-aware). Detects stalls, fires pause/play or reload.
+- **Buffer monitor** (`monitorPlayerBuffering`) — polls player state every 1-3s (visibility-aware). Detects stalls, fires pause/play or reload. The tick body is wrapped in `try`/`finally` so an exception cannot kill the loop (the throw still propagates and stays visible), and the reschedule stores its timer on `monitorPlayerBuffering.timer` and clears the pending one first — the `visibilitychange` hook fires an extra tick, and without that cancel each hidden→visible transition left another loop running alongside (v68.5.14).
 - **Reload cooldown** — 30s default, auto-escalates to 90s if 3+ reloads in 5 minutes.
 - **Reload cap** — buffer monitor reloads at most once per recovery window (`recoveryReloadUsed`).
 - **Grace periods** — 15s after reload, 10s after backup switch. Buffer monitor skips fixes during these.

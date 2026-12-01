@@ -1,5 +1,11 @@
 ## Unreleased
 
+## v68.5.14 (2026-12-01)
+
+### Fixed
+- **An exception in the buffer-monitor tick no longer kills stall recovery for the session** — the tick ended with a bare `setTimeout(monitorPlayerBuffering, nextDelay)`, so any unexpected throw (a Twitch-side player-shape change, say) stopped the loop dead and with it every stall, frozen-playhead, wedge and mute recovery until the page was reloaded. The body is now wrapped in `try`/`finally` with the reschedule in the `finally`. There is no `catch`, so the exception still propagates and stays visible in the console — only the loop survives it. Already in the testing scripts; this ports it to the release pair. Mirrors GosuDRM/TTV-AB v9.8.4. Closes #242. vaft only
+- **The monitor no longer accumulates a parallel loop on every tab switch** — not part of #242; reviewing it surfaced this. The `visibilitychange` hook fires an extra tick to catch stalls quickly on return, that tick reschedules through the same tail, and the original chain's successor is still pending — so each hidden→visible transition left another loop running alongside, permanently. Measured on the shipped shape: four extra invocations left **five** live chains and ran 175 ticks where one chain runs 42, meaning four times the polling, four times the reload attempts, and recovery budgets (`recoveryReloadUsed`, the wedge escalation, the reload cooldown) consumed several times faster than intended. The reschedule now stores its timer on `monitorPlayerBuffering.timer` and cancels the pending successor first, which collapses any number of extra ticks to a single chain. Applied to all four vaft files, since the testing pair had the `try`/`finally` but not this. vaft only
+
 ## v68.5.13 (2026-12-01)
 
 ### Fixed

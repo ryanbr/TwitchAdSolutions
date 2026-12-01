@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 684;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 685;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2539,7 +2539,14 @@ twitch-videoad.js text/javascript
         const shouldThrottle = typeof document !== 'undefined' && document.hidden && !document.pictureInPictureElement && !playerBufferState.inAdBreak;
         rescheduleDelay = shouldThrottle ? PlayerBufferingDelay * 3 : PlayerBufferingDelay;
         } finally {
-            setTimeout(monitorPlayerBuffering, rescheduleDelay);
+            // One chain only. The visibilitychange hook below fires an extra tick to catch stalls
+            // fast on return, that tick reschedules through this same tail, and the original
+            // chain's successor is still pending — so without this every hidden->visible
+            // transition left another loop running alongside, doubling the monitor's rate (and
+            // its reload attempts) for the rest of the session. Cancel the pending successor
+            // before installing this tick's.
+            clearTimeout(monitorPlayerBuffering.timer);
+            monitorPlayerBuffering.timer = setTimeout(monitorPlayerBuffering, rescheduleDelay);
         }
     }
     // document.querySelector('video') returns the first <video> in the DOM, which since
