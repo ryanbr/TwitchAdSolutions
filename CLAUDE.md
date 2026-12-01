@@ -41,7 +41,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.38/124, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 710.0.0/710, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.39/125, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 711.0.0/711, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -97,7 +97,7 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 
   Note this does **not** make the script reload-free while hidden: the stall path reaches `doTwitchPlayerTask` independently and has no visibility gate. It cannot false-fire when hidden (`positionFrozen` needs both `state.position` and `currentTime` unchanged, and both keep advancing), so a hidden reload from there means a genuine stall.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
-- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (55 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
+- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (56 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
 
 ## GQL Request Matching
 
@@ -113,7 +113,13 @@ All logs use `[AD DEBUG]` prefix. Logs in `.toString()` functions must use `cons
 
 **Timing measurements must stay in one clock, and it must be the playlist's.** `getDeclaredAdWindow()` reads `START-DATE` + `DURATION` from the stitched-ad DATERANGEs (the ads' real end), and `getPlaylistEdgeMs()` reads the last `#EXT-X-PROGRAM-DATE-TIME` (the playlist's leading edge, advancing one segment per poll). Both are in Twitch's time base, which is the only way the subtraction means anything — `getServerTimeFromM3u8` exists in this file precisely because client and server clocks disagree. Do **not** use `X-SERVER-TIME` as a clock: it is the pod's creation time and does not move between polls. And note `AdBreakStartedAt` is `Date.now()` at *detection*, which lags the ad's real start (5.06s in the captured fixture), so the logged break `duration` cannot be subtracted from the declared `DURATION`.
 
+A trailing `//` comment is part of the line, so an anchor that matches only a field's `Name: value,` prefix inserts **between the field and its own comment**, gluing that comment onto the new field. Adding `AdDeclaredStarts` did exactly that to `AdDetectEdgeAt`, and `grep -c` reported one match because the anchor was a substring. A test now fails on any `createStreamInfo` field line carrying two `//` markers.
+
 Note `streamInfo.CleanPlaylistCount = 0;` appears **twice** — at 12-space indent in the per-poll ad-laden path and at 16-space in the break teardown. A patch anchored on it can match exactly once and still pick the wrong branch, which is how v68.5.34's per-poll refresh first landed in the teardown where it was dead code. Anchor on `if (!DisableAdSpoofing) {` for the per-poll ad-laden path; it is a code line, so it survives the uBlock variants' comment trimming.
+
+**The declared end can describe part of a pod, so the tail must say when it does.** Twitch discloses a pod's DATERANGEs one ad at a time; the per-poll refresh raises `AdDeclaredEndAt` as later ones appear, but when they never do, the declared end covers only the marked ads and the tail past it is mostly the pod's remaining ads. A field log (channel `aspen`, 2026-12-02) read `pod: 3 ad(s), 30.2s declared (1 marked in window)` and then `tail: 34.0s past declared ad end` on an 88.0s break — 88s ≈ 3 × 30s, so the pod ran its full length and the "tail" was the two ads that were never marked. The bare number reads as an overrun on our side instead. Since v68.5.39 the tail line carries `only N of M pod ads ever marked` when fewer ads were disclosed than the pod declares, which also makes the more interesting fact visible: the refresh never caught the later ads at all, which it was written to do.
+
+**That count must be a union across polls, never a per-window count.** `getDeclaredAdWindow().ads` counts one window, and Twitch surfaces one ad per poll — which is the whole reason the declared end is refreshed — so a healthy three-ad pod reports `ads === 1` on *every* poll. The first cut of v68.5.39 stored the maximum of those per-window counts and would therefore have printed `only 1 of 3 pod ads ever marked` on every correctly tracked multi-ad pod: a false alarm on the healthy path, which is worse than the bare number it replaced. `streamInfo.AdDeclaredStarts` is a `Set` of `START-DATE` values unioned on every ad-laden poll, and `START-DATE` is the ad's identity. The test that catches this drives three polls of one ad each and asserts the union sees three. It is cleared in the break teardown beside `SpoofedAdIds`, **after** the tail log reads its size — clearing it earlier would make the qualification silently never fire, so a test asserts that ordering rather than trusting it.
 
 The tail is **reported, not acted on** (v68.5.34). Ending a break on a computed timestamp would re-open the premature-ad-end failure the 3-clean-poll rule exists to prevent; that threshold went 1 → 2 → 3 because Twitch serves clean playlists mid-break. Measure before changing control flow.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.38
+// @version      68.5.39
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 124;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 125;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -231,6 +231,7 @@
             LoggedTokenFailureStreak: false,// Once-per-streak guard for the threshold log.
             AdDeclaredEndAt: 0,// Furthest stitched-ad START-DATE + DURATION seen this break, in the playlist's time base
             AdDetectEdgeAt: 0,// The playlist's leading edge when the break was detected, same time base
+            AdDeclaredStarts: new Set(),// Distinct stitched-ad START-DATEs disclosed this break. Cleared at break end.
         };
     }
     function maskAsNative(fn, name) {
@@ -913,7 +914,8 @@
         let seconds = 0;
         let ads = 0;
         let endMs = 0;
-        if (typeof textStr !== 'string') { return { seconds: 0, ads: 0, endMs: 0 }; }
+        const starts = [];
+        if (typeof textStr !== 'string') { return { seconds: 0, ads: 0, endMs: 0, starts: [] }; }
         for (const line of textStr.split('\n')) {
             if (line.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
             const dm = line.match(/[,:]DURATION=([0-9.]+)/);
@@ -927,10 +929,15 @@
                 const startMs = Date.parse(sm[1]);
                 if (Number.isFinite(startMs)) {
                     endMs = Math.max(endMs, startMs + dv * 1000);
+                    // START-DATE identifies the ad — distinct ads start at distinct times.
+                    // The caller unions these across the whole break, because `ads` above
+                    // counts one window and a pod is disclosed one ad per poll: a single
+                    // window says nothing about how much of the pod was ever marked.
+                    starts.push(sm[1]);
                 }
             }
         }
-        return { seconds: seconds, ads: ads, endMs: endMs };
+        return { seconds: seconds, ads: ads, endMs: endMs, starts: starts };
     }
     // The playlist's leading edge in the same time base as START-DATE: the last
     // #EXT-X-PROGRAM-DATE-TIME, which advances one segment per poll. Deliberately NOT the
@@ -1786,6 +1793,16 @@
                 if (declaredNow.endMs > (streamInfo.AdDeclaredEndAt || 0)) {
                     streamInfo.AdDeclaredEndAt = declaredNow.endMs;
                 }
+                // Which ads have ever been disclosed, for the tail qualification at teardown.
+                // A union across polls, NOT the count in one window and not the max of those
+                // counts: Twitch surfaces one ad per poll, which is the whole reason the end
+                // above is refreshed, so a healthy three-ad pod shows `ads === 1` on every
+                // single poll. Keyed on START-DATE, which identifies the ad. This runs on the
+                // break's first poll too — the detect block above only sets IsShowingAd, and
+                // nothing returns in between — so there is no separate population at detect.
+                if (streamInfo.AdDeclaredStarts) {
+                    for (const s of declaredNow.starts) { streamInfo.AdDeclaredStarts.add(s); }
+                }
             }
             // Spoof ad-completion every ad-laden poll (not just break-start). Twitch
             // discloses each ad's DATERANGE only as that ad starts, so multi-ad pods
@@ -2342,6 +2359,21 @@
                             ? ' (detected ' + detectToEndSec.toFixed(1) + 's before it)'
                             : ' (detected ' + (-detectToEndSec).toFixed(1) + 's after it)';
                     }
+                    // The declared end only covers the ads the playlist actually marked.
+                    // Twitch discloses a pod's DATERANGEs one ad at a time and the refresh
+                    // above raises the end as later ones appear — but when they never
+                    // appear, that end describes part of the pod, and the tail past it is
+                    // mostly the pod's remaining ads rather than an overrun on our side.
+                    // Field case (channel aspen, 2026-12-02): pod of 3 with 1 ever marked,
+                    // DURATION 30.2s, break 88.0s, reported as 'tail: 34.0s past declared ad
+                    // end'. Unqualified that invites exactly the wrong reading, and the
+                    // detect line's own '(1 marked in window)' is far away in the log.
+                    const markedAds = streamInfo.AdDeclaredStarts?.size || 0;
+                    if (markedAds > 0 && (streamInfo.PodLength || 0) > markedAds) {
+                        tailNote += ' — only ' + markedAds + ' of ' + streamInfo.PodLength
+                                  + ' pod ads ever marked, so that end is part of the pod,'
+                                  + ' not all of it';
+                    }
                 }
                 console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote);
                 if (streamInfo.TotalAllStrippedPolls > 0) {
@@ -2372,6 +2404,7 @@
                 streamInfo.ActiveBackupPlayerType = null;
                 streamInfo.RequestedAds?.clear?.();
                 streamInfo.SpoofedAdIds?.clear?.();// New break = fresh ad-spoof dedup set
+                streamInfo.AdDeclaredStarts?.clear?.();// Read by the tail log above, then freed
                 streamInfo.FailedBackupPlayerTypes?.clear?.();
                 if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();
                 streamInfo.LoggedContamReorderThisBreak = false;

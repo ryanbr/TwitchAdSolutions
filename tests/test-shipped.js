@@ -949,7 +949,7 @@ function declaredAdDuration() {
 
     check('duration: tolerates junk and non-strings', () => {
         for (const v of [null, undefined, 42, {}]) {
-            assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0 });
+            assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0, starts: [] });
         }
         // A DURATION we cannot parse must not become NaN seconds.
         const d = win('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=abc');
@@ -1020,6 +1020,42 @@ function declaredAdDuration() {
             assert.ok(ctx.includes('if (streamInfo.IsShowingAd) {'),
                 f + ': the refresh must be gated on an active break');
         }
+    });
+
+
+    // The metric must be cumulative. This is the case that catches a per-window count: Twitch
+    // discloses a pod one ad per poll, so each poll on its own reports a single ad.
+    check('declared window: ad identities accumulate across polls, one ad per poll', () => {
+        const poll = (startDate) => '#EXTM3U\n#EXT-X-DATERANGE:ID="a-' + startDate
+            + '",CLASS="twitch-stitched-ad",START-DATE="' + startDate + '",DURATION=30.0\n';
+        const polls = ['2026-12-02T10:00:00.000Z', '2026-12-02T10:00:30.000Z',
+                       '2026-12-02T10:01:00.000Z'].map(poll);
+        const seen = new Set();
+        for (const text of polls) {
+            const w = win(text);
+            // Each poll sees exactly one ad -- the trap the first cut of this feature fell into.
+            assert.strictEqual(w.ads, 1, 'expected one ad per poll, got ' + w.ads);
+            assert.strictEqual(w.starts.length, 1, 'expected one START-DATE per poll');
+            for (const st of w.starts) { seen.add(st); }
+        }
+        // Unioned, the three polls disclose the whole pod, so a 3-ad pod must NOT be reported as
+        // partially marked.
+        assert.strictEqual(seen.size, 3, 'the union across polls must see all three ads');
+    });
+
+    check('declared window: a repeated START-DATE is not a second ad', () => {
+        const text = '#EXTM3U\n'
+            + '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",START-DATE="2026-12-02T10:00:00.000Z",DURATION=30.0\n';
+        const seen = new Set();
+        for (let i = 0; i < 5; i++) { for (const st of win(text).starts) { seen.add(st); } }
+        assert.strictEqual(seen.size, 1, 'the same ad across five polls is still one ad');
+    });
+
+    check('declared window: an ad with no START-DATE contributes no identity', () => {
+        const w = win('#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n');
+        assert.strictEqual(w.ads, 1, 'it still counts toward the window total');
+        assert.strictEqual(w.starts.length, 0, 'but it cannot be identified, so it adds no key');
+        assert.strictEqual(w.endMs, 0, 'and it cannot move the declared end');
     });
 
     check('parity: both declared-window helpers are identical across the vaft files', () => {
@@ -1642,11 +1678,70 @@ function streamInfoFieldCounts() {
         assert.strictEqual(counted(VSN[0]), Number(m[2]),
             'video-swap-new createStreamInfo has ' + counted(VSN[0]) + ' fields; CLAUDE.md says ' + m[2]);
     });
+
+    // A field line carrying two '//' markers means an insertion split an existing trailing
+    // comment off its own field and glued it to the new one. That happened while adding
+    // AdDeclaredStarts: the anchor matched the PREFIX of 'AdDetectEdgeAt: 0,// The playlist's
+    // leading edge...', so the new field absorbed that line's documentation. Unique-match is not
+    // the same as correct-placement, and grep -c reported 1 because the anchor was a substring.
+    check('createStreamInfo: no field declaration carries two comments', () => {
+        for (const f of VAFT.concat(VSN)) {
+            const t = extractFunction(f, 'createStreamInfo');
+            for (const line of t.split('\n')) {
+                if (!/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/.test(line)) { continue; }
+                const marks = (line.match(/\/\//g) || []).length;
+                assert.ok(marks <= 1,
+                    f + ': two comments glued onto one field \u2014 an insertion split a trailing '
+                      + 'comment off its own field: ' + line.trim());
+            }
+        }
+    });
+
     check('createStreamInfo: the new tail fields exist in every vaft file', () => {
         for (const f of VAFT) {
             const t = extractFunction(f, 'createStreamInfo');
             assert.ok(t.includes('AdDeclaredEndAt: 0'), f + ': AdDeclaredEndAt not declared up-front');
             assert.ok(t.includes('AdDetectEdgeAt: 0'), f + ': AdDetectEdgeAt not declared up-front');
+            assert.ok(t.includes('AdDeclaredStarts: new Set()'), f + ': AdDeclaredStarts not declared up-front');
+        }
+    });
+
+    // A pod's DATERANGEs are disclosed one ad at a time, so the declared end can describe part of
+    // the pod. A field log (channel aspen, 2026-12-02) reported 'tail: 34.0s past declared ad end'
+    // for a 3-ad pod with 1 ad ever marked and an 88.0s break: the tail was the unmarked ads, and
+    // the bare number reads as an overrun on our side.
+    check('tail: a partial pod qualifies the tail rather than asserting an overrun', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            // Freed with the rest of the per-break state, after the tail log has read it.
+            const clearAt = src.indexOf('streamInfo.AdDeclaredStarts?.clear?.()');
+            assert.ok(clearAt > 0, f + ': the disclosed-ad set must be cleared at break end');
+            // The ordering is the correctness property, not a style preference: clearing before
+            // the log reads .size would make the qualification silently never fire.
+            const logAt = src.indexOf("'[AD DEBUG] Finished blocking ads");
+            assert.ok(logAt > 0, f + ': the break-teardown log was not found');
+            assert.ok(logAt < clearAt,
+                f + ': the tail log must read the disclosed-ad set before it is cleared');
+            // A UNION across polls. Counting one window -- or taking the max of those counts --
+            // reads 1 on every poll of a healthy multi-ad pod, because Twitch surfaces one ad per
+            // poll, which is the very reason the declared end is refreshed. The first cut of this
+            // feature did exactly that and would have printed 'only 1 of 3 pod ads ever marked'
+            // on every correctly tracked pod.
+            assert.ok(src.includes('streamInfo.AdDeclaredStarts.add(s)'),
+                f + ': the disclosed ads must be unioned across polls, not counted per window');
+            assert.ok(!src.includes('declaredNow.ads >'),
+                f + ': a per-window ad count must not drive the tail qualification');
+            // The qualification belongs on the tail line: that is the number a reader acts on,
+            // and the detect line's own '(N marked in window)' is far away in a real log.
+            const i = src.indexOf("'s after it)'");
+            assert.ok(i > 0, f + ': the tail detect-to-end branch was not found');
+            const j = src.indexOf('pod ads ever marked', i);
+            assert.ok(j > i && j - i < 1500,
+                f + ': the qualification must be appended to the tail note');
+            // It must be conditional. Printing it unconditionally would be the same defect in
+            // the other direction, claiming a partial pod on a fully marked one.
+            assert.ok(src.includes('(streamInfo.PodLength || 0) > markedAds) {'),
+                f + ': the qualification must only fire when the pod was partially marked');
         }
     });
 }

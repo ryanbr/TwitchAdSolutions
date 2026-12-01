@@ -1,5 +1,29 @@
 ## Unreleased
 
+## v68.5.39 (2026-12-02)
+
+### Fixed
+- **The post-break tail said more than it knew when a pod was only partly marked.** Twitch discloses a pod's stitched-ad DATERANGEs one ad at a time, and the per-poll refresh raises `AdDeclaredEndAt` as later ones appear. When they never appear, the declared end covers only the marked ads, and the tail measured past it is mostly the pod's remaining ads rather than an overrun on our side — but the log printed the bare number either way.
+
+  Field case (channel `aspen`, 2026-12-02): `pod: 3 ad(s), 30.2s declared (1 marked in window)` followed by `tail: 34.0s past declared ad end (detected 55.7s before it)` on an 88.0s break. The arithmetic closes — 55.7 + 34.0 = 89.7s from detection to break end against 88.0s measured — and 88s is about 3 × 30s, so the pod ran its declared length and the "tail" was the two ads that were never marked. A `START-DATE` 25.5s in the *future* at detection also rules out the competing explanation, a DATERANGE lingering from an earlier break, which would sit in the past.
+
+  The tail line now carries `only N of M pod ads ever marked, so that end is part of the pod, not all of it` whenever fewer ads were disclosed across the break than the pod declares. That also surfaces a more interesting fact the old line hid: the refresh never caught the pod's later ads at all, which is precisely what it was added to do. Worth looking into separately; this change makes it visible rather than guessing at it.
+
+### Changed
+- `createStreamInfo` gains `AdDeclaredStarts` (56 fields vaft), a `Set` of the distinct stitched-ad `START-DATE` values disclosed across the break, and `getDeclaredAdWindow` now returns `starts` alongside `seconds`/`ads`/`endMs`.
+
+  **It has to be a union across polls, not a per-window count.** `ads` counts one window, and Twitch surfaces one ad per poll — the very reason the declared end is refreshed — so a healthy three-ad pod reports `ads === 1` on every poll. The first cut of this change stored the maximum of those counts and would have printed `only 1 of 3 pod ads ever marked` on every correctly tracked multi-ad pod: a false alarm on the healthy path, worse than the bare number it replaced. Caught in review before release, never shipped.
+
+### Tests
+- Three polls of one ad each, asserting the union sees all three — the case that distinguishes a cumulative metric from a per-window one. Plus a repeated `START-DATE` counting once, and an ad with no `START-DATE` contributing no identity and not moving the declared end.
+- The teardown clear is asserted to come **after** the tail log reads the set, since clearing first would make the qualification silently never fire.
+- A new guard fails on any `createStreamInfo` field line carrying two `//` markers. Adding this field originally split `AdDetectEdgeAt`'s trailing comment off its own line and glued it to the new one, because the anchor matched only the field's prefix — and `grep -c` said one match for exactly that reason.
+- The qualification is asserted to be conditional as well as present — printing it unconditionally would be the same defect in the other direction, claiming a partial pod on a fully marked one. Both that and a revert of the union to a per-window max were confirmed to fail the suite.
+
+`AdDeclaredStarts` is cleared in the break teardown beside `SpoofedAdIds`, matching the other per-break sets, so nothing is retained between breaks. The per-poll cost is one `Set.add` of a short string on ad-laden polls only; the strip hot path is untouched and benchmarks at 8.91µs per poll, 1.32x the upstream baseline.
+
+463 assertions. No control flow changed: the tail remains reported, not acted on.
+
 ## v68.5.38 (2026-12-02)
 
 ### Fixed
