@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.23
+// @version      68.5.24
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 109;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 110;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -201,6 +201,8 @@
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
+            LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
+            LoggedCodecUnknownThisBreak: false,// once-per-break dedup for the unverified-codec (variant with no recognisable video codec) warning
             // Early reload
             EarlyReloadCount: 0,
             EarlyReloadAtPoll: 0,
@@ -1355,60 +1357,108 @@
         console.log('[AD DEBUG] Backup playlist had ' + rewritten + ' relative URI(s) — resolved against the backup\'s own base, which the player would otherwise have resolved against the primary request');
         return lines.join('\n');
     }
-    function getStreamUrlForResolution(encodingsM3u8, resolutionInfo) {
+    function getStreamUrlForResolution(encodingsM3u8, resolutionInfo, streamInfo) {
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
+        const targetFamily = videoCodecFamily(resolutionInfo.Codecs);
         let matchedResolutionUrl = null;
         let matchedFrameRate = false;
-        // VIDEO group name of the rendition playing, e.g. 'chunked' (Source). A stronger identity
-        // than RESOLUTION: 'chunked' is Source whatever resolution it carries, and a backup master
-        // from another platform can label the same rendition differently — which matters now that
-        // a candidate can request one (site-PS4). Mirrors twizen's matchVariant.
+        // VIDEO group name of the rendition currently playing, e.g. 'chunked' (Source) or
+        // '720p60'. A stronger identity than RESOLUTION: 'chunked' is the Source rendition
+        // whatever resolution it carries, and a backup master from another platform can label
+        // the same rendition differently — which matters now that a candidate can request a
+        // different platform (site-PS4, v691). Mirrors chardido/twizen-adblock's matchVariant,
+        // which tries the VIDEO name before falling back to closest area + fps.
         const targetGroup = resolutionInfo.Video || '';
-        const targetCodecFamily = videoCodecFamily(resolutionInfo.Codecs);
         let namedGroupUrl = null;
         let closestResolutionUrl = null;
         let closestResolutionDifference = Infinity;
+        let unknownClosestUrl = null;
+        let unknownClosestDifference = Infinity;
+        let fallbackClosestUrl = null;
+        let fallbackClosestDifference = Infinity;
         for (let i = 0; i < encodingsLines.length - 1; i++) {
-            // Accept v2 API variant URLs which are raw CDN URLs without '.m3u8' in the path.
-            // v1 API: next line is '...index-<resolution>.m3u8?...'
-            // v2 API: next line is a raw CDN URL like 'https://video-edge-...net/v1/.../chunked/...'
-            // without '.m3u8'. Matching only on '.m3u8' would skip v2 variants entirely,
-            // causing getStreamUrlForResolution to return null and backup selection to fail.
+            // Accept v2 API variant URLs (raw CDN URLs without '.m3u8').
             const nextLine = encodingsLines[i + 1]?.trim();
             if (encodingsLines[i].startsWith('#EXT-X-STREAM-INF') && nextLine && !nextLine.startsWith('#') && (nextLine.includes('.m3u8') || nextLine.includes('://'))) {
                 const attributes = parseAttributes(encodingsLines[i]);
                 const resolution = attributes['RESOLUTION'];
                 const frameRate = attributes['FRAME-RATE'];
+                const family = videoCodecFamily(attributes['CODECS']);
+                // Three tiers, strongest first. A known same-family variant is a
+                // certainty and always wins. An 'unknown' family on either side (missing
+                // CODECS attribute) is a maybe — preferred over a known mismatch, but
+                // never over a real same-family match, however much closer its resolution.
+                // A known different family is the error-4000 risk and goes last.
+                // When the current stream's own family is unknown there is nothing to rank
+                // against, so every variant stays in the primary tier: codec-blind selection,
+                // frame-rate preference included. Note that since v694 the VIDEO-group match
+                // below also applies in that tier, so with no exact resolution match the group
+                // name decides rather than closest-area — which is no worse a basis than area
+                // when the codec gives us nothing to go on, but it is not the pre-v694 pick.
+                const knownSameFamily = targetFamily === 'unknown' || (family === targetFamily && family !== 'unknown');
+                const unknownFamily = family === 'unknown';
                 if (resolution) {
-                    // Same-codec-family requirement written out explicitly: the testing scripts
-                    // get it from their three-tier codec selection (v674), which release does not
-                    // have, and a name match across families is the error-4000 splice.
-                    if (targetGroup && attributes['VIDEO'] === targetGroup && !namedGroupUrl
-                        && videoCodecFamily(attributes['CODECS']) === targetCodecFamily) {
-                        namedGroupUrl = encodingsLines[i + 1];
-                    }
-                    if (resolution == resolutionInfo.Resolution && (!matchedResolutionUrl || (!matchedFrameRate && frameRate == resolutionInfo.FrameRate))) {
-                        matchedResolutionUrl = encodingsLines[i + 1];
-                        matchedFrameRate = frameRate == resolutionInfo.FrameRate;
-                        if (matchedFrameRate) {
-                            return matchedResolutionUrl;
-                        }
-                    }
                     const [width, height] = resolution.split('x').map(Number);
                     const difference = Math.abs((width * height) - (targetWidth * targetHeight));
-                    if (difference < closestResolutionDifference) {
-                        closestResolutionUrl = encodingsLines[i + 1];
-                        closestResolutionDifference = difference;
+                    if (knownSameFamily) {
+                        // Deliberately inside the same-family tier: a name match in a different
+                        // codec family would be exactly the error-4000 splice the tiering exists
+                        // to prevent, so the name can never buy a cross-family variant.
+                        if (targetGroup && attributes['VIDEO'] === targetGroup && !namedGroupUrl) {
+                            namedGroupUrl = encodingsLines[i + 1];
+                        }
+                        if (resolution == resolutionInfo.Resolution && (!matchedResolutionUrl || (!matchedFrameRate && frameRate == resolutionInfo.FrameRate))) {
+                            matchedResolutionUrl = encodingsLines[i + 1];
+                            matchedFrameRate = frameRate == resolutionInfo.FrameRate;
+                            if (matchedFrameRate) {
+                                return matchedResolutionUrl;
+                            }
+                        }
+                        if (difference < closestResolutionDifference) {
+                            closestResolutionUrl = encodingsLines[i + 1];
+                            closestResolutionDifference = difference;
+                        }
+                    } else if (unknownFamily) {
+                        // Unknown and cross-family candidates only track closest resolution —
+                        // an exact resolution match has difference 0 and wins here anyway.
+                        if (difference < unknownClosestDifference) {
+                            unknownClosestUrl = encodingsLines[i + 1];
+                            unknownClosestDifference = difference;
+                        }
+                    } else if (difference < fallbackClosestDifference) {
+                        fallbackClosestUrl = encodingsLines[i + 1];
+                        fallbackClosestDifference = difference;
                     }
                 }
             }
         }
-        // Exact resolution still wins (matchedResolutionUrl and closestResolutionUrl agree
-        // there, since an exact match has area difference 0); the name only decides when no
-        // variant carries the current resolution, which previously fell through to
-        // closest-by-area and could pick a lower rendition from a differently-labelled ladder.
-        return matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;
+        // Order matters: an exact resolution match still wins, so the common case is
+        // byte-identical to before. The name only decides when no same-family variant carries
+        // the current resolution — the case that previously fell through to closest-by-area and
+        // could pick a lower rendition from a differently-labelled ladder.
+        const sameFamilyPick = matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;
+        if (sameFamilyPick) {
+            return sameFamilyPick;
+        }
+        // Not a known mismatch, but nothing confirms the codec either — worth a line of
+        // its own rather than folding it into the mismatch counter, so a field dump can
+        // tell "spliced a different family" apart from "spliced something unlabelled".
+        if (unknownClosestUrl) {
+            if (streamInfo && !streamInfo.LoggedCodecUnknownThisBreak) {
+                streamInfo.LoggedCodecUnknownThisBreak = true;
+                console.log('[AD DEBUG] Backup selection codec unverified: no ' + targetFamily + ' variant in backup master for ' + resolutionInfo.Resolution + ' (' + (resolutionInfo.Codecs || 'no CODECS') + ') — using a variant with no recognisable video codec (codec unconfirmed on splice)');
+            }
+            return unknownClosestUrl;
+        }
+        if (fallbackClosestUrl && streamInfo && !streamInfo.LoggedCodecMismatchThisBreak) {
+            // Once per break: this fires for every backup player type on every ad-laden poll
+            // (an HEVC/AV1 current stream against AVC-only backup masters is the common case),
+            // so per-occurrence logging would bury the rest of the [AD DEBUG] trace.
+            streamInfo.LoggedCodecMismatchThisBreak = true;
+            console.log('[AD DEBUG] Backup selection codec mismatch: no ' + targetFamily + ' variant in backup master for ' + resolutionInfo.Resolution + ' (' + (resolutionInfo.Codecs || 'no CODECS') + ') — falling back cross-family (error-4000 risk on splice)');
+        }
+        return fallbackClosestUrl;
     }
     // Core ad-blocking logic: detect ads in m3u8, fetch backup streams, strip ad segments
     async function processM3U8(url, textStr, realFetch) {
@@ -1811,7 +1861,7 @@
                     }
                     if (encodingsM3u8) {
                         try {
-                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution);
+                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo);
                             const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
@@ -2049,6 +2099,8 @@
                 streamInfo.FailedBackupPlayerTypes?.clear?.();
                 if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();
                 streamInfo.LoggedContamReorderThisBreak = false;
+                streamInfo.LoggedCodecMismatchThisBreak = false;
+                streamInfo.LoggedCodecUnknownThisBreak = false;
                 streamInfo.CleanPlaylistCount = 0;
                 streamInfo.PendingAdEndAt = 0;
                 streamInfo.AdEndBounceCount = 0;

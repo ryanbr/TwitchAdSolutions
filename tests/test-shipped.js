@@ -932,18 +932,35 @@ function playlistUris() {
 // a cross-codec-family variant (the error-4000 splice the tiering exists to prevent). Both pinned.
 function variantNameMatch() {
     console.log('--- backup variant VIDEO-name matching (testing only) ---');
-    // Release has no codec tiering (testing-only, v674), so its name match carries the
-    // same-family requirement inline. Assert that explicitly: a name match across codec families
-    // is the error-4000 splice the tiering exists to prevent.
-    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-        check('variant: ' + f + ' guards the name match by codec family inline', () => {
+    // The codec tiering was promoted to release in v68.5.24, so the selector is one
+    // implementation again and the inline same-family guard v68.5.23 needed is gone. The
+    // behaviour cases below therefore run over all four files, not just the testing pair.
+    const SELECTOR_FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
+                            'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    check('variant: the selector is one implementation across all four files', () => {
+        const first = extractFunction(SELECTOR_FILES[0], 'getStreamUrlForResolution');
+        assert.ok(/knownSameFamily/.test(first), 'codec tiering missing from the shipped selector');
+        assert.ok(/namedGroupUrl/.test(first), 'VIDEO-name match missing from the shipped selector');
+        for (const f of SELECTOR_FILES) {
+            assert.strictEqual(extractFunction(f, 'getStreamUrlForResolution'), first, f + ' differs');
+        }
+        // The bespoke guard release carried for one version must not linger anywhere.
+        for (const f of SELECTOR_FILES) {
+            assert.ok(!read(f).includes('targetCodecFamily'), f + ' still has the v68.5.23 inline guard');
+        }
+    });
+    check('variant: the per-break codec log flags are declared and reset', () => {
+        for (const f of SELECTOR_FILES) {
             const src = read(f);
-            assert.ok(src.includes('const targetCodecFamily = videoCodecFamily(resolutionInfo.Codecs);'), 'target family not computed');
-            assert.ok(src.includes("&& videoCodecFamily(attributes['CODECS']) === targetCodecFamily) {"), 'name match is not codec-guarded');
-            assert.ok(src.includes('return matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;'), 'exact resolution no longer wins');
-        });
-    }
-    for (const f of ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
+            assert.ok(src.includes('LoggedCodecMismatchThisBreak: false,'), f + ': mismatch flag not declared');
+            assert.ok(src.includes('LoggedCodecUnknownThisBreak: false,'), f + ': unknown flag not declared');
+            assert.ok(src.includes('streamInfo.LoggedCodecMismatchThisBreak = false;'), f + ': mismatch flag never reset');
+            assert.ok(src.includes('streamInfo.LoggedCodecUnknownThisBreak = false;'), f + ': unknown flag never reset');
+            assert.ok(src.includes('getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo)'),
+                f + ': call site does not pass streamInfo, so the logs can never dedup');
+        }
+    });
+    for (const f of SELECTOR_FILES) {
         const { getStreamUrlForResolution: pick } = load(
             [extractFunction(f, 'videoCodecFamily'), extractFunction(f, 'parseAttributes'),
              extractFunction(f, 'getStreamUrlForResolution')],

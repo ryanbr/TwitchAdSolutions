@@ -1,5 +1,12 @@
 ## Unreleased
 
+## v68.5.24 (2026-12-01)
+
+### Added
+- **Codec-aware backup variant selection promoted to release** — the three-tier selection the testing scripts have had since v674. Within the same codec family: exact resolution + frame rate, then exact resolution, then a matching `VIDEO` group name, then closest by area. Only when no same-family variant exists at all does it fall back to a variant with an unrecognised codec, and last of all to a known different family — each logged once per break, so a field dump can tell "spliced a different family" from "spliced something unlabelled". Feeding a backup of a different codec family into a live MediaSource is the error-4000 class of failure, so preferring a same-family variant even at a worse resolution is the right trade.
+
+  This **replaces** the bespoke inline same-family guard that v68.5.23 needed one version ago: with the tiering in place, the `VIDEO`-name match sits inside the same-family tier where it belongs, and `getStreamUrlForResolution` is a single implementation byte-identical across all four vaft files again. A test asserts that, and that no trace of the one-version guard survives anywhere. The two once-per-break log flags are declared in `createStreamInfo` and reset with the other per-break state, and a test asserts the call site passes `streamInfo` — without it the logs could never dedup.
+
 ## v68.5.23 (2026-12-01)
 
 ### Added

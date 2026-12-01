@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.23/109, video-swap-new 1.92/60, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 696.0.0/696, video-swap-new -/626.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.24/110, video-swap-new 1.92/60, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 696.0.0/696, video-swap-new -/626.
 
 ## localStorage Config
 
@@ -115,7 +115,7 @@ Testing files include experimental features (ad completion spoofing, lower thres
 
 Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `parseBackupCandidate` (v692). `absolutizePlaylistUris` was promoted to the release pair in v68.5.22.
 
-The `VIDEO`-group match in `getStreamUrlForResolution` needs a same-codec-family guard or it becomes an error-4000 splice. The **testing** scripts get that from their three-tier codec selection (v674); the **release** pair has no tiering, so it carries the guard inline (`videoCodecFamily(attributes['CODECS']) === targetCodecFamily`). The two are therefore *not* byte-identical, by design — tests assert each form separately.
+**Backup variant selection** (`getStreamUrlForResolution`, identical in all four files since v68.5.24) picks in this order, and the ordering is the safety property: within the **same codec family** — exact resolution + frame rate (returns immediately), then exact resolution, then a matching `VIDEO` group name, then closest by area. Only if no same-family variant exists at all does it fall to a variant with an unrecognised codec (logged once per break), and last to a known different family (logged once per break as an error-4000 risk). The `VIDEO`-name match lives **inside** the same-family tier on purpose: matching a rendition name across codec families is exactly the splice the tiering exists to prevent. The two once-per-break log flags live on `streamInfo`, so the call site must pass it.
 
 `parseAttributes` normalizes a leading `#TAG:` itself, so callers may pass a whole playlist line or just the attribute section. Keep it that way: two callers pass whole `#EXT-X-STREAM-INF` lines, and a copy without that normalization silently drops each line's **first** attribute (the mangled key simply never matches a lookup). `tests/test-shipped.js` asserts all four files carry identical text. Testing-script-only changes commit directly to master; PRs are for release scripts.
 
