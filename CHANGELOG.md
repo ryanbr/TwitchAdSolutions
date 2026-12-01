@@ -1,5 +1,11 @@
 ## Unreleased
 
+### Field results
+- **The fetch-hook hardening was capturing credentials the old hook missed.** `GQL headers captured — DeviceId: yes, Auth: yes` appears in the first v117 log and is **absent from both the v110 and v114 logs** of the same setup. That line is gated on *both* `GQLDeviceID` and `AuthorizationHeader` being set, so before v68.5.29 at least one was never captured — and `getAccessToken` sends `'Authorization': AuthorizationHeader` unconditionally, so every backup token request was going out with no usable auth. Twitch accepts unauthenticated `PlaybackAccessToken` requests, which is why backups worked and nothing looked broken.
+
+  So the hardening quietly changed what the backup requests *are*: anonymous before, authenticated now. That is what the code always intended and matches what the page itself sends, but it is the variable that determines ad treatment, and it moves in both directions — an authenticated request reflects sub status, which can mean fewer ads, while also being more correlatable with the main session. **If ad behaviour shifts after v117, this is the change to suspect**, not the roll-type gate or the candidate list. `Client-Integrity` is still not captured (`Integrity: no`), and backups succeed without it.
+- **`site-PS4` is 2/2 on prerolls.** Second observation (v117, channel `pgl`, pod of 1): probed first, `backup found in 801ms`, no `also has ads` line, no reorder, and it held a Source-tier backup for the full 45.3s. Both observations are on the same channel, so this confirms the mechanism twice over but says nothing yet about the breadth of twizen's 41/41-channel claim.
+
 ## v68.5.31 (2026-12-01)
 
 ### Fixed
