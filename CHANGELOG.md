@@ -1,5 +1,21 @@
 ## Unreleased
 
+## v68.5.26 (2026-12-01)
+
+### Fixed
+- **One visibility reader for the whole script** — `isDocumentHidden()`, hoisted to module scope and used at every visibility-gated site. The #245 fix one version ago corrected the tab-focus handler but left four other sites reading `document.hidden` directly, and re-reading them turned up something worse than the handler bug:
+
+  - **The testing scripts' background-resume guard (#255) was completely unreachable under FFZ.** Both of its gates — `if (!document.hidden) return;` and `if (document.hidden && !DisableBackgroundResume)` — require `hidden` to read *true*, and FFZ's override reports false always. Not degraded: dead, silently, with no log line to show it. That feature was a candidate for promotion to release on the strength of #270's tab-out complaint, and promoting it would have shipped something inert for every FFZ user.
+  - **The hidden-tab poll backoff never engaged** for those users either, so background tabs polled at 1-3s instead of 3-9s indefinitely — pure battery cost.
+  - The buffer monitor's focus tick fired on *both* transitions rather than only on becoming visible. Harmless, absorbed by `pendingTick`, but wrong.
+
+  All of them now read the same function, so the reader cannot be right in one place and wrong in another. Tests assert the text is byte-identical across all seven scripts, that no direct `document.hidden` survives outside the reader's own fallback, and that no worker-serialized function references it — it is main scope only, and a reference from the blob would be a `ReferenceError` at playlist time.
+
+  Also restores the `typeof document !== 'undefined'` guard on `shouldThrottle`, which still dereferences `document.pictureInPictureElement`; `isDocumentHidden()` tolerates a missing document on its own, that line does not.
+
+### Fixed (docs)
+- The #245 lead comment still claimed `__lookupGetter__` "fetches the native getter, bypassing any page- or extension-level override" — the exact claim the test in that change disproves, contradicting the detail comment below it. It described the approach that was rejected.
+
 ## v68.5.25 (2026-12-01)
 
 ### Fixed

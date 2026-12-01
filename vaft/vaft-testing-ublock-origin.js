@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 697;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 698;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2260,7 +2260,7 @@ twitch-videoad.js text/javascript
         playPlayer(video, 'hidden-tab pause');
         for (const delay of BackgroundResumeRetryDelaysMs) {
             backgroundResumeState.timers.push(setTimeout(() => {
-                if (!document.hidden) return;// the tab-focus handler owns the visible side
+                if (!isDocumentHidden()) return;// the tab-focus handler owns the visible side
                 if (video.isConnected && video.paused && !video.ended) {
                     playPlayer(video, 'hidden-tab resume retry');
                 }
@@ -2317,7 +2317,7 @@ twitch-videoad.js text/javascript
                         if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) <= 2000) {
                             return;// our own pause (pause/play fix, MSE-teardown) — not user intent
                         }
-                        if (document.hidden && !DisableBackgroundResume) {
+                        if (isDocumentHidden() && !DisableBackgroundResume) {
                             // A hidden-tab pause can't be the player's pause button — it's Twitch
                             // pausing a background tab at ad time (issue #255), not user intent.
                             scheduleBackgroundResume(video);
@@ -2706,7 +2706,7 @@ twitch-videoad.js text/javascript
         if (typeof document !== 'undefined' && !monitorPlayerBuffering.visibilityHooked) {
             monitorPlayerBuffering.visibilityHooked = true;
             document.addEventListener('visibilitychange', () => {
-                if (!document.hidden && !monitorPlayerBuffering.pendingTick) {
+                if (!isDocumentHidden() && !monitorPlayerBuffering.pendingTick) {
                     monitorPlayerBuffering.pendingTick = true;
                     setTimeout(() => { monitorPlayerBuffering.pendingTick = false; monitorPlayerBuffering(); }, 100);
                 }
@@ -2723,7 +2723,7 @@ twitch-videoad.js text/javascript
         // already slowed by browser timer clamping; the 3x backoff compounds the "stuck loading until refocus"
         // stall some users hit when a break starts on a backgrounded tab (issue #129). Workaround, not a full fix:
         // background media deprioritization is browser-level. Negligible cost — only polls faster while hidden + in-break.
-        const shouldThrottle = typeof document !== 'undefined' && document.hidden && !document.pictureInPictureElement && !playerBufferState.inAdBreak;
+        const shouldThrottle = typeof document !== 'undefined' && isDocumentHidden() && !document.pictureInPictureElement && !playerBufferState.inAdBreak;
         rescheduleDelay = shouldThrottle ? PlayerBufferingDelay * 3 : PlayerBufferingDelay;
         } finally {
             // One chain only. The visibilitychange hook below fires an extra tick to catch stalls
@@ -3402,6 +3402,43 @@ twitch-videoad.js text/javascript
             return realFetch.apply(this, arguments);
         }, 'fetch');
     }
+    // Real document visibility, independent of document.hidden. FFZ redefines that getter on the
+    // document instance (issue #245), and when it lies every visibility-gated path in this script
+    // silently takes the wrong branch: the tab-focus handler resumed user-paused videos, the
+    // hidden-tab poll backoff never engaged, and in the testing scripts the whole background-resume
+    // guard (#255) became unreachable. One reader for all of them, so that cannot drift apart.
+    //
+    // The native getter is read from Document.prototype, which an instance-level override cannot
+    // shadow, whatever load order we got. document.__lookupGetter__('hidden') is deliberately NOT
+    // the primary: it walks from the instance upwards, so it returns the override itself unless it
+    // was captured before that override was installed — against a third-party extension, a coin
+    // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
+    // applied, so the robustness has to be ours.
+    //
+    // Main scope only — never reference this from a function serialized into the worker blob.
+    function isDocumentHidden() {
+        if (isDocumentHidden.read === undefined) {
+            isDocumentHidden.read = null;
+            try {
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    isDocumentHidden.read = function() {
+                        if (g && g.call(document) === true) { return true; }
+                        if (wg && wg.call(document) === true) { return true; }
+                        return false;
+                    };
+                }
+            } catch {}
+        }
+        if (isDocumentHidden.read) {
+            try { return isDocumentHidden.read(); } catch {}
+        }
+        return typeof document !== 'undefined' && !!document.hidden;
+    }
     // Set up visibility overrides and localStorage hooks to preserve player state across reloads
     function onContentLoaded() {
         if (document.getElementById('seventv-extension')) {
@@ -3414,39 +3451,6 @@ twitch-videoad.js text/javascript
         // Issue #255 hardening: the hidden side now has its own resume guard (see
         // scheduleBackgroundResume), and the focus-side resume is verified — a rejected play()
         // here used to strand the player paused ("still frozen when I come back").
-        // Read the REAL visibility rather than document.hidden. Another extension can redefine
-        // that getter — FFZ does, per issue #245 — and when it lies, the hidden branch below
-        // never runs: wasVideoPlaying keeps its starting value and every visibilitychange then
-        // resumes a video the user paused deliberately. __lookupGetter__ fetches the native
-        // getter, bypassing any page- or extension-level override. Falls back to document.hidden
-        // where the lookup is unavailable. Fix identified by cLearBody03 in #245, from pixeltris
-        // commit 401dc9d, hardened below to survive any load order.
-        const nativeHidden = (function() {
-            try {
-                // Document.prototype first, NOT document.__lookupGetter__('hidden'): that walks
-                // from the instance upwards, so once an extension has shadowed `hidden` as an own
-                // property of document it hands back the override and reads the very lie we are
-                // trying to see past. It only returns the native getter if captured before the
-                // override was installed, which against a third-party extension is a load-order
-                // coin flip. The prototype descriptor is where the native getter lives and is
-                // immune to instance shadowing. __lookupGetter__ stays as the fallback.
-                const proto = typeof Document !== 'undefined' && Document.prototype;
-                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
-                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
-                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
-                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
-                if (g || wg) {
-                    return function() {
-                        try {
-                            if (g && g.call(document) === true) { return true; }
-                            if (wg && wg.call(document) === true) { return true; }
-                            return false;
-                        } catch { return !!document.hidden; }
-                    };
-                }
-            } catch {}
-            return function() { return !!document.hidden; };
-        })();
         // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
         // `true` default meant a tab that was already hidden when the script loaded — or any
         // session where the hidden branch was skipped — would resume a paused video it had never
@@ -3460,7 +3464,7 @@ twitch-videoad.js text/javascript
             // or chat ad element (#249).
             const video = getPlayerVideoElement();
             if (!video) return;
-            if (nativeHidden()) {
+            if (isDocumentHidden()) {
                 sawHidden = true;
                 wasVideoPlaying = !video.paused && !video.ended;
                 return;
@@ -3489,7 +3493,7 @@ twitch-videoad.js text/javascript
                 for (const delay of [400, 1500]) {
                     focusResumeTimers.push(setTimeout(() => {
                         const v = getPlayerVideoElement();
-                        if (v && !nativeHidden() && v.paused && !v.ended && !playerBufferState.userPauseIntent) {
+                        if (v && !isDocumentHidden() && v.paused && !v.ended && !playerBufferState.userPauseIntent) {
                             playPlayer(v, 'tab-focus resume retry');
                         }
                     }, delay));

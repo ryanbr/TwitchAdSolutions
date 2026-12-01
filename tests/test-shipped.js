@@ -423,12 +423,14 @@ const asyncChecks = (async () => {
 // shadowing it as an own property of the instance.
 function tabFocusResume(file) {
     const src = read(file);
-    const START = '        // Read the REAL visibility rather than document.hidden.';
+    const START = '        let sawHidden = false;';
     const END = "        document.addEventListener('visibilitychange', visibilityChange);";
     const a = src.indexOf(START);
     const b = src.indexOf(END, a);
     assert.ok(a > 0 && b > a, 'anchors found in ' + file);
-    const body = src.slice(a, b);
+    // The shipped reader itself, not a stand-in: isDocumentHidden() moved to module scope in
+    // v68.5.26, so it is extracted and evaluated alongside the handler.
+    const body = extractFunction(file, 'isDocumentHidden') + '\n' + src.slice(a, b);
 
     // A fake document: native `hidden` getter on the prototype, like a browser.
     function makeDoc(realHidden) {
@@ -557,8 +559,9 @@ function tabFocusIntent() {
     check('vaft: the tab-focus resume clears userPauseIntent rather than honouring it', () => {
         for (const f of VAFT) {
             const src = read(f);
-            const a = src.indexOf('        // Read the REAL visibility rather than document.hidden.');
+            const a = src.indexOf('        let sawHidden = false;');
             const b = src.indexOf("        document.addEventListener('visibilitychange', visibilityChange);", a);
+            assert.ok(a > 0 && b > a, f + ': handler anchors found');
             const slice = src.slice(a, b).split('\n')
                 .filter((l) => !l.trim().startsWith('//')).join('\n');
             assert.ok(slice.includes('playerBufferState.userPauseIntent = false;'),
@@ -580,19 +583,53 @@ function tabFocusIntent() {
                 f + ' reads visibility through nativeHidden()');
         }
     });
-    check('all scripts: nativeHidden prefers the prototype descriptor over __lookupGetter__', () => {
+    check('all scripts: isDocumentHidden prefers the prototype descriptor over __lookupGetter__', () => {
         for (const f of VAFT.concat(VSN)) {
-            const src = read(f);
-            const i = src.indexOf('const nativeHidden');
-            const j = src.indexOf('let wasVideoPlaying', i);
             // Code lines only: the comment above the lookup names __lookupGetter__ while
             // explaining why it is the fallback, which would invert a raw text comparison.
-            const slice = src.slice(i, j).split('\n')
+            const slice = extractFunction(f, 'isDocumentHidden').split('\n')
                 .filter((l) => !l.trim().startsWith('//')).join('\n');
             assert.ok(slice.includes("Object.getOwnPropertyDescriptor(proto, 'hidden')"),
                 f + ' uses the Document.prototype descriptor');
             assert.ok(slice.indexOf('getOwnPropertyDescriptor') < slice.indexOf('__lookupGetter__'),
                 f + ' tries the descriptor before __lookupGetter__');
+        }
+    });
+
+    // The point of hoisting it: every visibility-gated path reads the same thing. A direct
+    // document.hidden anywhere outside the reader's own fallback is the bug class of #245 — it
+    // made the testing scripts' background-resume guard (#255) unreachable under FFZ.
+    check('all scripts: no direct document.hidden outside the shared reader', () => {
+        for (const f of VAFT.concat(VSN)) {
+            const src = read(f);
+            const rest = src.replace(extractFunction(f, 'isDocumentHidden'), '');
+            for (const line of rest.split('\n')) {
+                if (!line.includes('document.hidden')) continue;
+                assert.ok(line.trim().startsWith('//'),
+                    f + ' reads visibility through isDocumentHidden(): ' + line.trim());
+            }
+        }
+    });
+
+    check('all scripts: the shared reader is byte-identical everywhere', () => {
+        const texts = VAFT.concat(VSN).map((f) => extractFunction(f, 'isDocumentHidden'));
+        for (let i = 1; i < texts.length; i++) {
+            assert.strictEqual(texts[i], texts[0],
+                VAFT.concat(VSN)[i] + ' carries the same isDocumentHidden text');
+        }
+    });
+
+    check('all scripts: the reader is not reachable from the worker blob', () => {
+        // declareOptions and the serialized helpers run in worker scope, where this function does
+        // not exist. A reference from any of them would be a ReferenceError at playlist time.
+        for (const f of VAFT.concat(VSN)) {
+            for (const name of ['declareOptions', 'processM3U8', 'stripAdSegments', 'hookWorkerFetch',
+                                'getAccessToken', 'getStreamUrlForResolution']) {
+                let text;
+                try { text = extractFunction(f, name); } catch { continue; }
+                assert.ok(!text.includes('isDocumentHidden'),
+                    f + ': ' + name + ' must not reference isDocumentHidden');
+            }
         }
     });
     check('vaft: no videos[0] left outside comments', () => {

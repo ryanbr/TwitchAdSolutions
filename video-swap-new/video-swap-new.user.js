@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.93
+// @version      1.94
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 61;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 62;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1666,6 +1666,43 @@
             }, 3000);
         }
     }
+    // Real document visibility, independent of document.hidden. FFZ redefines that getter on the
+    // document instance (issue #245), and when it lies every visibility-gated path in this script
+    // silently takes the wrong branch: the tab-focus handler resumed user-paused videos, the
+    // hidden-tab poll backoff never engaged, and in the testing scripts the whole background-resume
+    // guard (#255) became unreachable. One reader for all of them, so that cannot drift apart.
+    //
+    // The native getter is read from Document.prototype, which an instance-level override cannot
+    // shadow, whatever load order we got. document.__lookupGetter__('hidden') is deliberately NOT
+    // the primary: it walks from the instance upwards, so it returns the override itself unless it
+    // was captured before that override was installed — against a third-party extension, a coin
+    // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
+    // applied, so the robustness has to be ours.
+    //
+    // Main scope only — never reference this from a function serialized into the worker blob.
+    function isDocumentHidden() {
+        if (isDocumentHidden.read === undefined) {
+            isDocumentHidden.read = null;
+            try {
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    isDocumentHidden.read = function() {
+                        if (g && g.call(document) === true) { return true; }
+                        if (wg && wg.call(document) === true) { return true; }
+                        return false;
+                    };
+                }
+            } catch {}
+        }
+        if (isDocumentHidden.read) {
+            try { return isDocumentHidden.read(); } catch {}
+        }
+        return typeof document !== 'undefined' && !!document.hidden;
+    }
     function onContentLoaded() {
         if (document.getElementById('seventv-extension')) {
             console.log('[AD DEBUG] Warning: 7TV extension detected — may cause black screen or buffering issues. If you experience problems, try disabling 7TV.');
@@ -1676,39 +1713,6 @@
         // extensions that key off real visibility (e.g. BetterTTV "Mute Invisible Player").
         // Resume-on-focus alone is enough to keep playback alive across hidden→visible
         // transitions during ads. Sync'd with TTV-AB v6.5.0.
-        // Read the REAL visibility rather than document.hidden. Another extension can redefine
-        // that getter — FFZ does, per issue #245 — and when it lies, the hidden branch below
-        // never runs: wasVideoPlaying keeps its starting value and every visibilitychange then
-        // resumes a video the user paused deliberately. __lookupGetter__ fetches the native
-        // getter, bypassing any page- or extension-level override. Falls back to document.hidden
-        // where the lookup is unavailable. Fix identified by cLearBody03 in #245, from pixeltris
-        // commit 401dc9d, hardened below to survive any load order.
-        const nativeHidden = (function() {
-            try {
-                // Document.prototype first, NOT document.__lookupGetter__('hidden'): that walks
-                // from the instance upwards, so once an extension has shadowed `hidden` as an own
-                // property of document it hands back the override and reads the very lie we are
-                // trying to see past. It only returns the native getter if captured before the
-                // override was installed, which against a third-party extension is a load-order
-                // coin flip. The prototype descriptor is where the native getter lives and is
-                // immune to instance shadowing. __lookupGetter__ stays as the fallback.
-                const proto = typeof Document !== 'undefined' && Document.prototype;
-                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
-                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
-                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
-                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
-                if (g || wg) {
-                    return function() {
-                        try {
-                            if (g && g.call(document) === true) { return true; }
-                            if (wg && wg.call(document) === true) { return true; }
-                            return false;
-                        } catch { return !!document.hidden; }
-                    };
-                }
-            } catch {}
-            return function() { return !!document.hidden; };
-        })();
         // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
         // `true` default meant a tab that was already hidden when the script loaded — or any
         // session where the hidden branch was skipped — would resume a paused video it had never
@@ -1719,7 +1723,7 @@
         const visibilityChange = () => {
             const videos = document.getElementsByTagName('video');
             if (videos.length === 0) return;
-            if (nativeHidden()) {
+            if (isDocumentHidden()) {
                 sawHidden = true;
                 wasVideoPlaying = !videos[0].paused && !videos[0].ended;
                 return;
