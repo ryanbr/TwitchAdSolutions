@@ -2105,6 +2105,69 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
 // Waiting ten minutes for a midroll at source quality puts ~450MB of video in the log, which
     // base64 inflates past V8's ~537MB string ceiling -- so the recommended workflow could hand
     // the tool a HAR it cannot read, failing with an opaque V8 error about string length.
+// A 15-minute capture holds ~1400 polls across several rotating variant URLs. Feeding all of
+    // them in yields a fixture tens of megabytes wide that cannot be committed, so the documented
+    // workflow dead-ended until --break existed: the midroll fixture was trimmed by hand.
+    check('tool: --break narrows a long capture to one variant around the break', () => {
+        const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'
+                 + '#EXTINF:2.000,\nhttps://h.example.net/ad.ts\n';
+        const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nhttps://h.example.net/clean.ts\n';
+        // A and B INTERLEAVED, as a real capture has them: several variants are polled in the
+        // same window. Appending B after A instead would let a spliced window pass this test,
+        // which is exactly what the first version of it did.
+        const polls = [];
+        const pushA = (t, at) => polls.push({ text: t, at: at, url: 'A' });
+        for (let i = 0; i < 76; i++) {
+            // One A poll then one B poll, so any window that ignores the URL picks up both.
+            if (i < 40) { pushA(CLEAN, i); } else if (i < 46) { pushA(AD, i); } else { pushA(CLEAN, i); }
+            polls.push({ text: CLEAN, at: i, url: 'B' });
+        }
+        const w = tool.breakWindow(polls, 3, 12);
+        assert.ok(w.every((p) => p.url === 'A'), 'the window must come from a single variant');
+        assert.strictEqual(w.filter((p) => p.text.includes('twitch-stitched-ad')).length, 6,
+            'every ad-laden poll must be kept');
+        assert.strictEqual(w.length, 3 + 6 + 12, 'expected lead-in + break + trailing, got ' + w.length);
+        assert.ok(!w[0].text.includes('twitch-stitched-ad'), 'the window should start clean');
+        // It must detect via the shipped hasAdTags, not a copied marker string, or a new
+        // signifier would leave this trimming blind to a break the script itself detects.
+        assert.ok(read('tools/fixture-from-polls.js').includes('detectScope.hasAdTags(p.text)'),
+            'breakWindow must use the shipped detector, not a literal');
+    });
+
+    check('tool: --break leaves a capture with no break alone', () => {
+        const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nhttps://h.example.net/clean.ts\n';
+        const polls = [{ text: CLEAN, at: 1, url: 'A' }, { text: CLEAN, at: 2, url: 'A' }];
+        assert.strictEqual(tool.breakWindow(polls, 3, 12).length, 2,
+            'with no ad-laden poll there is no window to choose, so nothing is dropped');
+    });
+
+    check('tool: --break requires --har', () => {
+        // Raw files are already the window the user chose, so trimming them would be surprising.
+        assert.throws(() => tool.parseArgs(['--break', 'a.m3u8']), /needs --har/);
+        const ok = tool.parseArgs(['--break', '--har', 'c.har']);
+        assert.strictEqual(ok.brk, true);
+        assert.strictEqual(ok.har, 'c.har');
+        assert.strictEqual(tool.parseArgs(['--har', 'c.har']).brk, false);
+    });
+
+    // The capture half of the workflow. It is what produced the midroll fixture, and it lived
+    // only in a scratchpad until now, so the documented route could not actually be followed.
+    check('tool: the capture script carries the two lessons that cost a run each', () => {
+        const src = read('tools/capture-har.js');
+        // Twitch fetches playlists in a Web Worker, its own CDP target: enabling Network on the
+        // page alone returns zero playlists.
+        assert.ok(/Target\.setAutoAttach/.test(src), 'must auto-attach to targets');
+        assert.ok(src.split('Target.setAutoAttach').length - 1 >= 2,
+            'setAutoAttach must be re-issued per target, or worker traffic is never seen');
+        assert.ok(/Network\.enable/.test(src), 'must enable Network on each attached target');
+        // Chrome returns these bodies base64-encoded; testing .text directly finds nothing.
+        assert.ok(src.includes("c.encoding !== 'base64'") || src.includes("=== 'base64'"),
+            'must decode base64 bodies before testing them');
+        assert.ok(/function decode\(/.test(src), 'the decode helper must exist');
+        assert.ok(!/content\.text \|\| ''\)\.includes\('twitch-stitched-ad'\)/.test(src),
+            'testing the raw .text for ad markers silently reports zero on a real break');
+    });
+
     check('tool: an oversized HAR is refused with guidance, not a V8 error', () => {
         const MAX = 537e6;
         const over = tool.harSizeProblem(600e6, MAX);

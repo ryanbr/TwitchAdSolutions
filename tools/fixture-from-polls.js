@@ -15,6 +15,7 @@
 //   node tools/fixture-from-polls.js poll1.m3u8 poll2.m3u8 ...   # in playlist order
 //   node tools/fixture-from-polls.js --har capture.har
 //   node tools/fixture-from-polls.js --har capture.har --master master.m3u8
+//   node tools/fixture-from-polls.js --break --har capture.har   # just the break window
 //
 // The master (the usher.ttvnw.net response, carrying #EXT-X-STREAM-INF) is what
 // getStreamUrlForResolution, the codec-family tiering and the VIDEO-group name matching read,
@@ -143,6 +144,28 @@ function readFiles(files) {
     });
 }
 
+// A long capture holds hundreds of polls across several rotating variant URLs, and feeding all
+// of them in produces a fixture tens of megabytes wide that nobody can commit. --break narrows
+// it to one variant's run through the break: the ad-laden polls, a few clean ones before, and
+// whatever clean ones follow. One variant only, because Twitch's signed playlist URL rotates
+// and splicing two of them together would fabricate a poll sequence that never existed.
+// Lazily built, and separate from build()'s scope so its poll counters stay clean.
+let detectScope = null;
+function breakWindow(polls, lead, trail) {
+    // The shipped detector, not a copied marker string: a new signifier must not leave this
+    // trimming blind to a break the script itself would detect.
+    if (!detectScope) { detectScope = captureScope(); }
+    const isAd = (p) => detectScope.hasAdTags(p.text);
+    const ads = polls.filter(isAd);
+    if (!ads.length) { return polls; }
+    const url = ads[0].url;
+    const same = url ? polls.filter((p) => p.url === url) : polls;
+    const idx = same.map((p, i) => (isAd(p) ? i : -1)).filter((i) => i !== -1);
+    if (!idx.length) { return polls; }
+    return same.slice(Math.max(0, idx[0] - lead),
+                      Math.min(same.length, idx[idx.length - 1] + 1 + trail));
+}
+
 function build(polls, masterText) {
     const w = captureScope();
     const si = w.createStreamInfo('fixturechannel', '#EXTM3U', '');
@@ -191,11 +214,15 @@ function build(polls, masterText) {
 }
 
 function parseArgs(argv) {
-    const out = { files: [], har: null, master: null };
+    const out = { files: [], har: null, master: null, brk: false };
     for (let i = 0; i < argv.length; i++) {
         if (argv[i] === '--har') { out.har = argv[++i]; }
         else if (argv[i] === '--master') { out.master = argv[++i]; }
+        else if (argv[i] === '--break') { out.brk = true; }
         else { out.files.push(argv[i]); }
+    }
+    if (out.brk && !out.har) {
+        throw new Error('--break needs --har: raw files are already the window you chose');
     }
     if (out.har && out.files.length) {
         throw new Error('pass either --har or a list of poll files, not both');
@@ -209,7 +236,7 @@ function parseArgs(argv) {
 function main(argv) {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
         process.stderr.write('usage: fixture-from-polls.js poll1.m3u8 [poll2.m3u8 ...] [--master master.m3u8]\n'
-                           + '       fixture-from-polls.js --har capture.har [--master master.m3u8]\n');
+                           + '       fixture-from-polls.js [--break] --har capture.har [--master master.m3u8]\n');
         return 1;
     }
     const args = parseArgs(argv);
@@ -217,6 +244,12 @@ function main(argv) {
     if (args.har) {
         const har = readHar(args.har);
         polls = har.polls; master = har.master; masterCount = har.masterCount;
+        if (args.brk) {
+            const all = polls.length;
+            polls = breakWindow(polls, 3, 12);
+            process.stderr.write('note: --break kept ' + polls.length + ' of ' + all
+                               + ' polls, from one variant around the ad break.\n');
+        }
     } else {
         polls = readFiles(args.files);
     }
@@ -254,4 +287,4 @@ if (require.main === module) {
 }
 
 module.exports = { build, readHar, readFiles, isMediaPlaylist, isMasterPlaylist, parseArgs,
-                   harSizeProblem };
+                   harSizeProblem, breakWindow };

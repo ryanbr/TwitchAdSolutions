@@ -124,7 +124,37 @@ When reporting an issue, include:
 The strongest strip-path tests run against a **real** captured ad break rather than hand-written
 playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are renewable, two ways.
 
-### From DevTools, with `tools/fixture-from-polls.js`
+### Unattended, with `tools/capture-har.js`
+
+Waiting fifteen minutes in front of DevTools for a midroll is how the bundled midroll fixture
+nearly didn't happen. This drives headless Chrome over CDP instead and stops on its own once a
+break is captured:
+
+```
+google-chrome --headless=new --no-sandbox --disable-gpu --mute-audio \
+  --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 \
+  --user-data-dir=/tmp/tas-capture about:blank &
+
+node tools/capture-har.js <channel> 900 capture.har
+node tools/fixture-from-polls.js --break --har capture.har > tests/fixtures/<name>.json
+```
+
+`--break` is what makes that second step produce something committable: a 15-minute capture holds
+~1400 polls across several rotating signed variant URLs, and feeding all of them in yields a
+fixture tens of megabytes wide. It narrows to **one** variant's run through the break — one only,
+because splicing two rotating URLs together would fabricate a poll sequence that never existed.
+
+It uses a throwaway profile, so the session is logged out and no credentials are involved. That
+also means ad treatment differs from a signed-in viewer. Only `m3u8` responses are saved, never
+video, which is what keeps the HAR to tens of megabytes.
+
+Two things in that script are not obvious, and each cost a run to find: Twitch fetches playlists
+inside a **Web Worker**, which is its own CDP target, so enabling `Network` on the page session
+alone returns **zero** playlists; and Chrome returns those bodies **base64-encoded**, so testing
+`content.text` for ad markers finds nothing and silently reports an empty capture on a run that
+actually caught a whole midroll. Both are commented in the file and asserted in the test suite.
+
+### By hand from DevTools, with `tools/fixture-from-polls.js`
 
 This needs nothing working in the page, so it is the route to use when the in-page flag captures
 nothing. In Firefox: `F12` → **Network**, filter `m3u8`, and let a break happen. **Clear the panel (the bin

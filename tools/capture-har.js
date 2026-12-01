@@ -1,0 +1,144 @@
+// Capture Twitch media playlists into a HAR, unattended, by driving Chrome over CDP.
+//
+// This is the other half of tools/fixture-from-polls.js. That one turns playlists into a fixture;
+// this one gets the playlists without sitting in front of DevTools clicking Save for fifteen
+// minutes waiting for a midroll. It produced tests/fixtures/midroll-stitched-ad-2026-12-01.json.
+//
+// Zero dependencies: Node 24 has a global WebSocket, so CDP needs no client library.
+//
+//   google-chrome --headless=new --no-sandbox --disable-gpu --mute-audio \
+//     --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 \
+//     --user-data-dir=/tmp/tas-capture about:blank &
+//   node tools/capture-har.js <channel> [seconds] [out.har]
+//
+// Then: node tools/fixture-from-polls.js --break --har out.har > tests/fixtures/<name>.json
+//
+// TWO THINGS THAT ARE NOT OBVIOUS, both of which cost a run to find:
+//
+// 1. Twitch fetches media playlists from inside a Web Worker, which is its own CDP target.
+//    Enabling Network on the page session alone returns ZERO playlists -- the traffic is real, it
+//    is just not on that session. Every attached target needs Network.enable, and workers attach
+//    from the PAGE session, so setAutoAttach has to be re-issued on each new target.
+//
+// 2. Chrome returns these bodies base64-encoded. Testing `content.text` for 'twitch-stitched-ad'
+//    without decoding finds nothing, so the first version of this never stopped early and
+//    reported "0 with stitched-ad" on a run that had captured a whole midroll.
+//
+// It uses a throwaway profile, so the session is logged out and no credentials are involved. That
+// also means ad treatment differs from a signed-in viewer. Only m3u8 responses are saved, never
+// video, which is what keeps the HAR to tens of megabytes rather than hundreds.
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+
+const CHANNEL = process.argv[2];
+const SECONDS = Number(process.argv[3] || 900);
+const OUT = process.argv[4] || 'capture.har';
+
+if (!CHANNEL) {
+    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har]\n'
+                       + '       (start Chrome with --remote-debugging-port=9222 first)\n');
+    process.exitCode = 1;
+    process.exit(1);
+}
+
+const get = (path) => new Promise((res, rej) => {
+    http.get({ host: '127.0.0.1', port: 9222, path }, (r) => {
+        let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
+    }).on('error', rej);
+});
+
+// Chrome hands playlist bodies back base64-encoded. See note 2 above.
+function decode(entry) {
+    const c = entry.response.content;
+    const t = c.text || '';
+    if (c.encoding !== 'base64') { return t; }
+    try { return Buffer.from(t, 'base64').toString('utf8'); } catch { return ''; }
+}
+
+(async () => {
+    const v = await get('/json/version');
+    const ws = new WebSocket(v.webSocketDebuggerUrl);
+    let id = 0;
+    const pending = new Map();
+    const send = (method, params, sessionId) => new Promise((res) => {
+        const msgId = ++id;
+        pending.set(msgId, res);
+        ws.send(JSON.stringify({ id: msgId, method, params: params || {}, sessionId }));
+    });
+    const entries = [];
+    const meta = new Map();
+    let pageSession = null;
+
+    await new Promise((r) => ws.addEventListener('open', r));
+
+    ws.addEventListener('message', async (ev) => {
+        const m = JSON.parse(ev.data);
+        if (m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); return; }
+        if (m.method === 'Target.attachedToTarget') {
+            const s = m.params.sessionId;
+            if (m.params.targetInfo.type === 'page') { pageSession = s; }
+            await send('Network.enable', {}, s);
+            // Re-arm on every target: a worker attaches from the page's session, not the browser's.
+            await send('Target.setAutoAttach',
+                { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
+            await send('Runtime.runIfWaitingForDebugger', {}, s);
+        }
+        if (m.method === 'Network.responseReceived' && m.params.response) {
+            const r = m.params.response;
+            const mime = r.mimeType || '';
+            if (r.url.includes('.m3u8') || /mpegurl/i.test(mime)) {
+                meta.set(m.params.requestId, { url: r.url, mimeType: mime,
+                    startedDateTime: new Date().toISOString(), sessionId: m.sessionId });
+            }
+        }
+        if (m.method === 'Network.loadingFinished' && meta.has(m.params.requestId)) {
+            const info = meta.get(m.params.requestId);
+            meta.delete(m.params.requestId);
+            const body = await send('Network.getResponseBody', { requestId: m.params.requestId }, info.sessionId);
+            if (body && typeof body.body === 'string' && body.body) {
+                entries.push({ startedDateTime: info.startedDateTime,
+                    request: { url: info.url },
+                    response: { content: { text: body.body, mimeType: info.mimeType,
+                        encoding: body.base64Encoded ? 'base64' : undefined } } });
+            }
+        }
+    });
+
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    await send('Target.createTarget', { url: 'https://www.twitch.tv/' + CHANNEL });
+    process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's\n');
+
+    const adCount = () => entries.filter((e) => decode(e).includes('twitch-stitched-ad')).length;
+    const deadline = Date.now() + SECONDS * 1000;
+    let adsSeenAt = 0;
+    let reported = 0;
+    while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (entries.length - reported >= 100) {
+            reported = entries.length;
+            process.stderr.write('  ' + entries.length + ' playlists\n');
+        }
+        const ads = adCount();
+        if (ads > 0 && !adsSeenAt) {
+            adsSeenAt = Date.now();
+            process.stderr.write('  AD BREAK detected (' + ads + ' ad-laden playlists so far)\n');
+        }
+        // Keep going well past the last ad-laden poll: the pod's declared end is what the tail is
+        // measured against, and a capture that stops mid-break can only ever report a negative
+        // tail -- which is exactly what both committed fixtures do.
+        if (adsSeenAt && Date.now() - adsSeenAt > 120000) {
+            process.stderr.write('  break captured plus 120s of tail, stopping\n');
+            break;
+        }
+    }
+    fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
+    process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
+        + ' (' + adCount() + ' carrying stitched-ad)\n');
+    if (!adCount()) {
+        process.stderr.write('no ad break in this window. Midrolls depend on the streamer, so try'
+                           + ' again or use a cold load on an unfollowed channel for a preroll.\n');
+    }
+    process.exit(0);
+})().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
