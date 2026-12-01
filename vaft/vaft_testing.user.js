@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      683.0.0
+// @version      684.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 683;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 684;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2572,6 +2572,20 @@
     // Skip anything the guard below has marked, so mute/playbackRate work always lands on
     // the real player instead of being aimed at — or skipped because of — an ad element.
     function getPlayerVideoElement() {
+        // Look inside the player container first. Side and chat ad elements live outside it —
+        // that is the premise of #249 — so this resolves the real player even when an ad element
+        // was never marked, which happens on a non-Amazon host whose aria-label is localized
+        // (the v68.5.10 label test is English-only). That makes finding our own <video> independent
+        // of whether ad detection worked, which it should never have depended on.
+        if (cachedPlayerRootDiv && cachedPlayerRootDiv.isConnected) {
+            const scoped = cachedPlayerRootDiv.getElementsByTagName('video');
+            for (let i = 0; i < scoped.length; i++) {
+                if (!scoped[i].dataset.tasAdHidden) { return scoped[i]; }
+            }
+        }
+        // Fallback, unchanged: cachedPlayerRootDiv is only populated by updateAdblockBanner, so it
+        // is null until the first banner update, and this also covers the player's <video> not
+        // being inside .video-player — nothing else in the codebase relies on that containment.
         const videos = document.getElementsByTagName('video');
         for (let i = 0; i < videos.length; i++) {
             if (!videos[i].dataset.tasAdHidden) { return videos[i]; }

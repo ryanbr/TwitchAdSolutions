@@ -1,5 +1,10 @@
 ## Unreleased
 
+## v68.5.12 (2026-12-01)
+
+### Fixed
+- **Video lookups no longer depend on ad detection having worked** — `getPlayerVideoElement()` resolved the player by DOM order among elements the ad guard had not marked, which is only correct while every ad element gets marked. v68.5.10 widened detection to non-Amazon hosts via the element's `aria-label`, but that test is English-only (as upstream's is), so on a localized Twitch UI an ad element on one of those hosts is never marked — and if it precedes the player in the DOM, every mute, unmute and `playbackRate` write lands on it. That is the v68.5.4 bug reopened for localized users. The lookup now searches inside `cachedPlayerRootDiv` first, where side and chat ad elements by definition are not, so finding our own `<video>` no longer depends on the detection pipeline. The previous document-order scan stays as the fallback, since `cachedPlayerRootDiv` is only populated by `updateAdblockBanner` and is null until the first banner update, and because nothing else in the codebase relies on the player's `<video>` being inside `.video-player` — if it is not, behaviour is exactly what it was. No new state, no new option. vaft only (#249)
+
 ## v68.5.11 / video-swap-new 1.89 (2026-12-01)
 
 ### Fixed
