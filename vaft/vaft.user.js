@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.8
+// @version      68.5.9
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 94;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 95;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -96,6 +96,7 @@
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup) — observed correlation in field + TTV-AB maintainer hypothesis. Spoof-accepted (no GQL rejection) does NOT prove not-fingerprinted; Twitch can 200-OK while using the beacon pattern as silent detection input. Opt in by setting twitchAdSolutions_disableAdSpoofing=false to re-enable the GQL ad-tracking beacons (video_ad_impression, video_ad_quartile_complete x 4, video_ad_pod_complete).
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
         scope.SoftReloadNoStrip = true;// Issue #129 (mode D): post-ad reload uses SOFT reload when the break stripped no segments (BackupSwapFirst CSAI swap). Hard reload's MediaSource flush is only needed after strip injection (BLANK_MP4/recovery) — on a no-strip break it just pays the desktop black-screen + play-icon teardown for nothing. Default on; set twitchAdSolutions_softReloadNoStrip=false to force the old always-hard behavior.
+        scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
         scope.SkipPlayerReloadOnHevc = false;// If true this will skip player reload on streams which have 2k/4k quality (if you enable this and you use the 2k/4k quality setting you'll get error #4000 / #3000 / spinning wheel on chrome based browsers). Despite the name, gates BOTH enhanced families (HEVC and AV1) since v68.5.3.
         scope.AlwaysReloadPlayerOnAd = false;// Always pause/play when entering/leaving ads
@@ -357,6 +358,7 @@
                     ${stripAdSegments.toString()}
                     ${videoCodecFamily.toString()}
                     ${getStreamUrlForResolution.toString()}
+                    ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
@@ -480,6 +482,7 @@
                 twitchWorkers.push(this);
                 this.addEventListener('message', (e) => {
                     if (e.data.key == 'UpdateAdBlockBanner') {
+                        playerBufferState.lastWorkerPollAt = Date.now();
                         updateAdblockBanner(e.data);
                         // Track backup stream switches (start and end of ad break)
                         if (e.data.hasAds !== !!playerBufferState.inAdBreak) {
@@ -577,7 +580,7 @@
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
                             if (response.status === 200) {
-                                resolve(new Response(await processM3U8(url, await response.text(), realFetch)));
+                                resolve(new Response(removeClientSideAdSlotMarkers(await processM3U8(url, await response.text(), realFetch))));
                             } else {
                                 resolve(response);
                             }
@@ -1107,6 +1110,36 @@
             }
         }
         return lines.join('\n');
+    }
+    // Twitch cues the ad format that shrinks the stream into a corner beside a blank ad area
+    // from a #EXT-X-DATERANGE with CLASS="twitch-maf-ad" in the live media playlist. We already
+    // list that marker in AdSignifiers, so the break is detected either way — but the line also
+    // reaches Twitch's player, which shrinks the stream for the ad's duration even though the ad
+    // video itself is blocked. Drop just those lines from the media playlist handed back.
+    // Detection is unaffected: hasAdTags() runs on the fetched text inside processM3U8, before
+    // this. Mirrors GosuDRM/TTV-AB 28.0.0 (GosuDRM/TTV-AB#108).
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    function removeClientSideAdSlotMarkers(textStr) {
+        if (typeof textStr !== 'string' || !textStr.includes('twitch-maf-ad')) { return textStr; }
+        // Media playlists only. A master playlist carries STREAM-INF and no EXTINF, and its
+        // DATERANGE lines (session metadata) must survive untouched.
+        if (!textStr.includes('#EXTINF:') || textStr.includes('#EXT-X-STREAM-INF')) { return textStr; }
+        let removed = 0;
+        const out = textStr.replace(/^#EXT-X-DATERANGE:[^\r\n]*(?:\r?\n|$)/gm, (line) => {
+            if (line.indexOf('CLASS="twitch-maf-ad"') === -1) { return line; }
+            removed++;
+            return '';
+        });
+        if (removed > 0) {
+            // Deduped to once per 30s: the marker is re-served on every poll for the slot's
+            // duration. Function property, not an outer-scope variable — this runs in the worker.
+            const now = Date.now();
+            if (!removeClientSideAdSlotMarkers.lastLoggedAt || now - removeClientSideAdSlotMarkers.lastLoggedAt > 30000) {
+                removeClientSideAdSlotMarkers.lastLoggedAt = now;
+                console.log('[AD DEBUG] Removed ' + removed + ' twitch-maf-ad DATERANGE marker(s) from the media playlist — stops Twitch shrinking the stream into a corner beside a blank ad area (mirrors TTV-AB 28.0.0 / TTV-AB#108)');
+            }
+        }
+        return out;
     }
     // Find the closest matching stream URL for a given resolution from a master m3u8
     // Video codec family from an m3u8 CODECS attribute. Returns 'unknown' for a missing or
@@ -2003,6 +2036,7 @@
     }
     const playerBufferState = {
         channelName: null,
+        lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,
         position: 0,
         bufferedPosition: 0,
@@ -2021,6 +2055,31 @@
         vaftEverUnmuted: false
     };
     // Poll the player state to detect and fix buffering caused by ad stream switching
+    // navigator.onLine === false is a definite "no network"; true only means "maybe", so this is
+    // usable as a skip signal and useless as a go-ahead. While offline a stall fix cannot succeed,
+    // but it still spends the once-per-window reload budget, the wedge escalation and the reload
+    // cooldown — so a brief drop can leave the break with nothing left to recover with by the time
+    // the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0.
+    function isOfflineNow() {
+        try {
+            if (DisableOfflineGuard || typeof navigator === 'undefined' || navigator.onLine !== false) { return false; }
+            // onLine can read false while the network is fine (VPN handover, interface churn), and
+            // every use of this is a decision to SKIP a fix — so a lying flag would suppress
+            // recovery. Cross-check it against the worker's m3u8 polling: a banner message rides
+            // on every poll, so if playlists are still arriving the network is up whatever the flag
+            // says. 6000ms ~= three missed 2s polls. Quiet polling plus onLine=false is as close to
+            // confirmation as the page gets.
+            const lastPoll = playerBufferState.lastWorkerPollAt || 0;
+            return !lastPoll || (Date.now() - lastPoll) > 6000;
+        } catch { return false; }
+    }
+    let loggedOfflineSkipAt = 0;
+    function logOfflineSkip(what) {
+        const now = Date.now();
+        if (now - loggedOfflineSkipAt < 30000) { return; }
+        loggedOfflineSkipAt = now;
+        console.log('[AD DEBUG] Offline (navigator.onLine=false) — skipping ' + what + '; it cannot succeed and would spend the recovery budget needed once the connection returns');
+    }
     function monitorPlayerBuffering() {
         // Fresh player lookup every tick (avoids stale ref when Twitch restarts its own player)
         playerForMonitoringBuffering = null;
@@ -2143,7 +2202,7 @@
                                 // Cap: at most ONE reload per recovery window. After reloading once,
                                 // stay on pause/play until playback recovers. Prevents reload cascades.
                                 const wouldEscalate = playerBufferState.fixAttempts >= 3;
-                                const escalateToReload = wouldEscalate && (DisableReloadCap || !playerBufferState.recoveryReloadUsed);
+                                const escalateToReload = wouldEscalate && (DisableReloadCap || !playerBufferState.recoveryReloadUsed) && !isOfflineNow();
                                 const reloadCapNote = wouldEscalate && !escalateToReload ? ' (reload cap reached, pause/play only — set twitchAdSolutions_disableReloadCap=true to bypass)' : (escalateToReload ? ' (escalating to reload)' : '');
                                 console.log('Attempt to fix buffering position:' + playerBufferState.position + ' bufferedPosition:' + playerBufferState.bufferedPosition + ' bufferDuration:' + playerBufferState.bufferDuration + reloadCapNote);
                                 // Seek past buffer gap instead of stalling + drift to recover
@@ -2258,7 +2317,11 @@
                                     // Wedge evidence — playhead advanced but ~no new frames.
                                     playerBufferState.wedgeHealthy = 0;
                                     playerBufferState.wedgeEvidence = (playerBufferState.wedgeEvidence || 0) + 1;
-                                    if (playerBufferState.wedgeEvidence >= 6) {
+                                    if (playerBufferState.wedgeEvidence >= 6 && isOfflineNow()) {
+                                        // Clear the evidence but spend no wedge action: re-arm when back online.
+                                        playerBufferState.wedgeEvidence = 0;
+                                        logOfflineSkip('post-break wedge recovery');
+                                    } else if (playerBufferState.wedgeEvidence >= 6) {
                                         playerBufferState.wedgeEvidence = 0;
                                         playerBufferState.wedgeActions = (playerBufferState.wedgeActions || 0) + 1;
                                         const wedgeReload = playerBufferState.wedgeActions >= 2;// nudge first, reload if it recurs
@@ -2313,6 +2376,10 @@
                     if (isStalled && cooldownExpired && !recentReload && playerBufferState.hasHadData) {
                         if (!playerBufferState.adStallStartAt) {
                             playerBufferState.adStallStartAt = Date.now();
+                        } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000 && isOfflineNow()) {
+                            // adStallStartAt deliberately left set, so the reload fires on the first
+                            // tick after the connection returns rather than restarting the 3s window.
+                            logOfflineSkip('loading-circle reload during the ad break');
                         } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000) {
                             console.log('[AD DEBUG] Loading circle detected during ad break (' + ((Date.now() - playerBufferState.adStallStartAt) / 1000).toFixed(1) + 's stall, readyState=' + video.readyState + ') — early reload');
                             playerBufferState.lastAdStallReloadAt = Date.now();
@@ -3087,6 +3154,11 @@
         if (lsDisableAdSpoofing === 'false') {
             DisableAdSpoofing = false;
             console.log('[AD DEBUG] AdSpoofing enabled via localStorage opt-in — firing GQL ad-tracking beacons on ad detect');
+        }
+        const lsDisableOfflineGuard = localStorage.getItem('twitchAdSolutions_disableOfflineGuard');
+        if (lsDisableOfflineGuard === 'true') {
+            DisableOfflineGuard = true;
+            console.log('[AD DEBUG] Offline guard disabled via localStorage — stall fixes will fire regardless of navigator.onLine');
         }
         const lsRecoverFromSilentMute = localStorage.getItem('twitchAdSolutions_recoverFromSilentMute');
         if (lsRecoverFromSilentMute === 'false') {
