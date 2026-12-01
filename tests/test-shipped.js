@@ -762,6 +762,8 @@ function candidatePlatform() {
             assert.ok(!src.includes("'site-PS4'"), 'the candidate leaked into release');
             assert.ok(src.includes("platform: playerType == 'autoplay' ? 'android' : 'web'"),
                 'release platform expression changed');
+            assert.ok(!src.includes('parseBackupCandidate'), 'the parser leaked into release');
+            assert.ok(!src.includes("searchParams.set('player_type'"), 'release now sets the usher player_type');
         });
     }
     for (const f of TESTING) {
@@ -772,8 +774,28 @@ function candidatePlatform() {
         });
         const PRELUDE = 'let __body = null;\nfunction gqlRequest(b) { __body = b; return Promise.resolve({}); }'
             + '\nfunction __vars() { return __body && __body.variables; }';
-        const { getAccessToken, __vars } = load([extractFunction(f, 'getAccessToken')],
-            ['getAccessToken', '__vars'], PRELUDE);
+        const { getAccessToken, parseBackupCandidate, __vars } = load(
+            [extractFunction(f, 'parseBackupCandidate'), extractFunction(f, 'getAccessToken')],
+            ['getAccessToken', 'parseBackupCandidate', '__vars'], PRELUDE);
+        check('platform: the usher player_type is set only for a suffixed candidate', () => {
+            const src = read(f);
+            // Both halves of twizen's recipe: the token's playerType and the usher param agree.
+            assert.ok(src.includes('const usherCandidate = parseBackupCandidate(realPlayerType);'),
+                'usher URL does not parse the candidate');
+            assert.ok(src.includes("if (usherCandidate.hasPlatformSuffix) {\n                                    urlInfo.searchParams.set('player_type', usherCandidate.playerType);"),
+                'usher player_type is not gated on the suffix');
+            assert.ok(src.includes('${parseBackupCandidate.toString()}'), 'parser not serialized into the worker blob');
+        });
+        check('platform: hasPlatformSuffix only reports a real suffix', () => {
+            assert.strictEqual(parseBackupCandidate('site-PS4').hasPlatformSuffix, true);
+            assert.strictEqual(parseBackupCandidate('site').hasPlatformSuffix, false);
+            assert.strictEqual(parseBackupCandidate('autoplay').hasPlatformSuffix, false);
+            assert.strictEqual(parseBackupCandidate('picture-by-picture').hasPlatformSuffix, false);
+            assert.strictEqual(parseBackupCandidate('site-CACHED').hasPlatformSuffix, false);
+            // Defensive: a missing candidate must not throw inside the worker's fetch path.
+            assert.strictEqual(parseBackupCandidate(undefined).playerType, '');
+            assert.strictEqual(parseBackupCandidate(undefined).hasPlatformSuffix, false);
+        });
         const vars = (candidate) => { getAccessToken('somechannel', candidate); return __vars(); };
         const cases = [
             ['site', 'site', 'web', 'plain candidate keeps web'],

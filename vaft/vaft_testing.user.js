@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      691.0.0
+// @version      692.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 691;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 692;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -389,6 +389,7 @@
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
+                    ${parseBackupCandidate.toString()}
                     ${getAccessToken.toString()}
                     ${gqlRequest.toString()}
                     ${parseAttributes.toString()}
@@ -1645,6 +1646,14 @@
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
+                                // Only for a candidate carrying a platform suffix: twizen set the
+                                // usher player_type as well as the token's, and that pairing is
+                                // what their captures measured. Every other candidate keeps
+                                // inheriting the page's param, so this stays an isolated test.
+                                const usherCandidate = parseBackupCandidate(realPlayerType);
+                                if (usherCandidate.hasPlatformSuffix) {
+                                    urlInfo.searchParams.set('player_type', usherCandidate.playerType);
+                                }
                                 const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + realPlayerType + ')');
                                 if (encodingsM3u8Response.status === 200) {
                                     encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType] = await encodingsM3u8Response.text();
@@ -2013,23 +2022,33 @@
             }));
     }
     // Request a playback access token from Twitch GQL using the given player type
-    function getAccessToken(channelName, playerType) {
-        // A candidate may carry a platform suffix, e.g. 'site-PS4'. Twitch serves some
-        // playerType+platform pairs without the stitched break even when the same playerType on
-        // 'web' gets it — chardido/twizen-adblock measured site/ps4 clean at full quality on
-        // 41/41 channels with active prerolls on 2026-11-26, while every 'web' form received the
-        // break. vaft had the platform hardcoded to web for everything except autoplay, so the
-        // whole Source tier shared one platform. Split the suffix out here; the caller keeps the
-        // full candidate string as its own lockout key and log identity.
-        let platform = playerType === 'autoplay' ? 'android' : 'web';
-        const dash = playerType.lastIndexOf('-');
+    // Split a backup candidate into the (playerType, platform) pair Twitch expects. A candidate
+    // may carry a platform suffix, e.g. 'site-PS4': Twitch serves some playerType+platform pairs
+    // without the stitched break even when the same playerType on 'web' receives it
+    // (chardido/twizen-adblock measured site/ps4 clean at full quality on 41/41 channels with
+    // active prerolls, 2026-11-26, while every web form got the break). Shared by the GQL token
+    // request and the usher URL so both agree, which is how that measurement was taken.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    function parseBackupCandidate(candidate) {
+        const raw = String(candidate || '');
+        let playerType = raw;
+        let platform = raw === 'autoplay' ? 'android' : 'web';
+        const dash = raw.lastIndexOf('-');
         if (dash > 0) {
-            const suffix = playerType.slice(dash + 1).toLowerCase();
+            const suffix = raw.slice(dash + 1).toLowerCase();
             if (suffix === 'ps4' || suffix === 'ps5' || suffix === 'android' || suffix === 'ios' || suffix === 'web') {
                 platform = suffix;
-                playerType = playerType.slice(0, dash);
+                playerType = raw.slice(0, dash);
             }
         }
+        return { playerType: playerType, platform: platform, hasPlatformSuffix: playerType !== raw };
+    }
+    function getAccessToken(channelName, candidate) {
+        // The caller passes the full candidate (which keeps its own lockout key and log
+        // identity); GQL needs the real pair.
+        const parsed = parseBackupCandidate(candidate);
+        const playerType = parsed.playerType;
+        const platform = parsed.platform;
         const body = {
             operationName: 'PlaybackAccessToken',
             variables: {
