@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 102;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 103;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -85,6 +85,7 @@ twitch-videoad.js text/javascript
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
         scope.SoftReloadNoStrip = true;// Issue #129 (mode D): post-ad reload uses SOFT reload when the break stripped no segments (BackupSwapFirst CSAI swap). Hard reload's MediaSource flush is only needed after strip injection (BLANK_MP4/recovery) — on a no-strip break it just pays the desktop black-screen + play-icon teardown for nothing. Default on; set twitchAdSolutions_softReloadNoStrip=false to force the old always-hard behavior.
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
+        scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
         scope.SkipPlayerReloadOnHevc = false;// If true this will skip player reload on streams which have 2k/4k quality (if you enable this and you use the 2k/4k quality setting you'll get error #4000 / #3000 / spinning wheel on chrome based browsers). Despite the name, gates BOTH enhanced families (HEVC and AV1) since v68.5.3.
         scope.AlwaysReloadPlayerOnAd = false;// Always pause/play when entering/leaving ads
@@ -2000,6 +2001,8 @@ twitch-videoad.js text/javascript
     const playerBufferState = {
         channelName: null,
         ivsCrashTimes: [],// IVS WASM crash timestamps, 60s rolling window — survives reloads, unlike the per-worker `crashed` flag
+        gapJumpLastPosition: -1,// Playhead at the previous tick; -1 is the post-seek reset sentinel
+        gapJumpStuckTicks: 0,// Consecutive ticks with no playhead advance, for the in-ad gap seek
 
         lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,
@@ -2301,6 +2304,38 @@ twitch-videoad.js text/javascript
                     }
                 } catch {}
             }
+        }
+        // In-ad frozen-buffer-gap seek (mirrors GosuDRM/TTV-AB _trySeekPastFrozenBufferGap, #33 / v9.7.5):
+        // the main buffer-stall recovery is gated !inAdBreak and the strip-recovery only fires while
+        // stripping, so on a CSAI break a frozen-at-gap autoplay backup has no recovery (loading circle).
+        // Confirm the playhead is genuinely frozen — no advance for 3 monitor ticks AND readyState < 3
+        // (starved) — then seek past the buffered hole. Live-only + confirmed-frozen, so it can't skip
+        // VOD content or fire while the player is still progressing.
+        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering
+            && playerForMonitoringBuffering.state?.props?.content?.type === 'live') {
+            try {
+                const v = playerForMonitoringBuffering.player?.getHTMLVideoElement?.();
+                const ct = v ? v.currentTime : 0;
+                const last = playerBufferState.gapJumpLastPosition;
+                if (!v || last === undefined || last < 0 || ct > last + 0.2 || ct < last) {
+                    playerBufferState.gapJumpStuckTicks = 0;
+                } else {
+                    playerBufferState.gapJumpStuckTicks = (playerBufferState.gapJumpStuckTicks || 0) + 1;
+                }
+                playerBufferState.gapJumpLastPosition = ct;
+                if (v && !v.paused && !v.ended && (playerBufferState.gapJumpStuckTicks || 0) >= 3 && (v.readyState ?? 4) < 3 && v.buffered && v.buffered.length > 1) {
+                    for (let i = 0; i < v.buffered.length; i++) {
+                        const gapStart = v.buffered.start(i);
+                        if (gapStart > ct + 0.25) {
+                            console.log('[AD DEBUG] In-ad buffer-gap seek — playhead ' + ct.toFixed(1) + 's frozen ' + playerBufferState.gapJumpStuckTicks + ' ticks (readyState ' + v.readyState + '); seeking ' + (gapStart - ct).toFixed(1) + 's past gap to ' + gapStart.toFixed(1) + 's (mirrors TTV-AB #33)');
+                            v.currentTime = gapStart + 0.05;
+                            playerBufferState.gapJumpStuckTicks = 0;
+                            playerBufferState.gapJumpLastPosition = -1;
+                            break;
+                        }
+                    }
+                }
+            } catch {}
         }
         // Loading-circle health check: during an ad strip+recovery loop the normal buffer monitor
         // is gated off (isActivelyStrippingAds), so a visibly stalled player would otherwise wait
@@ -3183,6 +3218,11 @@ twitch-videoad.js text/javascript
         if (lsDisableAdSpoofing === 'false') {
             DisableAdSpoofing = false;
             console.log('[AD DEBUG] AdSpoofing enabled via localStorage opt-in — firing GQL ad-tracking beacons');
+        }
+        const lsDisableInAdGapSeek = localStorage.getItem('twitchAdSolutions_disableInAdGapSeek');
+        if (lsDisableInAdGapSeek === 'true') {
+            DisableInAdGapSeek = true;
+            console.log('[AD DEBUG] In-ad buffer-gap seek DISABLED via localStorage — a mid-break frozen-at-gap backup will not be seeked (A/B isolation)');
         }
         const lsDisableOfflineGuard = localStorage.getItem('twitchAdSolutions_disableOfflineGuard');
         if (lsDisableOfflineGuard === 'true') {

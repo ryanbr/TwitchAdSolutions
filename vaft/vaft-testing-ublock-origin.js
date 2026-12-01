@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 686;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 687;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2022,6 +2022,8 @@ twitch-videoad.js text/javascript
     const playerBufferState = {
         channelName: null,
         ivsCrashTimes: [],// IVS WASM crash timestamps, 60s rolling window — survives reloads, unlike the per-worker `crashed` flag
+        gapJumpLastPosition: -1,// Playhead at the previous tick; -1 is the post-seek reset sentinel
+        gapJumpStuckTicks: 0,// Consecutive ticks with no playhead advance, for the in-ad gap seek
 
         lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,

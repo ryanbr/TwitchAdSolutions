@@ -1,5 +1,11 @@
 ## Unreleased
 
+## v68.5.17 (2026-12-01)
+
+### Added
+- **In-ad frozen-buffer-gap seek** — during an ad break the main buffer-stall recovery is gated `!inAdBreak` and the strip recovery only fires while actively stripping, so on a CSAI break a backup frozen at a buffered hole had no recovery at all and sat on a loading circle until the end-of-break reload. The monitor now confirms the playhead is genuinely stuck — no advance for 3 consecutive ticks **and** `readyState < 3`, on a live stream, with more than one buffered range — then seeks just past the hole. Those guards are what stop it skipping content while the player is merely progressing slowly. Mirrors GosuDRM/TTV-AB `_trySeekPastFrozenBufferGap` (#33 / v9.7.5). Closes #244. vaft only
+- Ported from the testing scripts **with** the `twitchAdSolutions_disableInAdGapSeek` opt-out, which PR #244 did not include — without it the release pair would have had no way to A/B the feature against the mid-break stall reports it was written for. `gapJumpLastPosition` and `gapJumpStuckTicks` are also declared in `playerBufferState` in all four files rather than created on first use. The `DisableInAdFreezeReload` escalation that sits beside this in the testing scripts is a separate feature and was deliberately left there; a test asserts the release pair has not picked it up.
+
 ## v68.5.16 (2026-12-01)
 
 ### Fixed

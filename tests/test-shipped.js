@@ -542,6 +542,38 @@ function crashBreaker() {
     }
 }
 
+// ============================================================
+// In-ad frozen-buffer-gap seek (v68.5.17, PR #244)
+// ============================================================
+function inAdGapSeek() {
+    console.log('--- in-ad buffer-gap seek ---');
+    for (const f of VAFT) {
+        check('gapseek: ' + f + ' is gated, live-only and confirmed-frozen', () => {
+            const src = read(f);
+            // The opt-out exists for A/B isolation of mid-break stall reports; PR #244 would have
+            // landed the feature in the release pair without it.
+            assert.ok(src.includes('scope.DisableInAdGapSeek = false;'), 'flag not declared');
+            assert.ok(src.includes("localStorage.getItem('twitchAdSolutions_disableInAdGapSeek')"), 'flag not read');
+            assert.ok(src.includes('!DisableInAdGapSeek && playerForMonitoringBuffering'), 'seek is not gated on the flag');
+            // Guards that keep it from skipping real content: live only, three frozen ticks, a
+            // starved readyState, and more than one buffered range to seek across.
+            assert.ok(src.includes("playerForMonitoringBuffering.state?.props?.content?.type === 'live'"), 'not live-gated');
+            assert.ok(src.includes('(playerBufferState.gapJumpStuckTicks || 0) >= 3'), 'no frozen-tick confirmation');
+            assert.ok(src.includes('(v.readyState ?? 4) < 3'), 'no starved-readyState requirement');
+            assert.ok(src.includes('v.buffered.length > 1'), 'does not require a gap to exist');
+            assert.ok(src.includes('gapJumpStuckTicks: 0,'), 'tick counter not declared in playerBufferState');
+            assert.ok(src.includes('gapJumpLastPosition: -1,'), 'last position not declared in playerBufferState');
+        });
+    }
+    check('gapseek: the separate in-ad freeze reload stays testing-only', () => {
+        // PR #244 is the gap seek; the freeze-reload escalation beside it in the testing scripts
+        // is a different feature and was deliberately not ported with it.
+        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+            assert.ok(!read(f).includes('DisableInAdFreezeReload'), f + ' pulled in the freeze reload');
+        }
+    });
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -558,6 +590,7 @@ asyncChecks.then(() => {
     monitorScheduling();
     spoofAndGqlGuards();
     crashBreaker();
+    inAdGapSeek();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
