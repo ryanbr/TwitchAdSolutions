@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 678;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 679;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -529,12 +529,25 @@ twitch-videoad.js text/javascript
             }
         });
     }
+    // Memoized per blob URL. The XHR below is SYNCHRONOUS and runs inside the Worker
+    // constructor, so re-reading a URL we already have blocks the main thread for nothing.
+    // Ported from the release scripts, where it has shipped since 2026-04: without it the
+    // v678 injection-timing probe measures a cost the release path does not pay, and the
+    // probe's cached/sync-XHR label can never report 'cached'.
     function getWasmWorkerJs(twitchBlobUrl) {
+        if (!getWasmWorkerJs.cache) {
+            getWasmWorkerJs.cache = Object.create(null);
+        }
+        if (getWasmWorkerJs.cache[twitchBlobUrl]) {
+            return getWasmWorkerJs.cache[twitchBlobUrl];
+        }
         const req = new XMLHttpRequest();
         req.open('GET', twitchBlobUrl, false);
         req.overrideMimeType("text/javascript");
         req.send();
-        return req.responseText;
+        const text = req.responseText;
+        getWasmWorkerJs.cache[twitchBlobUrl] = text;
+        return text;
     }
     // Hook fetch() in the worker scope to intercept m3u8 playlist requests and ad segments
     function hookWorkerFetch() {
@@ -657,7 +670,14 @@ twitch-videoad.js text/javascript
                                                     const lineFamily = videoCodecFamily(resSettings[codecsKey]);
                                                     if (lineFamily === 'hevc' || lineFamily === 'av1') {
                                                         const oldResolution = resSettings['RESOLUTION'];
+                                                        // RESOLUTION is optional on a STREAM-INF line, exactly like CODECS was (v68.5.6). The
+                                                        // ResolutionList build site skips a variant without it; this rewrite loop dereferenced it
+                                                        // straight away. A throw here lands in processAfter — an async function invoked with no
+                                                        // catch — so the master-playlist Promise never settles and the player's m3u8 fetch hangs
+                                                        // rather than failing. Skipping the line leaves it unmodified, as for a non-enhanced variant.
+                                                        if (typeof oldResolution !== 'string') { continue; }
                                                         const [targetWidth, targetHeight] = oldResolution.split('x').map(Number);
+                                                        if (!Number.isFinite(targetWidth) || !Number.isFinite(targetHeight)) { continue; }
                                                         const newResolutionInfo = decodableResolutionList.sort((a, b) => {
                                                             // TODO: Take into account 'Frame-Rate' when sorting (i.e. 1080p60 vs 1080p30)
                                                             const [streamWidthA, streamHeightA] = a.Resolution.split('x').map(Number);
@@ -2680,18 +2700,33 @@ twitch-videoad.js text/javascript
             }
             console.log('[AD DEBUG] Reloading Twitch player' + (hardReload ? ' (hard)' : ' (soft)'));
             // Pre-mute through hard reload to hide MSE-teardown click; restored on canplay.
-            if (hardReload) {
+            // Gate is hardReload || refreshToken. The restore + 5500ms backstop half of this
+            // block is what the weJustPaused arming further down protects, and on Apple touch
+            // devices (iosSoftReload) hardReload is false while the token refresh still swaps
+            // the source — Twitch's ~3000ms LS-restore can re-mute there with nothing to undo
+            // it. The pre-mute itself stays hard-reload-only: with no MediaSource teardown
+            // there is no click to hide, so muting would be a pure regression on those devices.
+            if (hardReload || refreshToken) {
                 try {
                     const v = document.querySelector('video');
                     const wasInitiallyUnmuted = v && !v.muted;
                     // Issue #200 fix v636 — see vaft_testing.user.js for rationale.
                     const shouldRecover = playerBufferState.vaftEverUnmuted && RecoverFromSilentMute;
                     const shouldSetup = v && (wasInitiallyUnmuted || shouldRecover);
-                    console.log('[AD DEBUG] Pre-mute entry — v=' + (v ? 'present' : 'null') + ', v.muted=' + (v ? v.muted : 'n/a') + ', branch=' + (v && !v.muted ? 'pre-mute' : (v && v.muted ? (shouldRecover ? 'already-muted-recover' : 'already-muted-respect') : 'no-video-skip')) + ', vaftEverUnmuted=' + !!playerBufferState.vaftEverUnmuted + ', RecoverFromSilentMute=' + RecoverFromSilentMute);
+                    console.log('[AD DEBUG] Pre-mute entry — v=' + (v ? 'present' : 'null') + ', v.muted=' + (v ? v.muted : 'n/a') + ', branch=' + (v && !v.muted ? (hardReload ? 'pre-mute' : 'no-premute-restore-only') : (v && v.muted ? (shouldRecover ? 'already-muted-recover' : 'already-muted-respect') : 'no-video-skip')) + ', vaftEverUnmuted=' + !!playerBufferState.vaftEverUnmuted + ', RecoverFromSilentMute=' + RecoverFromSilentMute + ', reload=' + (hardReload ? 'hard (pre-mutes)' : 'soft+token-refresh (restore/backstop only)'));
                     if (shouldSetup) {
-                        if (wasInitiallyUnmuted) {
+                        // Only a hard reload pre-mutes; on the token-refresh-only path we set up
+                        // the restore + backstop without muting anything first.
+                        const didPremute = wasInitiallyUnmuted && hardReload;
+                        if (didPremute) {
                             v.muted = true;
                         }
+                        // restore() only has something to undo if we pre-muted, or if the element
+                        // arrived muted (issue #200 silent-re-mute recovery). On the token-refresh
+                        // path with audio on at entry there is nothing to restore, so an eager
+                        // unmute could only override a mute the user set inside the reload window.
+                        // Twitch's own ~3000ms re-mute is still caught by the 5500ms backstop.
+                        const restoreUnmutes = didPremute || !wasInitiallyUnmuted;
                         let done = false;
                         const restore = (sourceEvent) => {
                             if (done) return;
@@ -2706,7 +2741,7 @@ twitch-videoad.js text/javascript
                                 console.log('[AD DEBUG] Restore — trigger=' + trigger + ', cur=' + (cur ? 'present' : 'null') + ', cur.muted-before=' + (cur ? cur.muted : 'n/a') + ', target-match=' + targetMatch + ', initial-mute=' + (wasInitiallyUnmuted ? 'unmuted' : 'already-muted'));
                                 // Never unmute an element the separate video-ad guard is suppressing:
                                 // `cur` is the first <video> in the DOM, which can be a side/chat ad (#249).
-                                if (cur && !cur.dataset.tasAdHidden) {
+                                if (cur && !cur.dataset.tasAdHidden && restoreUnmutes) {
                                     cur.muted = false;
                                     playerBufferState.vaftEverUnmuted = true;
                                 }
@@ -2715,10 +2750,10 @@ twitch-videoad.js text/javascript
                                 // we muted, now that Twitch renders extra <video> elements for side/chat
                                 // ads (#249), and Firefox's PiP is browser-native so the
                                 // document.pictureInPictureElement reload guard never fires there (#248).
-                                // Gated on wasInitiallyUnmuted so it only ever clears a mute we set —
+                                // Gated on didPremute so it only ever clears a mute we set —
                                 // it can never unmute an ad video. No-op on a normal hard reload, where
                                 // the old element is disconnected.
-                                if (v && v !== cur && v.isConnected && v.muted && wasInitiallyUnmuted) {
+                                if (v && v !== cur && v.isConnected && v.muted && didPremute) {
                                     v.muted = false;
                                     console.log('[AD DEBUG] Restore — cleared leaked pre-mute on the original element (cur resolved to a different <video>) — issue #248');
                                 }
@@ -2741,11 +2776,11 @@ twitch-videoad.js text/javascript
                                     } else {
                                         cur.muted = false;
                                         playerBufferState.vaftEverUnmuted = true;
-                                        console.log('[AD DEBUG] Hard reload backstop unmute fired — element was still muted at 5500ms (initial: ' + (wasInitiallyUnmuted ? 'unmuted, we pre-muted' : 'already-muted on entry — recovering from silent Twitch re-mute') + ')');
+                                        console.log('[AD DEBUG] Hard reload backstop unmute fired — element was still muted at 5500ms (initial: ' + (didPremute ? 'unmuted, we pre-muted' : wasInitiallyUnmuted ? 'unmuted, not pre-muted — token-refresh soft reload' : 'already-muted on entry — recovering from silent Twitch re-mute') + ')');
                                     }
                                 }
                                 // Same leaked-pre-mute catch as in restore(), at the backstop — see #248.
-                                if (v && v !== cur && v.isConnected && v.muted && wasInitiallyUnmuted
+                                if (v && v !== cur && v.isConnected && v.muted && didPremute
                                     && !playerBufferState.userPauseIntent) {
                                     v.muted = false;
                                     console.log('[AD DEBUG] Backstop — cleared leaked pre-mute on the original element (cur resolved to a different <video>) — issue #248');
@@ -2759,8 +2794,9 @@ twitch-videoad.js text/javascript
             // the reload window — v637 follow-up to v636 (issue #200).
             // refreshToken as well as hardReload: a token refresh swaps the source even when
             // the media instance is reused (the iOS downgrade), so Twitch can still dispatch
-            // the teardown pause. Unarmed, that reads as userPauseIntent and suppresses the
-            // unmute backstop — muted stream on exactly the devices this path targets.
+            // the teardown pause. Unarmed, that reads as userPauseIntent, which suppresses the
+            // 5500ms unmute backstop — armed on this path too, see the gate above — and lets a
+            // phantom pause stand in for a real one.
             if (hardReload || refreshToken) {
                 playerBufferState.weJustPaused = Date.now();
             }

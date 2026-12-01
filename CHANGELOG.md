@@ -1,5 +1,15 @@
 ## Unreleased
 
+## v68.5.8 (2026-12-01)
+
+### Fixed
+- **iOS/iPadOS had no stuck-mute recovery on the reload path v68.5.5 gave it** — v68.5.5 split `refreshAccessToken` from `isNewMediaPlayerInstance` so an Apple touch device keeps its token refresh through the forced-soft reload, and armed the `setSrc` teardown-pause filter on that path with the stated reason of not suppressing the 5500ms unmute backstop. But the pre-mute block that *contains* that backstop was gated on `hardReload`, which is false on exactly that path — there was no backstop there to suppress. A token refresh swaps the source, so Twitch's ~3000ms localStorage restore can re-mute the element with nothing left to undo it. The restore + backstop half now arms whenever the token is refreshed; the pre-mute itself stays hard-reload-only (tracked as `didPremute`, which also narrows the two #248 leaked-pre-mute cleanups to mutes we actually set), because without a MediaSource teardown there is no click to hide. **Desktop is unchanged** — `hardReload` and `refreshToken` are equal there. vaft only
+- **A master-playlist variant without a `RESOLUTION` attribute no longer hangs the playlist fetch** — the same bug class v68.5.6 fixed for `CODECS`, one line below the fix: the enhanced-codec rewrite loop dereferenced `resSettings['RESOLUTION'].split('x')` with no guard, while `RESOLUTION` is as optional on a `STREAM-INF` line as `CODECS` is. The throw lands in `processAfter`, an `async` function invoked with no `catch`, so the master-playlist `Promise` never settles and the player's m3u8 fetch hangs instead of failing. Such a line is now skipped and left unmodified, as a non-enhanced variant would be, and a `RESOLUTION` that does not parse to two finite numbers is skipped too. Hygiene, like the `CODECS` fix — Twitch always emits `RESOLUTION`. vaft only
+- **The drift-correction rate could stay at 1.1× with nothing left to clamp it** — the ad-start handler clears both drift timers and then resets `playbackRate` through `getPlayerVideoElement()` (v68.5.4), which returns `null` if every `<video>` in the DOM is marked as an ad. The reset threw into an empty `catch` with both timers already gone, leaving the stream permanently fast. The handler now falls back to the element drift correction started on. Narrow — the primary player cannot be marked — but `document.querySelector('video')` never returned `null` while a player existed, so the helper introduced the path. vaft only
+
+### Testing scripts
+- **`getWasmWorkerJs` now memoizes per blob URL in the testing scripts** (release has since 2026-04). The v678 injection-timing probe tested `getWasmWorkerJs.cache`, a property that had never existed in these files, so its `cached` branch was unreachable and every line reported `sync XHR` — and the figure it reported was the cost of an uncached synchronous XHR on each `Worker` construction, which the release path does not pay. Testing v679.0.0
+
 ## v68.5.7 (2026-08-27)
 
 ### Debug Logging

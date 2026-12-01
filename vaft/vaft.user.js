@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.7
+// @version      68.5.8
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 93;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 94;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -494,7 +494,11 @@
                         if (e.data.hasAds && (driftCatchUpInterval || driftCatchUpTimeout)) {
                             if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
                             if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
-                            try { getPlayerVideoElement().playbackRate = 1.0; } catch {}
+                            // Fall back to the element drift correction started on: both timers are
+                            // cleared above, so a null here would leave the rate at DriftCorrectionRate
+                            // with nothing left to clamp it.
+                            try { const dv = getPlayerVideoElement() || driftVideoElement; if (dv) { dv.playbackRate = 1.0; } } catch {}
+                            driftVideoElement = null;
                         }
                     } else if (e.data.key == 'PauseResumePlayer') {
                         doTwitchPlayerTask(true, false);
@@ -672,7 +676,14 @@
                                                     const lineFamily = videoCodecFamily(resSettings[codecsKey]);
                                                     if (lineFamily === 'hevc' || lineFamily === 'av1') {
                                                         const oldResolution = resSettings['RESOLUTION'];
+                                                        // RESOLUTION is optional on a STREAM-INF line, exactly like CODECS was (v68.5.6). The
+                                                        // ResolutionList build site skips a variant without it; this rewrite loop dereferenced it
+                                                        // straight away. A throw here lands in processAfter — an async function invoked with no
+                                                        // catch — so the master-playlist Promise never settles and the player's m3u8 fetch hangs
+                                                        // rather than failing. Skipping the line leaves it unmodified, as for a non-enhanced variant.
+                                                        if (typeof oldResolution !== 'string') { continue; }
                                                         const [targetWidth, targetHeight] = oldResolution.split('x').map(Number);
+                                                        if (!Number.isFinite(targetWidth) || !Number.isFinite(targetHeight)) { continue; }
                                                         const targetArea = targetWidth * targetHeight;
                                                         let newResolutionInfo = null;
                                                         let closestDiff = Infinity;
@@ -1958,11 +1969,16 @@
     let playerForMonitoringBuffering = null;
     let driftCatchUpInterval = null;
     let driftCatchUpTimeout = null;
+    // The element startDriftCorrection() set the rate on. getPlayerVideoElement() can return
+    // null (every <video> marked as an ad), and the ad-start handler clears both timers before
+    // resetting the rate — with no element and nothing left scheduled, 1.1x would stick.
+    let driftVideoElement = null;
     function startDriftCorrection(videoElement) {
         if (DriftCorrectionRate <= 1) return;
         if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
         if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
         videoElement.playbackRate = DriftCorrectionRate;
+        driftVideoElement = videoElement;
         console.log('[AD DEBUG] Drift correction: catching up at ' + DriftCorrectionRate + 'x');
         driftCatchUpInterval = setInterval(() => {
             try {
@@ -1973,6 +1989,7 @@
                         console.log('[AD DEBUG] Drift correction complete — resumed normal playback speed');
                         clearInterval(driftCatchUpInterval); driftCatchUpInterval = null;
                         if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
+                        driftVideoElement = null;
                     }
                 }
             } catch { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
@@ -1981,6 +1998,7 @@
             try { videoElement.playbackRate = 1.0; } catch {}
             if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
             driftCatchUpTimeout = null;
+            driftVideoElement = null;
         }, 30000);
     }
     const playerBufferState = {
@@ -2671,7 +2689,13 @@
             // audible pop on first frames. Restored on `canplay` (audio decodable) with a
             // 1500ms safety cap. Skipped if user was already muted (preserves intent).
             // Existing 3000ms LS-restore timer below acts as ultimate backstop.
-            if (hardReload) {
+            // Gate is hardReload || refreshToken. The restore + 5500ms backstop half of this
+            // block is what the weJustPaused arming further down protects, and on Apple touch
+            // devices (iosSoftReload) hardReload is false while the token refresh still swaps
+            // the source — Twitch's ~3000ms LS-restore can re-mute there with nothing to undo
+            // it. The pre-mute itself stays hard-reload-only: with no MediaSource teardown
+            // there is no click to hide, so muting would be a pure regression on those devices.
+            if (hardReload || refreshToken) {
                 try {
                     const v = getPlayerVideoElement();
                     const wasInitiallyUnmuted = v && !v.muted;
@@ -2685,9 +2709,18 @@
                     // false for users who deliberately mute mid-session.
                     const shouldRecover = playerBufferState.vaftEverUnmuted && RecoverFromSilentMute;
                     if (v && (wasInitiallyUnmuted || shouldRecover)) {
-                        if (wasInitiallyUnmuted) {
+                        // Only a hard reload pre-mutes; on the token-refresh-only path we set up
+                        // the restore + backstop without muting anything first.
+                        const didPremute = wasInitiallyUnmuted && hardReload;
+                        if (didPremute) {
                             v.muted = true;
                         }
+                        // restore() only has something to undo if we pre-muted, or if the element
+                        // arrived muted (issue #200 silent-re-mute recovery). On the token-refresh
+                        // path with audio on at entry there is nothing to restore, so an eager
+                        // unmute could only override a mute the user set inside the reload window.
+                        // Twitch's own ~3000ms re-mute is still caught by the 5500ms backstop.
+                        const restoreUnmutes = didPremute || !wasInitiallyUnmuted;
                         // setSrc({isNewMediaPlayerInstance:true}) replaces the <video> element,
                         // so a listener on the original `v` never fires — events fire on the
                         // new element. Listen on document (capture phase) instead so we catch
@@ -2705,7 +2738,7 @@
                             document.removeEventListener('loadeddata', listener, true);
                             try {
                                 const cur = getPlayerVideoElement();
-                                if (cur) {
+                                if (cur && restoreUnmutes) {
                                     cur.muted = false;
                                     playerBufferState.vaftEverUnmuted = true;
                                 }
@@ -2714,10 +2747,10 @@
                                 // we muted, now that Twitch renders extra <video> elements for side/chat
                                 // ads (#249), and Firefox's PiP is browser-native so the
                                 // document.pictureInPictureElement reload guard never fires there (#248).
-                                // Gated on wasInitiallyUnmuted so it only ever clears a mute we set —
+                                // Gated on didPremute so it only ever clears a mute we set —
                                 // it can never unmute an ad video. No-op on a normal hard reload, where
                                 // the old element is disconnected.
-                                if (v && v !== cur && v.isConnected && v.muted && wasInitiallyUnmuted) {
+                                if (v && v !== cur && v.isConnected && v.muted && didPremute) {
                                     v.muted = false;
                                     console.log('[AD DEBUG] Restore — cleared leaked pre-mute on the original element (cur resolved to a different <video>) — issue #248');
                                 }
@@ -2746,11 +2779,11 @@
                                     } else {
                                         cur.muted = false;
                                         playerBufferState.vaftEverUnmuted = true;
-                                        console.log('[AD DEBUG] Hard reload backstop unmute fired — element was still muted at 5500ms (initial: ' + (wasInitiallyUnmuted ? 'unmuted, we pre-muted' : 'already-muted on entry — recovering from silent Twitch re-mute') + ')');
+                                        console.log('[AD DEBUG] Hard reload backstop unmute fired — element was still muted at 5500ms (initial: ' + (didPremute ? 'unmuted, we pre-muted' : wasInitiallyUnmuted ? 'unmuted, not pre-muted — token-refresh soft reload' : 'already-muted on entry — recovering from silent Twitch re-mute') + ')');
                                     }
                                 }
                                 // Same leaked-pre-mute catch as in restore(), at the backstop — see #248.
-                                if (v && v !== cur && v.isConnected && v.muted && wasInitiallyUnmuted
+                                if (v && v !== cur && v.isConnected && v.muted && didPremute
                                     && !playerBufferState.userPauseIntent) {
                                     v.muted = false;
                                     console.log('[AD DEBUG] Backstop — cleared leaked pre-mute on the original element (cur resolved to a different <video>) — issue #248');
@@ -2768,8 +2801,9 @@
             // guard.
             // refreshToken as well as hardReload: a token refresh swaps the source even when
             // the media instance is reused (the iOS downgrade), so Twitch can still dispatch
-            // the teardown pause. Unarmed, that reads as userPauseIntent and suppresses the
-            // unmute backstop — muted stream on exactly the devices this path targets.
+            // the teardown pause. Unarmed, that reads as userPauseIntent, which suppresses the
+            // 5500ms unmute backstop — armed on this path too, see the gate above — and lets a
+            // phantom pause stand in for a real one.
             if (hardReload || refreshToken) {
                 playerBufferState.weJustPaused = Date.now();
             }
