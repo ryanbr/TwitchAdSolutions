@@ -1,5 +1,11 @@
 ## Unreleased
 
+## v68.5.16 (2026-12-01)
+
+### Fixed
+- **IVS WASM crash recovery is now bounded** — the `error` handler on Twitch's worker hard-reloads the player so Twitch re-spawns the dead worker, and a comment claimed "existing reload cooldown prevents runaway restart loops". It does not: `doTwitchPlayerTask` only records `lastReloadAt`, and the cooldown is enforced inside `processM3U8` in the worker, which this path never goes through. The `crashed` flag only dedupes the burst of `error` events from a single crash and is recreated with each new worker, so a persistently-crashing WASM — a bad codec or stream state — could loop crash→reload→crash with nothing slowing it down, which is worse than the crash. Crash times are now tracked in `playerBufferState.ivsCrashTimes` (which survives reloads, unlike the per-worker flag) as a 60s rolling window: auto-recovery pauses at 3 crashes in that window and the log says why, and the window empties after a quiet minute so an isolated later crash still recovers.
+- PR #234 proposed correcting just the misleading comment, noting the storm guard should be revisited "only if field logs ever show clustered crashes". The testing scripts have since implemented and run the breaker, so shipping the comment alone would have documented a hazard that already had a field-tested fix. Both the corrected comment and the breaker are ported here; the four vaft files are identical again, and `ivsCrashTimes` is declared in `playerBufferState` in all four rather than created on first use. Supersedes #234.
+
 ## v68.5.15 (2026-12-01)
 
 ### Fixed

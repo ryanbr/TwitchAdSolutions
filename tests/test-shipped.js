@@ -518,6 +518,30 @@ function spoofAndGqlGuards() {
     }
 }
 
+// ============================================================
+// IVS WASM crash recovery circuit breaker (v68.5.16, supersedes PR #234)
+// ============================================================
+function crashBreaker() {
+    console.log('--- IVS crash-recovery circuit breaker ---');
+    for (const f of VAFT) {
+        check('crash: ' + f + ' caps auto-recovery at 3 crashes in 60s', () => {
+            const src = read(f);
+            // The per-worker flag only dedupes the burst of error events from ONE crash; it is
+            // recreated with each new worker, so it cannot bound crash->reload->crash looping.
+            assert.ok(src.includes('let crashed = false;'), 'per-worker dedupe flag missing');
+            // playerBufferState survives reloads, which is what makes the window work.
+            assert.ok(src.includes('ivsCrashTimes: [],'), 'crash window not declared in playerBufferState');
+            assert.ok(src.includes('(playerBufferState.ivsCrashTimes || []).filter(t => now - t < 60000)'),
+                '60s rolling window missing');
+            assert.ok(src.includes('if (crashTimes.length >= 3) {'), 'no cap on auto-recovery');
+            // The old comment claimed the reload cooldown prevented runaway restarts; it does
+            // not — doTwitchPlayerTask only records lastReloadAt, the cooldown lives in the
+            // worker. The breaker is what actually bounds this path.
+            assert.ok(!src.includes('existing reload cooldown\n'), 'stale cooldown claim still present');
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -533,6 +557,7 @@ asyncChecks.then(() => {
     relayGuard();
     monitorScheduling();
     spoofAndGqlGuards();
+    crashBreaker();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
