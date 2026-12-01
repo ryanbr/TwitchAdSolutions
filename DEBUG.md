@@ -217,11 +217,34 @@ A CSAI capture has no ad markers in any poll — that is what CSAI means — so 
 it records what the player was actually served while an unblockable ad ran, which no hand-written
 playlist can tell you.
 
-Shapes still missing, if you want to help: a **midroll**, a **mixed**
-playlist with both live and ad segments, and anything carrying `#EXT-X-PART`,
-`#EXT-X-PRELOAD-HINT` or `#EXT-X-TWITCH-PREFETCH` — the code handles all three and no captured
-input exercises any of them. For a **preroll**, use a fresh tab on a channel you neither follow nor
-subscribe to; Twitch tends to skip prerolls otherwise.
+Shapes still missing, if you want to help. The repo has exactly one fixture: a **preroll**, six
+all-ads polls, a **single-ad pod**, with a master. So all of these are uncovered, and each is
+code that runs in the field against input no test has ever seen:
+
+- a **midroll**, and a **multi-ad pod** — the only pod ever captured declares one ad, so the
+  per-poll declared-end refresh and the `only N of M pod ads ever marked` tail qualification
+  have no real input at all. A field log (channel `aspen`) showed a 3-ad pod disclosing one
+  ad and never catching up, which is the case worth capturing most.
+- a **mixed** playlist with both live and ad segments — every captured poll is all-ads.
+- one carrying **`twitch-maf-ad`** — `removeClientSideAdSlotMarkers` strips these and its
+  counter-based dedupe is tested only against synthetic input.
+- a **CSAI-only** break — capturable since v68.5.38, and the playlists are clean by
+  definition, so it records what the player was served while an unblockable ad ran.
+- anything carrying **`#EXT-X-PART`**, **`#EXT-X-PRELOAD-HINT`** or
+  **`#EXT-X-TWITCH-PREFETCH`** — the code handles all three and none appears in any capture.
+
+For a **preroll**, use a fresh tab on a channel you neither follow nor subscribe to; Twitch
+tends to skip prerolls otherwise.
+
+Two layers a capture cannot reach at all, so don't expect a fixture to cover them:
+
+- **The backup variant flow.** The tool reconstructs the strip path, so a break served from a
+  committed backup will not look as it did live, and `expect` has no way to express what a
+  backup player type returned.
+- **GQL (`PlaybackAccessToken`) responses**, which drive backup selection. A HAR holds them,
+  but they carry auth tokens and `redactPlaylistForCapture` only understands playlists — so
+  capturing them safely would need new redaction rules, which is not something to add
+  casually to a file whose output gets pasted into public issues.
 
 ## localStorage Configuration
 
