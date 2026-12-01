@@ -33,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.20/106, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 690.0.0/690, video-swap-new -/624.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.20/106, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 691.0.0/691, video-swap-new -/624.
 
 ## localStorage Config
 
@@ -110,6 +110,7 @@ Testing files include experimental features (ad completion spoofing, lower thres
 ## Backup Player Types
 
 - **vaft**: `embed`, `site`, `popout`, `mobile_web` (autoplay removed — gets stuck in loading circle on transition back)
+- **vaft testing only**: also `site-PS4`. A candidate may carry a platform suffix (`-PS4`, `-PS5`, `-ANDROID`, `-IOS`, `-WEB`), which `getAccessToken` splits into the GQL `playerType` + `platform` pair. The release pair still hardcodes `platform` to `web` for everything except `autoplay`, so its whole Source tier shares one platform. Rationale: chardido/twizen-adblock measured `site`+`ps4` clean at full quality on 41/41 channels with active **prerolls** (2026-11-26) while every `web` form received the break; their captures also show **midrolls** reach `site/ps4` within seconds, so this is expected to help prerolls and cold starts only. `realPlayerType` deliberately does **not** strip the platform suffix — a contaminated `site`/web must not lock out `site`/ps4, they are different sources. Note the usher `player_type` query param is still inherited from the page, not set per candidate (twizen sets both); if the experiment shows no effect, that is the next thing to try.
 - **video-swap-new**: `embed`, `popout`, `mobile_web` (autoplay + picture-by-picture removed)
 
 ## Ad Overlay Hiding

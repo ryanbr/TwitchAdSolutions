@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 690;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 691;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -62,6 +62,12 @@ twitch-videoad.js text/javascript
         scope.UriAttributeRegex = /URI="([^"]+)"/;
         scope.ClientID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         scope.BackupPlayerTypes = [
+            // TESTING ONLY (v691): same playerType as 'site' but platform ps4 rather than web.
+            // Measured clean at full quality on 41/41 channels with active PREROLLS
+            // (chardido/twizen-adblock, 2026-11-26) where every web form received the break.
+            // Their captures also found MIDROLLS reach site/ps4 and site/ps5 within seconds, so
+            // this is expected to help prerolls and cold starts, not mid-stream breaks.
+            'site-PS4',//Source, platform ps4
             // Order matters: first clean type wins. 'embed' moved to end — field-observed
             // Twitch returns GQL 'server error' for streamPlaybackAccessToken on embed when
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
@@ -1984,6 +1990,22 @@ twitch-videoad.js text/javascript
     }
     // Request a playback access token from Twitch GQL using the given player type
     function getAccessToken(channelName, playerType) {
+        // A candidate may carry a platform suffix, e.g. 'site-PS4'. Twitch serves some
+        // playerType+platform pairs without the stitched break even when the same playerType on
+        // 'web' gets it — chardido/twizen-adblock measured site/ps4 clean at full quality on
+        // 41/41 channels with active prerolls on 2026-11-26, while every 'web' form received the
+        // break. vaft had the platform hardcoded to web for everything except autoplay, so the
+        // whole Source tier shared one platform. Split the suffix out here; the caller keeps the
+        // full candidate string as its own lockout key and log identity.
+        let platform = playerType === 'autoplay' ? 'android' : 'web';
+        const dash = playerType.lastIndexOf('-');
+        if (dash > 0) {
+            const suffix = playerType.slice(dash + 1).toLowerCase();
+            if (suffix === 'ps4' || suffix === 'ps5' || suffix === 'android' || suffix === 'ios' || suffix === 'web') {
+                platform = suffix;
+                playerType = playerType.slice(0, dash);
+            }
+        }
         const body = {
             operationName: 'PlaybackAccessToken',
             variables: {
@@ -1992,7 +2014,7 @@ twitch-videoad.js text/javascript
                 isVod: false,
                 vodID: "",
                 playerType: playerType,
-                platform: playerType == 'autoplay' ? 'android' : 'web'
+                platform: platform
             },
             extensions: {
                 persistedQuery: {

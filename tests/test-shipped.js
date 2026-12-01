@@ -745,6 +745,60 @@ function vodAdBlocking() {
     });
 }
 
+// ============================================================
+// Backup candidate platform suffix (testing scripts only, v691)
+// ============================================================
+// vaft had `platform` hardcoded to 'web' for every candidate except autoplay, so its whole
+// Source tier shared one platform — and parallel captures by chardido/twizen-adblock found every
+// web form receives the stitched break while site/ps4 stayed clean at full quality. The suffix
+// lets a candidate carry its own platform. Release is deliberately unchanged, which these assert.
+function candidatePlatform() {
+    console.log('--- backup candidate platform suffix (testing only) ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const RELEASE = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js'];
+    for (const f of RELEASE) {
+        check('platform: ' + f + ' is untouched by the experiment', () => {
+            const src = read(f);
+            assert.ok(!src.includes("'site-PS4'"), 'the candidate leaked into release');
+            assert.ok(src.includes("platform: playerType == 'autoplay' ? 'android' : 'web'"),
+                'release platform expression changed');
+        });
+    }
+    for (const f of TESTING) {
+        check('platform: ' + f + ' carries the candidate and parses its suffix', () => {
+            const src = read(f);
+            assert.ok(src.includes("'site-PS4',//Source, platform ps4"), 'candidate missing');
+            assert.ok(src.includes('platform: platform'), 'platform not taken from the parsed value');
+        });
+        const PRELUDE = 'let __body = null;\nfunction gqlRequest(b) { __body = b; return Promise.resolve({}); }'
+            + '\nfunction __vars() { return __body && __body.variables; }';
+        const { getAccessToken, __vars } = load([extractFunction(f, 'getAccessToken')],
+            ['getAccessToken', '__vars'], PRELUDE);
+        const vars = (candidate) => { getAccessToken('somechannel', candidate); return __vars(); };
+        const cases = [
+            ['site', 'site', 'web', 'plain candidate keeps web'],
+            ['popout', 'popout', 'web', 'popout keeps web'],
+            ['mobile_web', 'mobile_web', 'web', 'an underscore is not a suffix'],
+            ['autoplay', 'autoplay', 'android', 'autoplay still maps to android'],
+            ['site-PS4', 'site', 'ps4', 'the suffix is split off and lowercased'],
+            ['site-ps5', 'site', 'ps5', 'ps5 is accepted too'],
+            // Must not mangle a playerType that simply contains dashes, nor the '-CACHED'
+            // marker (which the caller strips before this point, but be sure it is inert).
+            ['picture-by-picture', 'picture-by-picture', 'web', 'dashes in a real playerType survive'],
+            ['site-CACHED', 'site-CACHED', 'web', 'an unknown suffix is left alone'],
+        ];
+        for (const [candidate, wantType, wantPlatform, label] of cases) {
+            check('platform: ' + label + ' (' + candidate + ')', () => {
+                const v = vars(candidate);
+                assert.strictEqual(v.playerType, wantType);
+                assert.strictEqual(v.platform, wantPlatform);
+                assert.strictEqual(v.login, 'somechannel');
+                assert.strictEqual(v.isLive, true);
+            });
+        }
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -764,6 +818,7 @@ asyncChecks.then(() => {
     inAdGapSeek();
     ivsErrorHandling();
     vodAdBlocking();
+    candidatePlatform();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

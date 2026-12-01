@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Testing scripts
+- **`site-PS4` backup candidate (testing v691)** — vaft hardcoded the GQL `platform` to `web` for every candidate except `autoplay`, so all four Source-tier types (`site`, `popout`, `mobile_web`, `embed`) requested the same platform. Parallel captures by chardido/twizen-adblock on 2026-11-26 found that every `web` form receives the stitched break, while `site` + `platform: ps4` was clean **at full quality on 41 of 41 channels** with active prerolls. A candidate may now carry a platform suffix (`site-PS4`), which `getAccessToken` splits into the real `playerType` + `platform` pair; it sits first in `BackupPlayerTypes` so a clean Source-quality source is found before the 360p escape hatch. `realPlayerType` intentionally does not strip the suffix, so a contaminated `site`/web cannot lock out `site`/ps4 — they are different sources with different contamination.
+
+  **What it should help:** prerolls and cold starts, where the alternative today is the autoplay 360p fallback. Their captures also show midrolls reaching `site/ps4` and `site/ps5` within seconds, so a mid-stream break like the 52.8s one in the 2026-12-01 field log is **not** expected to improve. Costs one extra token + m3u8 fetch per break, visible through the existing `ConsecutiveTokenFetchFailures` tripwire. Evidence is one observer on one day; testing-only until field logs here agree. The usher `player_type` param is still inherited from the page rather than set per candidate, which is the next thing to try if there is no effect.
+
 ## v68.5.20 (2026-12-01)
 
 ### Added
