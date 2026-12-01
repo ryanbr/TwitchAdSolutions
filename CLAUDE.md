@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.30/116, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 702.0.0/702, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.31/117, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 703.0.0/703, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -84,6 +84,7 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 - **Latency-aware reload health check** — measures `seekable.end - currentTime` before skipping post-ad reload. If >7s behind live or seekable unavailable/garbage, proceeds with reload. Guards against 2^30 sentinel values via `Number.isFinite` + 3600s cap.
 - **User pause intent** — tracks video pause/play events to distinguish user vs script pauses. `weJustPaused` only resets when player wasn't paused (guards against clearing intent during stall recovery).
 - **IVS WASM error handling** — the worker can fire a `RuntimeError` from inside Amazon's compiled WASM. An `error` event is **not** fatal: field logs show the same worker blob (identical blob id across reloads) serving playlists afterwards, and a hard reload does **not** replace the worker. So the handler records the error and **watches for 5s** rather than reloading (v68.5.19, mirrors TTV-AB 28.0.2). Any one of three signals means leave the stream alone: `lastWorkerPollAt` advanced, the playhead advanced, or something else reloaded meanwhile. Only a worker quiet on all three gets a hard reload. `playerBufferState.ivsCrashTimes` caps real instability at 3 in 60s; the per-worker `crashed` latch only collapses one crash's burst of events and **re-arms on every outcome**, without which a long-lived worker would contribute at most one entry to that window and the cap could never engage. Note this path calls `doTwitchPlayerTask` directly, so the worker-side reload cooldown does not apply (the comment claiming it did was wrong, corrected v68.5.16).
+- **Hidden pages decode no video.** Chrome's background video-track optimisation disables the video track for a hidden MSE page after a few seconds: decode stops while audio and `currentTime` keep advancing. Any check that infers a stall from "time moving, frames not" therefore fires on every background tab. The post-break wedge check had no visibility condition and hard-reloaded healthy streams after ~11s hidden (v68.5.31); it now skips hidden ticks **and drops the frame baseline**, without which the first visible tick manufactures full evidence from the hidden span. PiP still evaluates — those frames are presented. The position-jump drift detector is gated the same way, as a visibility check rather than an elapsed-time correction, because `state.position` batch-jumps ~60s per ~12s while visible anyway and the 1.1x cannot move it.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (51 fields vaft, 34 fields video-swap-new). Serialized into worker blob.
 

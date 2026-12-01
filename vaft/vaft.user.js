@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.30
+// @version      68.5.31
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 116;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 117;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2353,6 +2353,7 @@
         lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,
         position: 0,
+        positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
         bufferDuration: 0,
         numSame: 0,
@@ -2564,7 +2565,31 @@
                         // operates on currentTime which is already at live edge. Rate-limit collapses the spam to a
                         // single drift attempt per 30s window, leaving real-drift paths (buffer-gap seek, post-reload)
                         // unaffected since they call startDriftCorrection() directly without going through this detector.
-                        if (playerBufferState.position > 0 && position - playerBufferState.position > 5 && !playerBufferState.inAdBreak && (!playerBufferState.lastBackupSwitchAt || Date.now() - playerBufferState.lastBackupSwitchAt >= 10000) && (!playerBufferState.lastDriftStartedAt || Date.now() - playerBufferState.lastDriftStartedAt >= 30000)) {
+                        // Not while hidden. Background timers stretch well past the 1800ms hidden
+                        // poll, so ordinary playback clears the fixed 5s delta on every tick and
+                        // the 30s rate-limit below turns it into drift correction twice a minute,
+                        // forever. That means playbackRate 1.1 for up to 30s at a time on a tab
+                        // nobody is watching — audible for the many people who leave a stream
+                        // playing in the background.
+                        //
+                        // Deliberately a visibility gate rather than subtracting elapsed time
+                        // (which is how xBandaku/TwitchAdSolutions fixed the same symptom): the
+                        // comment above records that state.position already jumps ~60s per ~12s
+                        // on some channels while visible, so an elapsed-aware threshold would
+                        // still fire, and the 1.1x cannot move state.position regardless.
+                        if (isDocumentHidden()) {
+                            // Mark the baseline stale as well as skipping. position keeps
+                            // advancing while hidden and is rewritten every tick below, so the
+                            // first visible tick would otherwise compare the entire hidden span
+                            // against the 5s threshold and fire exactly once on return — moving
+                            // the false positive rather than removing it. Same trap as the wedge
+                            // frame baseline above.
+                            playerBufferState.positionBaselineStale = true;
+                        } else if (playerBufferState.positionBaselineStale) {
+                            // First visible tick after a hidden span: let the baseline below be
+                            // rewritten, and compare from the next tick's normal interval.
+                            playerBufferState.positionBaselineStale = false;
+                        } else if (playerBufferState.position > 0 && position - playerBufferState.position > 5 && !playerBufferState.inAdBreak && (!playerBufferState.lastBackupSwitchAt || Date.now() - playerBufferState.lastBackupSwitchAt >= 10000) && (!playerBufferState.lastDriftStartedAt || Date.now() - playerBufferState.lastDriftStartedAt >= 30000)) {
                             console.log('[AD DEBUG] Position jumped ' + (position - playerBufferState.position).toFixed(1) + 's — starting drift correction');
                             startDriftCorrection(player.getHTMLVideoElement?.());
                             playerBufferState.lastDriftStartedAt = Date.now();
@@ -2601,7 +2626,24 @@
                 playerBufferState.wedgeActions = 0;
             }
             playerBufferState.wedgePrevInAdBreak = wedgeInAd;
-            if (!DisablePostBreakWedge && !wedgeInAd && (playerBufferState.wedgeEvalsRemaining || 0) > 0
+            // Chrome's background video-track optimisation disables the video track for a
+            // hidden MSE page after a few seconds: decode stops while audio and currentTime keep
+            // advancing. That is precisely the signature this check hunts for — "audio running,
+            // video frozen" — so every backgrounded tab read as a wedge. Six evidence ticks is
+            // ~11s at the hidden poll rate (600ms x3), after which it escalated to pause/play and
+            // then a hard reload of a completely healthy stream. In Picture-in-Picture the frames
+            // really are being presented, so that case still evaluates.
+            const wedgeHidden = isDocumentHidden()
+                && !(typeof document !== 'undefined' && document.pictureInPictureElement);
+            if (wedgeHidden) {
+                // Drop the baseline. Without this the first visible tick compares a whole hidden
+                // span of currentTime against zero decoded frames and manufactures full evidence
+                // immediately — so skipping alone would move the false positive rather than
+                // remove it. A pause needs no equivalent reset: currentTime does not advance
+                // there, so no spurious delta accumulates.
+                playerBufferState.wedgeLastTime = -1;
+                playerBufferState.wedgeLastFrames = -1;
+            } else if (!DisablePostBreakWedge && !wedgeInAd && (playerBufferState.wedgeEvalsRemaining || 0) > 0
                 && !playerBufferState.userPauseIntent && playerForMonitoringBuffering
                 && playerForMonitoringBuffering.state?.props?.content?.type === 'live') {
                 try {

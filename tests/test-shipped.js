@@ -846,6 +846,80 @@ function benchmarkGuard() {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Hidden-page guards (v68.5.31). Chrome's background video-track optimisation stops video decode
+// for a hidden MSE page while audio and currentTime keep advancing, which is exactly the
+// "audio running, video frozen" signature the wedge check hunts for — so every backgrounded tab
+// read as a wedge and escalated to a hard reload of a healthy stream. Both sites live deep in the
+// monitor tick, which extractFunction cannot slice, so these are source-shape assertions.
+function hiddenPageGuards() {
+    check('vaft: the wedge check skips a hidden page and drops its baseline', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf('const wedgeHidden = isDocumentHidden()');
+            assert.ok(i > 0, f + ': wedge hidden guard present');
+            // PiP genuinely presents frames, so it must stay evaluable.
+            const guard = src.slice(i, i + 220);
+            assert.ok(guard.includes('document.pictureInPictureElement'),
+                f + ': the wedge guard must exempt Picture-in-Picture');
+            // The reset is what stops the skip merely relocating the false positive to the
+            // first visible tick.
+            const branch = src.slice(i, src.indexOf('} else if (!DisablePostBreakWedge', i));
+            assert.ok(branch.includes('playerBufferState.wedgeLastTime = -1;')
+                   && branch.includes('playerBufferState.wedgeLastFrames = -1;'),
+                f + ': the hidden branch must drop the frame baseline');
+            // The skip has to come before the budget decrement, or hidden ticks burn the 40 evals.
+            assert.ok(i < src.indexOf('playerBufferState.wedgeEvalsRemaining--'),
+                f + ': the hidden skip must precede the eval-budget decrement');
+        }
+    });
+
+    check('vaft: the position-jump detector skips a hidden page', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            // The guard is a preceding branch, not a term in the comparison — asserting on the
+            // comparison line alone went stale the moment the staleness branch was added.
+            const cmp = src.indexOf('position - playerBufferState.position > 5');
+            assert.ok(cmp > 0, f + ': position-jump comparison found');
+            const before = src.slice(Math.max(0, cmp - 1600), cmp);
+            assert.ok(before.includes('if (isDocumentHidden()) {'),
+                f + ': the position-jump detector must be gated on visibility');
+        }
+    });
+
+    // Skipping while hidden is only half of it: position is rewritten every tick, so without a
+    // staleness flag the first visible tick compares the whole hidden span and fires once on
+    // return. The wedge check needed the same treatment for its frame baseline.
+    check('vaft: the position-jump baseline is invalidated across a hidden span', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(src.includes('positionBaselineStale: false,'),
+                f + ': positionBaselineStale must be declared with the rest of playerBufferState');
+            const i = src.indexOf('playerBufferState.positionBaselineStale = true;');
+            const j = src.indexOf('playerBufferState.positionBaselineStale = false;');
+            assert.ok(i > 0 && j > i, f + ': the flag must be set while hidden and cleared after');
+            // Assert the branch is actually reachable, not merely present: a mutation that
+            // replaced this condition with `false` passed the structural checks above.
+            assert.ok(src.includes('} else if (playerBufferState.positionBaselineStale) {'),
+                f + ': the stale-baseline branch must be gated on the flag itself');
+            // The cleared branch must come BEFORE the comparison, or the stale delta is used.
+            const cmp = src.indexOf('position - playerBufferState.position > 5', j);
+            assert.ok(cmp > j, f + ': the stale-baseline branch must precede the comparison');
+        }
+    });
+
+    check('vaft: both guards read visibility through the shared reader', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            // Not document.hidden: FFZ redefines it (#245), and these guards decide whether to
+            // hard reload. A lying getter here would restore the exact bug being fixed.
+            assert.ok(!/wedgeHidden = document\.hidden/.test(src), f + ': wedge guard uses isDocumentHidden()');
+            assert.ok(!/if \(!document\.hidden && playerBufferState\.position/.test(src),
+                f + ': position-jump guard uses isDocumentHidden()');
+        }
+    });
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -1505,6 +1579,7 @@ asyncChecks.then(() => {
     tabFocusIntent();
     postReloadResume();
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
+    hiddenPageGuards();
     benchmarkGuard();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
