@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Field results
+- **`site-PS4` confirmed on a preroll (2026-12-01, v114).** The candidate shipped in v68.5.23 on one external measurement with no local support; it now has its first. On channel `pgl`, reached by surfing onto an unfollowed channel, a preroll was detected and `site-PS4` was probed first and won outright — `backup found in 753ms`, no contamination line, no reorder, no fallthrough — holding a **Source-tier** backup for the break's 52.7s. Every midroll in the same session needed ~2.4-4.0s of probing across four contaminated Source types and ended on autoplay at 360p, so on a preroll the candidate is worth both the quality and roughly 3s.
+
+  n=1, so this confirms the mechanism rather than twizen's 41/41 rate, and the claim remains fragile by construction: `platform: ps4` goes out from a browser carrying a web User-Agent, web `Client-ID` and web integrity token, so Twitch need only check that the platform claim agrees with the rest of the request. The removal criterion is unchanged.
+
 ## v68.5.28 (2026-12-01)
 
 ### Added
