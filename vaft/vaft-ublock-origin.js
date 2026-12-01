@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 105;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 106;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -85,6 +85,7 @@ twitch-videoad.js text/javascript
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
         scope.SoftReloadNoStrip = true;// Issue #129 (mode D): post-ad reload uses SOFT reload when the break stripped no segments (BackupSwapFirst CSAI swap). Hard reload's MediaSource flush is only needed after strip injection (BLANK_MP4/recovery) — on a no-strip break it just pays the desktop black-screen + play-icon teardown for nothing. Default on; set twitchAdSolutions_softReloadNoStrip=false to force the old always-hard behavior.
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
+        scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
         scope.SkipPlayerReloadOnHevc = false;// If true this will skip player reload on streams which have 2k/4k quality (if you enable this and you use the 2k/4k quality setting you'll get error #4000 / #3000 / spinning wheel on chrome based browsers). Despite the name, gates BOTH enhanced families (HEVC and AV1) since v68.5.3.
@@ -210,6 +211,28 @@ twitch-videoad.js text/javascript
             + (inBreak ? ' during a detected break' : ' with NO break detected — vaft never saw this ad')
             + ' | this type so far: ' + c.noBreak + ' unseen, ' + c.inBreak + ' during breaks'
             + (n === 1 ? ' (client-side insertion, not blockable via m3u8)' : ''));
+    }
+    // Replays (VODs) never reach the m3u8 path: their playlist comes from usher /vod/, not
+    // /channel/hls/, so processM3U8 finds no streamInfo and returns it untouched, and the buffer
+    // monitor gates on content.type === 'live'. So every vaft mechanism — strip, backup swap,
+    // reload, gap seek — is inert on a replay. Replay ads are client-side only, requested from
+    // the hosts below, which the fetch and XHR hooks already saw but only counted. On a replay
+    // page those requests are failed like a network block and the player falls through to the
+    // video. Live pages are never touched: the cheap pathname test below runs first, and the URL
+    // is only parsed once it passes. From PR #265 (qrospars).
+    const VodAdRequestHosts = [/(^|\.)edge\.ads\.twitch\.tv$/, /(^|\.)amazon-adsystem\.com$/];
+    let vodAdBlockCount = 0;
+    // Twitch is a single-page app, so the page type is checked per request, not at load.
+    function shouldBlockVodAdRequest(url, transport) {
+        if (DisableVodAdBlock || !/^\/(videos\/\d+|[^/]+\/v\/\d+)/.test(document.location.pathname)) return false;
+        let host = '';
+        try { host = new URL(String(url), document.location.href).hostname.toLowerCase(); } catch { return false; }
+        if (!VodAdRequestHosts.some((re) => re.test(host))) return false;
+        const n = ++vodAdBlockCount;
+        if (n === 1 || n % 10 === 0) {
+            console.log('[AD DEBUG] Blocked replay (VOD) ad request (' + transport + ') #' + n + ' — ' + host);
+        }
+        return true;
     }
     let isActivelyStrippingAds = false;
     let localStorageHookFailed = false;
@@ -3137,6 +3160,11 @@ twitch-videoad.js text/javascript
                     countCsaiRequest(csaiType, 'fetch');
                 }
             }
+            // After the CSAI counter above on purpose: a replay page should still report its
+            // CSAI tally, not just the block count.
+            if (shouldBlockVodAdRequest(typeof url === 'string' ? url : (url && url.url) || url, 'fetch')) {
+                return Promise.reject(new TypeError('Failed to fetch'));
+            }
             return realFetch.apply(this, arguments);
         }, 'fetch');
     }
@@ -3254,6 +3282,11 @@ twitch-videoad.js text/javascript
             DisableAdSpoofing = false;
             console.log('[AD DEBUG] AdSpoofing enabled via localStorage opt-in — firing GQL ad-tracking beacons');
         }
+        const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
+        if (lsDisableVodAdBlock === 'true') {
+            DisableVodAdBlock = true;
+            console.log('[AD DEBUG] Replay (VOD) ad blocking DISABLED via localStorage — client-side ad requests on replay pages will be forwarded');
+        }
         const lsDisableInAdGapSeek = localStorage.getItem('twitchAdSolutions_disableInAdGapSeek');
         if (lsDisableInAdGapSeek === 'true') {
             DisableInAdGapSeek = true;
@@ -3294,6 +3327,13 @@ twitch-videoad.js text/javascript
         if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
             const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
             countCsaiRequest(csaiType, 'xhr');
+        }
+        // Also after the counter. `arguments` is unlinked from the named params under 'use strict',
+        // but mutating the arguments object itself still works and it is what gets applied.
+        if (shouldBlockVodAdRequest(url, 'xhr')) {
+            // .invalid never resolves, so the request fails with an ordinary network error.
+            arguments[1] = 'https://blocked-vod-ad.invalid/';
+            return realXHROpen.apply(this, arguments);
         }
         return realXHROpen.apply(this, arguments);
     }, 'open');

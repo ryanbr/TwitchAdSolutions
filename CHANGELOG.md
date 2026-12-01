@@ -1,5 +1,14 @@
 ## Unreleased
 
+## v68.5.20 (2026-12-01)
+
+### Added
+- **Replay (VOD) ads are now blocked** — replays reached none of vaft's ad handling: their playlist comes from usher `/vod/` rather than `/channel/hls/`, so `processM3U8` finds no `streamInfo` and hands it back untouched, and the buffer monitor gates on `content.type === 'live'`. Stripping, backup swapping, reloads and the gap seek are all inert on a replay. Replay ads are client-side only, requested from `edge.ads.twitch.tv` and `amazon-adsystem.com` — hosts the fetch and XHR hooks already saw but only counted. On a replay page (`/videos/<id>` or `/<channel>/v/<id>`) those requests are now failed the way a network blocker would: the fetch rejects, and the XHR is pointed at an unresolvable `.invalid` host. The page type is checked per request because Twitch is a single-page app, and the URL is only parsed once that cheap pathname test passes, so **live pages take exactly the old path**. Logs the first block and every tenth. Opt out with `twitchAdSolutions_disableVodAdBlock=true`. From PR #265 by qrospars. vaft only
+
+Two changes while porting. The block now runs **after** `countCsaiRequest()` in both hooks rather than at the top — as submitted it returned early and silenced CSAI counting on replay pages, losing the v68.5.7 tally there. And the opt-out moved into `declareOptions` plus the init localStorage block, matching the other ten flags, instead of an inline read at its declaration.
+
+Fifteen behaviour cases in `tests/test-shipped.js` pin the safety property, since the risk here is blocking something on a live page: live, front, clip and directory pages are never blocked; both replay URL shapes are; GQL, usher and video segments are left alone on a replay; `$`-anchored host regexes reject lookalikes such as `edge.ads.twitch.tv.evil.example`; malformed and `undefined` URLs return false rather than throwing out of a fetch hook; and the counter-before-block ordering is asserted in all four files.
+
 ## v68.5.19 (2026-12-01)
 
 ### Fixed

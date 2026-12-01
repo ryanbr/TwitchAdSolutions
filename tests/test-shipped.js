@@ -678,6 +678,73 @@ function ivsErrorHandling() {
     });
 }
 
+// ============================================================
+// Replay (VOD) ad blocking (v68.5.20, PR #265)
+// ============================================================
+// The safety property is that LIVE pages are untouched, so that is what most of these pin.
+function vodAdBlocking() {
+    console.log('--- replay (VOD) ad blocking ---');
+    const src = read(VAFT[0]);
+    const hostsLine = src.split('\n').find((l) => l.includes('const VodAdRequestHosts ='));
+    const PRELUDE = 'let DisableVodAdBlock = false; let document = { location: { pathname: "/", href: "https://www.twitch.tv/" } };'
+        + '\nconst logs = [];\nlet vodAdBlockCount = 0;\nconst console = { log: (m) => logs.push(m) };\n' + hostsLine
+        + '\nfunction __setCtx(o) { if ("flag" in o) DisableVodAdBlock = o.flag; if ("path" in o) document.location = { pathname: o.path, href: "https://www.twitch.tv" + o.path }; }'
+        + '\nfunction __logs() { return logs; }';
+    const { shouldBlockVodAdRequest, __setCtx, __logs } = load(
+        [extractFunction(VAFT[0], 'shouldBlockVodAdRequest')],
+        ['shouldBlockVodAdRequest', '__setCtx', '__logs'], PRELUDE);
+
+    const VOD = '/videos/123456789';
+    const AD = 'https://edge.ads.twitch.tv/decision?bp=midroll';
+    const blocks = (label, path, url, want) => check('vod: ' + label, () => {
+        __setCtx({ path, flag: false });
+        assert.strictEqual(shouldBlockVodAdRequest(url, 'fetch'), want);
+    });
+
+    // Live must never be affected — this is the whole safety case for the feature.
+    blocks('a live page is never blocked', '/somechannel', AD, false);
+    blocks('the front page is never blocked', '/', AD, false);
+    blocks('a clip page is never blocked', '/somechannel/clip/FunnyThing', AD, false);
+    blocks('a directory page is never blocked', '/directory/game/Chess', AD, false);
+    // Replay pages, both URL shapes Twitch uses.
+    blocks('a /videos/<id> page blocks the ad host', VOD, AD, true);
+    blocks('a /<channel>/v/<id> page blocks the ad host', '/somechannel/v/123456789', AD, true);
+    blocks('the amazon ad host is blocked too', VOD, 'https://aax.amazon-adsystem.com/e/dtb/bid', true);
+    blocks('an ad-host subdomain is blocked', VOD, 'https://a.edge.ads.twitch.tv/x', true);
+    // Everything else on a replay page must pass through untouched.
+    blocks('GQL is not blocked on a replay page', VOD, 'https://gql.twitch.tv/gql', false);
+    blocks('usher is not blocked on a replay page', VOD, 'https://usher.ttvnw.net/vod/123.m3u8', false);
+    blocks('video segments are not blocked on a replay page', VOD, 'https://video-edge-x.abs.hls.ttvnw.net/v1/segment/x.ts', false);
+    // The host regexes are $-anchored, so a lookalike domain must not match.
+    blocks('a lookalike domain is not blocked', VOD, 'https://edge.ads.twitch.tv.evil.example/x', false);
+    blocks('a lookalike amazon domain is not blocked', VOD, 'https://amazon-adsystem.com.evil.example/x', false);
+    // Malformed input must not throw out of a fetch hook.
+    blocks('a malformed URL is not blocked and does not throw', VOD, 'http://[not a url', false);
+    blocks('undefined is not blocked and does not throw', VOD, undefined, false);
+
+    check('vod: the opt-out disables it', () => {
+        __setCtx({ path: VOD, flag: true });
+        assert.strictEqual(shouldBlockVodAdRequest(AD, 'fetch'), false);
+    });
+    check('vod: logs the first block and then every tenth', () => {
+        __setCtx({ path: VOD, flag: false });
+        const before = __logs().length;
+        for (let i = 0; i < 12; i++) { shouldBlockVodAdRequest(AD, 'fetch'); }
+        const added = __logs().length - before;
+        // 12 calls from a non-zero counter: at most two lines, never one per request.
+        assert.ok(added <= 2, 'logged ' + added + ' lines for 12 blocks');
+    });
+    check('vod: the CSAI counter runs before the block in every file', () => {
+        for (const f of VAFT) {
+            const t = read(f);
+            assert.ok(t.indexOf("countCsaiRequest(csaiType, 'fetch')") < t.indexOf('shouldBlockVodAdRequest(typeof url'),
+                f + ': fetch block precedes the CSAI counter');
+            assert.ok(t.indexOf("countCsaiRequest(csaiType, 'xhr')") < t.indexOf("shouldBlockVodAdRequest(url, 'xhr')"),
+                f + ': xhr block precedes the CSAI counter');
+        }
+    });
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -696,6 +763,7 @@ asyncChecks.then(() => {
     crashBreaker();
     inAdGapSeek();
     ivsErrorHandling();
+    vodAdBlocking();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
