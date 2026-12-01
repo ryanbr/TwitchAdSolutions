@@ -1,5 +1,20 @@
 ## Unreleased
 
+## v68.5.35 (2026-12-01)
+
+### Fixed
+- **Playlist capture kept the wrong 40 polls.** v68.5.32 capped the first 40 polls from page load — about 80 seconds of clean pre-break playlist — and then stopped. A midroll arriving minutes later was never captured, which is the single case the flag was built for. Found by being asked the obvious operational question: *when* do I run the dump? The only honest answer was "within 80 seconds of reloading", which is no answer.
+
+  Retention is now keyed on the **break**, not on page load: the last few clean polls are held in a ring and flushed as lead-in context when a break starts, every ad-laden poll is posted, and posting continues for a few polls afterwards so the break's end and the clean transition are captured too. Nothing is posted while the stream is clean, so the structured-clone cost lands around breaks rather than continuously. The cap rose 40 → 80 posted polls and now bounds a long break rather than the session.
+
+  Enable it whenever; dump any time after the break finishes.
+
+- **The variant URL was being discarded.** `capturePlaylistPoll(url, …)` declared `url` and never used it, while the reference fixture carries exactly that as `variantUrl` — provenance for which rendition a capture came from. It is now carried through and redacted like everything else, since it is a signed URL. A mutation that posts it unredacted fails.
+- **Documented that the master playlist is not captured.** A fixture built this way holds media playlists only, so it cannot exercise `getStreamUrlForResolution`, the codec-family tiering or the `VIDEO`-group name matching — all of which still have no real-world input. `DEBUG.md` says how to add a `master` field by hand, and `tasCaptureFixture()` carries a comment where the field would go rather than silently omitting it.
+
+### Tests
+- Four assertions on the retention rule itself, which no amount of source inspection would have caught: 200 idle polls must post nothing, a break must flush clean context then post its ad polls, capture must go quiet a few polls after the break, and a 500-poll break must still respect the cap. All mutation-checked — restoring the count-from-load behaviour, removing the context flush, or never going quiet each fail.
+
 ## v68.5.34 (2026-12-01)
 
 ### Added

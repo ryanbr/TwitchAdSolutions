@@ -1120,10 +1120,63 @@ function playlistCapture() {
 
     // capturePlaylistPoll runs in the worker. Evaluate it with ONLY the worker's bindings: if it
     // ever reaches for something in main scope, this throws where the browser would too.
-    check('capture: the poll builder runs in worker scope and counts leaks correctly', () => {
-        const src = read(VAFT[0]);
+    // The retention rule is the whole usability of the flag: the first version capped the first
+    // 40 polls from page load, so a midroll arriving minutes later was never captured.
+    check('capture: a break is captured whenever it happens, with context either side', () => {
+        const w = workerCapture();
+        const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nhttps://h.example.net/clean.ts\n';
+        const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'
+                 + '#EXTINF:2.000,\nhttps://h.example.net/ad.ts\n';
+        // A long idle run first: nothing may be posted, or the cap is spent before the break.
+        for (let i = 0; i < 200; i++) { w.capturePlaylistPoll('u', CLEAN, CLEAN); }
+        assert.strictEqual(w.sent.length, 0, 'idle polls must not be posted');
+        // Break starts: the preceding clean polls are flushed as context, then the ad poll.
+        w.capturePlaylistPoll('u', AD, AD);
+        assert.ok(w.sent.length >= 2, 'break start should flush clean context, got ' + w.sent.length);
+        assert.strictEqual(w.sent[w.sent.length - 1].value.rawHasAds, true, 'last posted should be the ad poll');
+        assert.strictEqual(w.sent[0].value.rawHasAds, false, 'context before the break should be clean');
+        const atBreak = w.sent.length;
+        // The break continues, then ends: a few trailing clean polls are kept, then it goes quiet.
+        for (let i = 0; i < 5; i++) { w.capturePlaylistPoll('u', AD, AD); }
+        for (let i = 0; i < 40; i++) { w.capturePlaylistPoll('u', CLEAN, CLEAN); }
+        const total = w.sent.length;
+        assert.ok(total > atBreak, 'the rest of the break should be posted');
+        const trailingClean = w.sent.slice(atBreak).filter((m) => !m.value.rawHasAds).length;
+        assert.ok(trailingClean >= 1 && trailingClean <= 8,
+            'expected a few trailing clean polls, got ' + trailingClean);
+        // And it must stop: 40 clean polls after the break must not all be posted.
+        assert.ok(total < atBreak + 5 + 12, 'capture did not go quiet after the break: ' + total);
+    });
+
+    check('capture: the variant URL is carried through, redacted', () => {
+        const w = workerCapture();
+        const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'
+                 + '#EXTINF:2.000,\nhttps://h.example.net/ad.ts\n';
+        const signed = 'https://video-edge-x.hls.ttvnw.net/v1/playlist/'
+                     + 'AnOpaqueSignedPlaylistNameWellOverThirtyTwoChars.m3u8?sig=SECRET&token=SECRET2';
+        w.capturePlaylistPoll(signed, AD, AD);
+        const posted = w.sent[w.sent.length - 1].value;
+        assert.ok(posted.variantUrl, 'variantUrl not carried through (the url parameter was '
+            + 'declared and ignored until v68.5.35)');
+        assert.ok(!posted.variantUrl.includes('SECRET'), 'the signed query survived redaction');
+        assert.ok(!posted.variantUrl.includes('AnOpaqueSignedPlaylistNameWellOverThirtyTwoChars'),
+            'the opaque path segment was not tokenised');
+        assert.ok(posted.variantUrl.includes('video-edge-x.hls.ttvnw.net'), 'host shape lost');
+    });
+
+    check('capture: the posted-poll cap still bounds a very long break', () => {
+        const w = workerCapture();
+        const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'
+                 + '#EXTINF:2.000,\nhttps://h.example.net/ad.ts\n';
+        for (let i = 0; i < 500; i++) { w.capturePlaylistPoll('u', AD, AD); }
+        assert.ok(w.sent.length <= w.max, 'posted ' + w.sent.length + ' polls, cap is ' + w.max);
+        assert.ok(w.sent.length >= 40, 'cap should still allow a usable capture, got ' + w.sent.length);
+    });
+
+    function workerCapture() {
         const names = ['declareOptions', 'hasAdTags', 'getMatchedAdSignifiers', 'createStreamInfo',
-                       'stripAdSegments', 'redactPlaylistForCapture', 'capturePlaylistPoll'];
+                       'stripAdSegments', 'redactPlaylistForCapture', 'capturePlaylistPoll',
+                       'capturePostPoll'];
         const sent = [];
         const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
             + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
@@ -1132,7 +1185,33 @@ function playlistCapture() {
             + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
             + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
             + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments,'
-            + '\n    CaptureMaxPolls = __opts.CaptureMaxPolls, CaptureCount = __opts.CaptureCount;'
+            + '\n    CaptureMaxPolls = __opts.CaptureMaxPolls, CaptureCount = __opts.CaptureCount,'
+            + '\n    CaptureRecentClean = __opts.CaptureRecentClean,'
+            + '\n    CaptureCleanContext = __opts.CaptureCleanContext,'
+            + '\n    CaptureTrailing = __opts.CaptureTrailing;'
+            + '\nreturn { capturePlaylistPoll, cache: AdSegmentCache, max: CaptureMaxPolls };';
+        const w = new Function('postMessage', body)((m) => sent.push(m));
+        w.sent = sent;
+        return w;
+    }
+
+    check('capture: the poll builder runs in worker scope and counts leaks correctly', () => {
+        const src = read(VAFT[0]);
+        const names = ['declareOptions', 'hasAdTags', 'getMatchedAdSignifiers', 'createStreamInfo',
+                       'stripAdSegments', 'redactPlaylistForCapture', 'capturePlaylistPoll',
+                       'capturePostPoll'];
+        const sent = [];
+        const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
+            + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
+            + '\ndeclareOptions(__opts);'
+            + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
+            + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
+            + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
+            + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments,'
+            + '\n    CaptureMaxPolls = __opts.CaptureMaxPolls, CaptureCount = __opts.CaptureCount,'
+            + '\n    CaptureRecentClean = __opts.CaptureRecentClean,'
+            + '\n    CaptureCleanContext = __opts.CaptureCleanContext,'
+            + '\n    CaptureTrailing = __opts.CaptureTrailing;'
             + '\nreturn { capturePlaylistPoll, cache: AdSegmentCache, max: CaptureMaxPolls };';
         const w = new Function('postMessage', body)((m) => sent.push(m));
 

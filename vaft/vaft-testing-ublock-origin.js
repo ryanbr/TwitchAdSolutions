@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 706;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 707;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -56,8 +56,11 @@ twitch-videoad.js text/javascript
         scope.KnownNonAdSignifiers = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment'];
         scope.AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
         scope.CapturePlaylists = false;// Playlist capture for building test fixtures (localStorage twitchAdSolutions_capturePlaylists=true). Off by default and inert when off.
-        scope.CaptureMaxPolls = 40;// Hard cap; ~20KB per poll, so a full capture is under 1MB
+        scope.CaptureMaxPolls = 80;// Hard cap on posted polls; ~20KB each, so under 2MB
         scope.CaptureCount = 0;
+        scope.CaptureRecentClean = [];// Ring of the last few clean polls, flushed when a break starts
+        scope.CaptureCleanContext = 3;// Clean polls to keep before a break
+        scope.CaptureTrailing = 0;// Clean polls still to post after the last ad-laden one
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
         // inside the per-line strip loop don't recompile on every iteration.
@@ -1322,6 +1325,40 @@ twitch-videoad.js text/javascript
     // Serialized into the worker blob — no outer-scope references.
     function capturePlaylistPoll(url, rawText, processedText) {
         if (CaptureCount >= CaptureMaxPolls) { return; }
+        // Retention is keyed on the BREAK, not on page load. The first version capped the first
+        // 40 polls from load — about 80 seconds of clean pre-break playlist — so a midroll
+        // arriving minutes later was never captured, which is the one case the flag exists for.
+        //
+        // Instead: hold the last few clean polls in a ring, flush them when a break starts, post
+        // every ad-laden poll, and keep posting for a few polls afterwards so the break's end and
+        // the clean transition are in the capture too. Nothing is posted while idle, so the
+        // structured-clone cost only lands around breaks rather than continuously.
+        const hasAds = hasAdTags(rawText);
+        // `url` was declared and ignored until v68.5.35. It is the variant URL, which the
+        // reference fixture carries as `variantUrl` — provenance for which rendition a capture
+        // came from. Redacted like everything else: it is a signed URL.
+        const entry = { raw: rawText, processed: processedText, url: url };
+        if (!hasAds && CaptureTrailing <= 0) {
+            CaptureRecentClean.push(entry);
+            while (CaptureRecentClean.length > CaptureCleanContext) { CaptureRecentClean.shift(); }
+            return;
+        }
+        let pending;
+        if (hasAds && CaptureRecentClean.length > 0) {
+            pending = CaptureRecentClean.concat([entry]);
+            CaptureRecentClean = [];
+        } else {
+            pending = [entry];
+        }
+        CaptureTrailing = hasAds ? CaptureCleanContext + 2 : CaptureTrailing - 1;
+        for (const item of pending) {
+            if (CaptureCount >= CaptureMaxPolls) { return; }
+            capturePostPoll(item.raw, item.processed, item.url);
+        }
+    }
+    // Posting one poll, split out so the retention rule above reads as a rule.
+    // Serialized into the worker blob — no outer-scope references.
+    function capturePostPoll(rawText, processedText, variantUrl) {
         CaptureCount++;
         const outLines = String(processedText).split(/\r?\n/);
         let leaked = 0;
@@ -1338,6 +1375,7 @@ twitch-videoad.js text/javascript
             outHasAds: hasAdTags(String(processedText)),
             leakedAdSegments: leaked,
             signifiers: getMatchedAdSignifiers(rawText),
+            variantUrl: redactPlaylistForCapture(String(variantUrl || '')),
             raw: redactPlaylistForCapture(rawText),
             out: redactPlaylistForCapture(String(processedText))
         }});
@@ -4009,6 +4047,10 @@ twitch-videoad.js text/javascript
             polls: cap.length,
             pollsWithAds: withAds.length,
             signifiers: [...new Set(cap.flatMap((c) => c.signifiers || []))],
+            variantUrl: (cap.find((c) => c.variantUrl) || {}).variantUrl || '',
+            // No `master` field: the master/encodings playlist is not captured, so a fixture
+            // built here cannot exercise getStreamUrlForResolution, the codec tiering or the
+            // VIDEO-name matching. Those still have no real-world input. See DEBUG.md.
             mediaPolls: cap.map((c) => c.raw),
             expect: {
                 rawHasAds: withAds.length > 0,
