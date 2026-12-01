@@ -821,6 +821,76 @@ function candidatePlatform() {
     }
 }
 
+// ============================================================
+// Backup playlist URI absolutization (testing only, v693)
+// ============================================================
+// The safety claim is that this is a NO-OP on everything Twitch serves today, so most of these
+// assert byte-identity rather than behaviour. The hazard it must never cause is re-encoding a
+// working signed URL.
+function playlistUris() {
+    console.log('--- backup playlist URI absolutization (testing only) ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+        check('uris: ' + f + ' is untouched by the experiment', () =>
+            assert.ok(!read(f).includes('absolutizePlaylistUris'), 'leaked into release'));
+    }
+    const BASE = 'https://video-weaver.lhr03.hls.ttvnw.net/v1/playlist/CsYFabc123.m3u8';
+    for (const f of TESTING) {
+        const { absolutizePlaylistUris: abs } = load([extractFunction(f, 'absolutizePlaylistUris')],
+            ['absolutizePlaylistUris'], 'const console = { log: () => {} };');
+        check('uris: ' + f + ' serializes the helper into the worker blob', () =>
+            assert.ok(read(f).includes('${absolutizePlaylistUris.toString()}'), 'not in the blob list'));
+
+        // The real shape: absolute segment URLs carrying long signed tokens and query strings.
+        const real = [
+            '#EXTM3U', '#EXT-X-VERSION:6', '#EXT-X-TARGETDURATION:2', '#EXT-X-MEDIA-SEQUENCE:12345',
+            '#EXT-X-MAP:URI="https://video-edge-1.abs.hls.ttvnw.net/v1/init/aB%2FcD-eF_gH.mp4?token=x%3Dy&sig=9f8e"',
+            '#EXTINF:2.000,live',
+            'https://video-edge-1.abs.hls.ttvnw.net/v1/segment/Cv8B-aB%2FcD_eF.ts?token=abc%3D%3D&sig=deadbeef&acl=%2F%2A',
+            '#EXTINF:2.000,live',
+            'https://video-edge-1.abs.hls.ttvnw.net/v1/segment/Cv8B-iJ%2FkL_mN.ts?token=def%3D%3D&sig=cafebabe',
+            '',
+        ].join('\n');
+        check('uris: an all-absolute playlist comes back byte-identical', () => {
+            const out = abs(real, BASE);
+            assert.strictEqual(out, real, 'rewrote a playlist that needed no rewriting');
+        });
+        check('uris: a signed URL is never re-encoded', () => {
+            // new URL(x).href would normalise %2F / %3D / %2A here; the scheme guard must prevent
+            // the URL from ever being parsed at all.
+            const one = '#EXTINF:2.000,live\nhttps://h/v1/segment/a%2Fb.ts?t=%3D%3D&acl=%2F%2A\n';
+            assert.strictEqual(abs(one, BASE), one);
+        });
+        check('uris: a relative segment URI is resolved against the backup base', () => {
+            const out = abs('#EXTINF:2.000,live\nsegment/x.ts\n', BASE);
+            assert.ok(out.includes('https://video-weaver.lhr03.hls.ttvnw.net/v1/playlist/segment/x.ts'), out);
+        });
+        check('uris: a relative EXT-X-MAP URI is resolved', () => {
+            const out = abs('#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2.000,live\nhttps://h/s.ts\n', BASE);
+            assert.ok(out.includes('URI="https://video-weaver.lhr03.hls.ttvnw.net/v1/playlist/init.mp4"'), out);
+            assert.ok(out.includes('https://h/s.ts'), 'absolute segment was altered');
+        });
+        check('uris: a protocol-relative URI takes the base scheme', () => {
+            const out = abs('#EXTINF:2.000,live\n//cdn.example/s.ts\n', BASE);
+            assert.ok(out.includes('https://cdn.example/s.ts'), out);
+        });
+        check('uris: tags without a URI attribute are untouched', () => {
+            const t = '#EXT-X-DATERANGE:ID="x",CLASS="twitch-stitched-ad"\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000,live\nhttps://h/s.ts\n';
+            assert.strictEqual(abs(t, BASE), t);
+        });
+        check('uris: missing base or empty text is identity', () => {
+            assert.strictEqual(abs(real, ''), real);
+            assert.strictEqual(abs(real, undefined), real);
+            assert.strictEqual(abs('', BASE), '');
+            assert.strictEqual(abs(null, BASE), null);
+        });
+        check('uris: an unparseable relative URI is left alone rather than throwing', () => {
+            const t = '#EXTINF:2.000,live\n%%not a uri%%\n';
+            assert.doesNotThrow(() => abs(t, BASE));
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -841,6 +911,7 @@ asyncChecks.then(() => {
     ivsErrorHandling();
     vodAdBlocking();
     candidatePlatform();
+    playlistUris();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

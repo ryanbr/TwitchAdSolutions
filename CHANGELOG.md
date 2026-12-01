@@ -1,6 +1,11 @@
 ## Unreleased
 
 ### Testing scripts
+- **Relative URIs in a backup playlist are resolved against the backup's own base (testing v693)** — a backup playlist belongs to a different session, and its text is handed to the player as the response to the player's *own* media-playlist request. Any relative URI in it therefore resolves against that original request's base — wrong host, wrong path — and the segments 404 silently. Twitch serves absolute segment URLs today, so this is latent rather than live, but `#EXT-X-MAP` on fragmented-MP4 renditions is exactly where a relative URI would turn up. Mirrors chardido/twizen-adblock's `absolute()`/`absMap()`, **including the guard that makes it safe**: a URI that already carries a scheme is returned as the same string and never re-parsed, because `new URL(absolute).href` can normalise percent-encoding and Twitch's signed segment URLs are full of `%2F`, `%3D` and `%2A`. Re-encoding a working URL would be the one way this could break playback, so it cannot happen.
+
+  Chosen as the safest of the five ideas from that review: no new state, no new timing, no new decisions, and provably a no-op on every input Twitch currently serves — which is what most of the twenty-odd new assertions check (byte-identity on a realistic playlist, and on a signed URL full of escapes). It only does anything in a case that is already broken today.
+
+### Testing scripts
 - **The usher `player_type` is now set for a suffixed candidate (testing v692)** — follow-up to v691. twizen set *both* the GQL token's `playerType` and the usher `player_type` query param, and that pairing is how the clean `site/ps4` result was measured; v691 only sent the token half, leaving the usher param inherited from the page. A shared `parseBackupCandidate()` (serialized into the worker blob) now feeds both, so they cannot disagree. Gated on the candidate actually carrying a platform suffix, so every existing candidate keeps inheriting the page's param byte-for-byte and the experiment stays isolated to `site-PS4`.
 
 ### Testing scripts
