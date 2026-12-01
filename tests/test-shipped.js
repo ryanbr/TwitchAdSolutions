@@ -1006,6 +1006,39 @@ function variantNameMatch() {
     }
 }
 
+// ============================================================
+// Roll-type gate on preroll-only candidates (testing only, v696)
+// ============================================================
+function prerollOnlyGate() {
+    console.log('--- preroll-only candidate gate (testing only) ---');
+    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+        check('gate: ' + f + ' has no preroll-only list', () =>
+            assert.ok(!read(f).includes('PrerollOnlyBackupPlayerTypes'), 'leaked into release'));
+    }
+    for (const f of ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
+        const src = read(f);
+        check('gate: ' + f + ' lists site-PS4 as preroll-only', () => {
+            assert.ok(src.includes("scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];"), 'list missing or changed');
+        });
+        check('gate: ' + f + ' filters the list out on a midroll only', () => {
+            // Keyed on IsMidroll, so a preroll keeps the candidate — the one case it claims.
+            assert.ok(src.includes('if (streamInfo.IsMidroll && PrerollOnlyBackupPlayerTypes && PrerollOnlyBackupPlayerTypes.length) {'),
+                'gate not keyed on the roll type');
+            assert.ok(src.includes('playerTypesToTry.splice(i, 1);'), 'candidate never removed');
+        });
+        check('gate: ' + f + ' filters AFTER the list is built, before the pin reorder', () => {
+            const build = src.indexOf('const playerTypesToTry = PreferLowQualityBackup');
+            const gate = src.indexOf('if (streamInfo.IsMidroll && PrerollOnlyBackupPlayerTypes');
+            const pin = src.indexOf('if (streamInfo.PinnedBackupPlayerType) {', build);
+            assert.ok(build !== -1 && gate > build, 'gate runs before the list exists');
+            assert.ok(pin > gate, 'gate runs after the pin reorder, which could reinstate a dropped candidate');
+        });
+        // The gate must iterate backwards, or splicing shifts the indices under the loop.
+        check('gate: ' + f + ' iterates backwards while splicing', () =>
+            assert.ok(/for \(let i = playerTypesToTry\.length - 1; i >= 0; i--\)/.test(src), 'forward loop with splice'));
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -1033,6 +1066,7 @@ asyncChecks.then(() => {
     candidatePlatform();
     playlistUris();
     variantNameMatch();
+    prerollOnlyGate();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

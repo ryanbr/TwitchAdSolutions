@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Testing scripts
+- **Preroll-only backup candidates are no longer probed on midrolls (testing v696)** — `PrerollOnlyBackupPlayerTypes` (currently `['site-PS4']`) is filtered out of the iteration when `streamInfo.IsMidroll`, mirroring twizen's per-shape `rolls` field. Their captures found `site/ps4` clean at full quality on 41/41 channels with active prerolls but reaching the break within seconds on midrolls; local logs now agree, 2 of 2 midrolls contaminated. Probing it on a midroll spent a token and an m3u8 fetch (~0.5s warm, ~0.9s cold) on a source the evidence says will be dirty.
+
+  Gating it has a second benefit that argued for doing it now rather than later: the candidate only fires on the case it actually claims, so the experiment can be left enabled indefinitely at zero cost and the next cold start produces the preroll data point on its own. The filter runs after the list is built and before the pinned-type reorder — which a test asserts, since reordering a dropped candidate back in would defeat it — and iterates backwards while splicing.
+
 ## video-swap-new 1.92 (2026-12-01)
 
 ### Fixed
