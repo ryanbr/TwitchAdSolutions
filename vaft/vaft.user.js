@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.39
+// @version      68.5.40
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 125;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 126;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -4217,6 +4217,14 @@
             // No `master` field: the master/encodings playlist is not captured, so a fixture
             // built here cannot exercise getStreamUrlForResolution, the codec tiering or the
             // VIDEO-name matching. Those still have no real-world input. See DEBUG.md.
+            // A capture is not necessarily contiguous, and `at` is the only record of it:
+            // the CSAI arm covers a window of polls around each ad request, so a sparse
+            // request pattern leaves holes, and the poll cap can truncate mid-break.
+            // Dropping it here would present a gapped capture as a clean run of
+            // consecutive polls — exactly how a fixture locks in a premise that was never
+            // true. Polls are ~2s apart, so anything much above that is a gap.
+            maxPollGapMs: cap.length > 1
+                ? Math.max(...cap.slice(1).map((c, i) => c.at - cap[i].at)) : 0,
             mediaPolls: cap.map((c) => c.raw),
             expect: {
                 rawHasAds: withAds.length > 0,

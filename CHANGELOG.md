@@ -1,5 +1,19 @@
 ## Unreleased
 
+## v68.5.40 (2026-12-02)
+
+### Fixed
+- **A non-contiguous capture was presented as a run of consecutive polls.** Every captured poll already carried `at` (its wall-clock time), but `tasCaptureFixture()` dropped it and emitted only `mediaPolls`, so nothing in a committed fixture could show that polls were missing between two entries. That matters now that the CSAI arm exists: it covers a window of polls around each ad request, so a break whose ad requests are sparser than that window is captured in patches rather than as a run, and the 80-poll cap can truncate one mid-break besides. A fixture built from a gapped capture would assert a sequence that never happened — the fixture equivalent of a log line stating more than it knows.
+
+  The fixture now reports `maxPollGapMs`. It is derived from `at`, deliberately **not** from the posted index `n`, which counts posted polls and is therefore contiguous by construction and can never reveal a hole. Polls are ~2s apart, so anything much above that is a gap; `DEBUG.md` says to check it first.
+
+  The capture window itself is left alone. Whether a real CSAI break's ad requests are sparse enough to leave holes is now measurable instead of guessed at, which is the same order the tail measurement followed — measure, then change control flow if the measurement says to.
+
+### Tests
+- Asserts each posted poll carries a numeric `at`, that the fixture reports the gap, and that the gap is computed from the timestamps. Mutation-confirmed: computing it from `n` instead fails.
+
+464 assertions.
+
 ## v68.5.39 (2026-12-02)
 
 ### Fixed

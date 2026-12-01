@@ -147,6 +147,12 @@ tokens (`X-TV-TWITCH-SESSIONID`, RADS token, ad session id, click beacon id, `SE
 segment over 32 characters becomes a stable `R<hash>` token keeping its extension. Host and path
 shape survive, because that is what makes a capture diagnosable. Skim it before posting anyway.
 
+Check **`maxPollGapMs`** before anything else. Polls are about 2s apart, so a value much above
+that means the capture has holes and its polls are not the consecutive run a fixture implies. The
+CSAI arm covers a window of polls around each ad request, so a break whose ad requests are sparser
+than that window is captured in patches; the poll cap can also truncate one mid-break. A gapped
+capture is still useful as a record, but do not commit it as a sequence.
+
 Two things to fix by hand before committing a fixture:
 
 - **`description`** is a placeholder. Say what it is: roll type, logged in or out, pod length, and

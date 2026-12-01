@@ -1273,6 +1273,30 @@ function playlistCapture() {
         assert.ok(total < atBreak + 5 + 12, 'capture did not go quiet after the break: ' + total);
     });
 
+
+    // A capture can have holes: the CSAI arm covers a window of polls around each ad request, so
+    // a sparse request pattern leaves gaps, and the poll cap can truncate mid-break. `at` is the
+    // only record of that, and the fixture builder dropped it -- presenting a gapped capture as a
+    // run of consecutive polls, which is how a fixture locks in a premise that was never true.
+    check('capture: each poll is timestamped and the fixture reports the largest gap', () => {
+        const w = workerCapture();
+        const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'
+                 + '#EXTINF:2.000,\nhttps://h.example.net/ad.ts\n';
+        w.capturePlaylistPoll('u', AD, AD);
+        const posted = w.sent[w.sent.length - 1].value;
+        assert.ok(typeof posted.at === 'number' && posted.at > 0,
+            'each captured poll must carry a timestamp, or a gap cannot be detected');
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(src.includes('maxPollGapMs:'),
+                f + ': the fixture must report the largest gap between captured polls');
+            // Derived from `at`, not from the posted index: `n` counts posted polls and is
+            // contiguous by construction, so it can never reveal a hole.
+            assert.ok(/maxPollGapMs:[\s\S]{0,200}c\.at - cap\[i\]\.at/.test(src),
+                f + ': the gap must be computed from the poll timestamps');
+        }
+    });
+
     check('capture: the variant URL is carried through, redacted', () => {
         const w = workerCapture();
         const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=30.0\n'

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 711;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 712;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -4144,6 +4144,14 @@ twitch-videoad.js text/javascript
             // No `master` field: the master/encodings playlist is not captured, so a fixture
             // built here cannot exercise getStreamUrlForResolution, the codec tiering or the
             // VIDEO-name matching. Those still have no real-world input. See DEBUG.md.
+            // A capture is not necessarily contiguous, and `at` is the only record of it:
+            // the CSAI arm covers a window of polls around each ad request, so a sparse
+            // request pattern leaves holes, and the poll cap can truncate mid-break.
+            // Dropping it here would present a gapped capture as a clean run of
+            // consecutive polls — exactly how a fixture locks in a premise that was never
+            // true. Polls are ~2s apart, so anything much above that is a gap.
+            maxPollGapMs: cap.length > 1
+                ? Math.max(...cap.slice(1).map((c, i) => c.at - cap[i].at)) : 0,
             mediaPolls: cap.map((c) => c.raw),
             expect: {
                 rawHasAds: withAds.length > 0,
