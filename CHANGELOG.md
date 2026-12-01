@@ -1,5 +1,13 @@
 ## Unreleased
 
+## v68.5.10 (2026-12-01)
+
+### Fixed
+- **Separate video ads are now caught on hosts other than the Amazon ad CDN** — the #249 guard matched only `media-amazon.com`, and Twitch has since started serving these side and chat ad players from other hosts and with custom labels, which the host test cannot see. A second signal now runs when the host test misses: the element's own `aria-label`, exactly `video advertisement` or prefixed `this advertisement`, or an `aria-labelledby` pointing at a hidden sibling. That signal is weaker than a host match, so it is gated three ways — the source must not be `blob:` (MediaSource, i.e. the real player), the host must not be Twitch-owned (`twitch.tv`, `ttvnw.net`, `twitchcdn.net`, `jtvnw.net`, since a clip or VOD plays from a Twitch CDN over a plain URL — stricter than upstream, so an ad Twitch ever serves from its own CDN is shown rather than risking a hidden stream), and the element must be confirmed not to be the player's own; where the player handle is unavailable, as it is across a reload, only an element already identified stays suppressed, which is what keeps the ad from flashing with sound through a player restart. The host test also now scans `<source>` children as well as `currentSrc` and the `src` attribute. Both signals feed one flag that also gates the restore branch, so a label-detected ad is not un-hidden on the next tick. English-only, as upstream is: a localized Twitch UI gives a localized label and falls through to the host test. Mirrors TTV-AB 24.0.0 (GosuDRM/TTV-AB#93) and 26.0.0. vaft only
+
+### Docs
+- CLAUDE.md's **Ad Overlay Hiding** section described only the SDA hide; it now documents the separate-`<video>` ad guard that shipped in v68.5.6 along with both of its detection signals.
+
 ## v68.5.9 (2026-12-01)
 
 Ported from GosuDRM/TTV-AB after reviewing their 16.2.4 → 28.0.2 range against ours.

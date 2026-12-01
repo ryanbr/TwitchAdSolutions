@@ -32,7 +32,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.9/95, video-swap-new 1.87/55, strip 1.10/27. Testing: vaft 681.0.0/681, video-swap-new -/621.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.10/96, video-swap-new 1.87/55, strip 1.10/27. Testing: vaft 682.0.0/682, video-swap-new -/621.
 
 ## localStorage Config
 
@@ -96,10 +96,15 @@ Testing files include experimental features (ad completion spoofing, lower thres
 
 ## Ad Overlay Hiding
 
-`hideTwitchAdOverlays()` hides one overlay type during ad blocking:
+`hideTwitchAdOverlays()` hides two ad types during ad blocking:
 - **Stream display ads (SDA)** — via exact `[data-test-selector="sda-wrapper"]` selector, no parent walking
+- **Separate `<video>` ad elements** beside the player and in chat (#249) — hidden, muted and paused (a `display:none` video still plays audio), marked `dataset.tasAdHidden = '1'`, and restored when the element is recycled onto real content. Two detection signals, mirroring TTV-AB's `_isIndependentVideoAd`:
+  1. **Amazon ad-CDN host** (`media-amazon.com`) on `currentSrc`, the `src` attribute or any `<source>` child. Cannot false-positive on the live stream: MediaSource always gives the primary player a `blob:` URL.
+  2. **`aria-label` on the element** — exactly `video advertisement` or prefixed `this advertisement`, or an `aria-labelledby` pointing at a *hidden* sibling (v68.5.10, TTV-AB 24.0.0/#93 — Twitch also serves these from other hosts with custom labels). Weaker, so it is gated on: non-`blob:` source, host not Twitch-owned (`twitch.tv`/`ttvnw.net`/`twitchcdn.net`/`jtvnw.net` — a clip or VOD plays from a Twitch CDN over a plain URL), and the element confirmed not to be the player's own. With the player handle unavailable (nulled across reloads) only an already-marked element stays suppressed, which is what stops the ad flashing with sound through a player restart. English-only, as upstream is.
 
-Called on every buffer monitor tick. Guards via `dataset.tasHidden` to skip already-hidden elements.
+Both signals feed one `isAdVideo` flag, which also gates the restore branch — a label-detected ad would otherwise be un-hidden on the next tick.
+
+Called on every buffer monitor tick. The SDA hide guards via `dataset.tasHidden` to skip already-hidden elements; the video-ad hide re-asserts its inline style every tick, since a React re-render can drop the style while keeping the element.
 
 **Previously removed:**
 - Turbo promo / "allow ads" overlay hide (PR #143) — used `.player-overlay-background` which is Twitch's generic modal scrim (also used for content gates, error dialogs, subscription warnings). Too broad to use safely.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.9
+// @version      68.5.10
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 95;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 96;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2438,6 +2438,28 @@
         }
         return null;
     }
+    // Ad aria-label on the <video> itself, or a hidden sibling it points at through
+    // aria-labelledby — how Twitch labels the side/chat ad players that are not served from the
+    // Amazon ad CDN (mirrors TTV-AB 24.0.0 / GosuDRM/TTV-AB#93: "a different video host or a
+    // custom label"). English-only, as upstream is: a localized Twitch UI yields a localized
+    // label, which simply falls through to the host test.
+    // The sibling read only IDENTIFIES the element — nothing above the <video> is ever hidden,
+    // so the "exact attribute selectors, no parent walking" rule for hide targets still holds.
+    function getIndependentVideoAdLabel(vid) {
+        const direct = vid.getAttribute('aria-label');
+        const normalized = typeof direct === 'string' ? direct.trim().toLowerCase() : '';
+        if (normalized === 'video advertisement' || normalized.startsWith('this advertisement')) {
+            return normalized;
+        }
+        const labelId = vid.getAttribute('aria-labelledby');
+        if (!labelId || !vid.parentElement) { return ''; }
+        const siblings = vid.parentElement.children;
+        for (let i = 0; i < siblings.length; i++) {
+            const sib = siblings[i];
+            if (sib !== vid && sib.id === labelId && sib.hidden) { return 'labelledby=' + labelId; }
+        }
+        return '';
+    }
     // Hide Twitch's ad break / Turbo promo / stream display ad overlays when we're already blocking ads
     function hideTwitchAdOverlays() {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) return;
@@ -2465,17 +2487,68 @@
         const allVideos = document.getElementsByTagName('video');
         for (let i = 0; i < allVideos.length; i++) {
             const vid = allVideos[i];
+            // Two independent signals, mirroring TTV-AB's _isIndependentVideoAd (24.0.0, #93):
+            //   1. the Amazon ad-CDN host, which cannot false-positive on the live stream, since
+            //      MediaSource always gives the primary player a blob: URL;
+            //   2. the element's own ad aria-label, for the ad hosts the first test misses. That
+            //      signal is weaker, so it is only trusted for a non-blob, non-Twitch-served
+            //      source on an element confirmed not to be the player's own.
             let adHost = '';
+            let adLabel = '';
             try {
-                const vidSrc = vid.currentSrc || vid.getAttribute('src') || '';
-                if (vidSrc && !vidSrc.startsWith('blob:')) {
+                const liveSrc = vid.currentSrc;
+                const attrSrc = vid.getAttribute('src');
+                // Fast path for the element this loop sees on every tick: MediaSource hands the
+                // primary player a blob: currentSrc and no src attribute, and neither test below
+                // can match that. currentSrc is the RESOLVED resource, so a blob: value also means
+                // the blob won source selection and any <source> child is moot. Skips the <source>
+                // lookup, the URL parse and the label read for the live stream. Not a `continue`:
+                // the restore branch below still has to run, or a recycled ad element handed real
+                // content would stay hidden forever.
+                const isPlayerBlobElement = !!(liveSrc && liveSrc.startsWith('blob:') && !attrSrc);
+                // currentSrc, the src attribute AND any <source> children — all three, as upstream.
+                // The children are only consulted when the element carries no source of its own,
+                // which keeps a DOM query off the per-tick path in every real case.
+                const srcs = isPlayerBlobElement ? [] : [liveSrc, attrSrc];
+                if (!isPlayerBlobElement && !liveSrc && !attrSrc) {
+                    const sourceEls = vid.getElementsByTagName('source');
+                    for (let s = 0; s < sourceEls.length; s++) { srcs.push(sourceEls[s].getAttribute('src')); }
+                }
+                let firstSrc = '';
+                let firstHost = '';// host of firstSrc when it is parseable — reused by the label gate
+                for (let s = 0; s < srcs.length; s++) {
+                    const vidSrc = srcs[s];
+                    if (!vidSrc) { continue; }
+                    if (vidSrc.startsWith('blob:')) { if (!firstSrc) { firstSrc = vidSrc; } continue; }
                     const host = new URL(vidSrc, document.location.href).hostname.toLowerCase();
+                    if (!firstSrc) { firstSrc = vidSrc; firstHost = host; }
                     if (host === 'media-amazon.com' || host.endsWith('.media-amazon.com')) {
                         adHost = host;
+                        break;
+                    }
+                }
+                // firstHost is set exactly when firstSrc exists and is not a blob: URL, so it
+                // doubles as that gate and saves parsing the same URL a second time.
+                if (!adHost && firstHost) {
+                    // Twitch-served media is never one of these ads, and a clip or VOD plays from a
+                    // Twitch CDN over a plain URL — so refuse the label path for Twitch's own hosts.
+                    // Stricter than upstream on purpose: if Twitch ever serves an ad from its own
+                    // CDN we show that ad, which is the safe direction to fail in.
+                    const twitchOwned = firstHost === 'twitch.tv' || firstHost.endsWith('.twitch.tv')
+                        || firstHost.endsWith('.ttvnw.net') || firstHost.endsWith('.twitchcdn.net')
+                        || firstHost.endsWith('.jtvnw.net');
+                    const label = twitchOwned ? '' : getIndependentVideoAdLabel(vid);
+                    // blob: and Twitch hosts are ruled out; now rule out the player's own element.
+                    // When the player handle is unavailable (nulled across reloads), keep only an
+                    // element we already identified — TTV-AB's suppressedMedia fallback, which is
+                    // what stops the ad flashing with sound during a player restart (their 26.0.0).
+                    if (label && (primaryVideo ? vid !== primaryVideo : !!vid.dataset.tasAdHidden)) {
+                        adLabel = label;
                     }
                 }
             } catch {}
-            if (adHost && vid !== primaryVideo) {
+            const isAdVideo = !!(adHost || adLabel);
+            if (isAdVideo && vid !== primaryVideo) {
                 // Re-assert every tick rather than marking once: a React re-render can drop the
                 // inline style while keeping the element, and a one-shot marker would never re-hide it.
                 vid.style.setProperty('display', 'none', 'important');
@@ -2484,9 +2557,9 @@
                     // '1', not '': dataset returns the empty string as-is, which is falsy —
                     // the dedup, the restore branch and getPlayerVideoElement() would all misread it.
                     vid.dataset.tasAdHidden = '1';
-                    console.log('[AD DEBUG] Hidden separate Twitch video ad (' + adHost + ') — issue #249');
+                    console.log('[AD DEBUG] Hidden separate Twitch video ad (' + (adHost || 'aria-label: ' + adLabel) + ') — issue #249');
                 }
-            } else if (vid.dataset.tasAdHidden && !adHost) {
+            } else if (vid.dataset.tasAdHidden && !isAdVideo) {
                 // Twitch RECYCLES <video> nodes: an element that held an ad can later be handed real
                 // content. Without this it would stay display:none + muted forever — invisible content.
                 // Deliberately not gated on the primary check, so an element promoted to primary is
