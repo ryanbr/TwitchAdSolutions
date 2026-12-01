@@ -36,3 +36,6 @@ jobs:
 
     - name: Run unit tests
       run: node tests/test.js
+
+    - name: Run shipped-source tests
+      run: node tests/test-shipped.js

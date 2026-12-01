@@ -85,6 +85,12 @@ All logs use `[AD DEBUG]` prefix. Logs in `.toString()` functions must use `cons
 
 `npx acorn --ecma2022 file.js` (skip line 1 for uBlock files: `tail -n +2 file.js | npx acorn --ecma2022`). GitHub Actions validates on push/PR.
 
+Two test suites run in CI alongside that, both dependency-free (`node tests/<file>`, ~0.08s for both):
+- `tests/test.js` — the older suite. Keeps its **own copies** of the functions under test, so a copy can drift from the script that ships; `tests/benchmark.js` is its perf harness.
+- `tests/test-shipped.js` — loads function text out of the real scripts via `tests/extract.js` (slices `    function NAME(` through the first `    }`), so it cannot pass against a stale copy. Also asserts the helpers ported verbatim stay byte-identical across all four vaft files, and guards `test.js`'s copied `AdSignifiers` against `declareOptions`. Add tests for new helpers here, not to the copies.
+
+Byte-identical parity is **not** an invariant for pre-existing functions: the uBlock variants carry trimmed comments and log text, and the testing scripts may diverge outright. `stripAdSegments` and `processM3U8` still have no behavioural tests — they need a worker-scope prelude (`AdSegmentCache`, signifiers, `postMessage`) and are the obvious next step.
+
 ## Testing
 
 Testing files include experimental features (ad completion spoofing, lower thresholds, removed pruneStreamInfos). Don't apply to main scripts without explicit request. Testing-script-only changes commit directly to master; PRs are for release scripts.

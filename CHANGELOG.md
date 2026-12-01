@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Tests
+- **A second suite that runs against the shipped scripts** — `tests/test-shipped.js` loads function text out of `vaft/*.js` and `video-swap-new/*.js` rather than keeping copies, covering the helpers added in v68.5.4-v68.5.12 (`videoCodecFamily`, `removeClientSideAdSlotMarkers`, `getIndependentVideoAdLabel`, `getPlayerVideoElement`, `fetchWithTimeout`), plus byte-identical parity for the verbatim ports and a drift guard on the constants `tests/test.js` copies. No shipped script changed.
+- **Two pieces of drift it found immediately** — `tests/test.js` carried a stale copy of `AdSignifiers` missing `twitch-trigger`, which was added to the scripts in `f612a24`, *and* an assertion that `twitch-trigger` is not a signifier. The stale copy and the stale assertion agreed with each other, so the suite passed while testing the opposite of what ships. Both corrected.
+
 ## v68.5.12 (2026-12-01)
 
 ### Fixed

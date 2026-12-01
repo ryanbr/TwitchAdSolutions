@@ -36,7 +36,7 @@ function assertDeepEq(actual, expected, message) {
 // ============================================================
 // Narrowed per PR #120 (remove false-positive substrings) + broadened per PR #166
 // (twitch-stitched prefix covers all twitch-stitched-* DATERANGE classes).
-const AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"'];
+const AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"'];
 const AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
 let AdSegmentCache = new Map();
 let AllSegmentsAreAdSegments = false;
@@ -226,7 +226,7 @@ assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-mid"') === true, 'dete
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-pod"') === true, 'detects twitch-stitched-pod via prefix');
 // Narrowed DATERANGE classes (no longer individually listed — not covered by twitch-stitched prefix either)
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stream-source"') === false, 'twitch-stream-source not a signifier');
-assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"') === false, 'twitch-trigger not a signifier');
+assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"') === true, 'twitch-trigger IS a signifier (added in f612a24; this assertion said otherwise until the drift guard caught it)');
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-ad-quartile"') === false, 'twitch-ad-quartile not a signifier');
 
 // ============================================================
