@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      699.0.0
+// @version      700.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 699;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 700;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3299,6 +3299,29 @@
                         const userIntendedMute = lsSnapshot['video-muted']?.includes('"default":true');
                         if (postReloadVideo && postReloadVideo.muted && !userIntendedMute) {
                             postReloadVideo.muted = false;
+                        }
+                        // Resume if the element landed paused. FFZ's audio compressor replaces
+                        // the <video> on every player.load() without carrying playback intent
+                        // (FrankerFaceZ/FrankerFaceZ#1855, opened against FFZ and never merged),
+                        // so the element our own reload creates can land paused and sit there
+                        // until the user clicks play. The play() immediately after setSrc cannot
+                        // cover that: it runs before the replacement element exists. This check
+                        // re-resolves from the DOM, so it finds whatever element is actually
+                        // mounted now, FFZ's or Twitch's.
+                        //
+                        // Nothing else recovers this. The monitor's stall branch requires
+                        // !player.isPaused(), so a paused player drops out of it entirely rather
+                        // than being caught late, and the loading-circle check only runs while
+                        // actively stripping. Not FFZ-specific: any cause of a paused element
+                        // after our reload is picked up.
+                        //
+                        // userPauseIntent is the correct guard here, as the sibling unmute above
+                        // uses it: weJustPaused is armed across the reload, so the MSE-teardown
+                        // pause Twitch dispatches during setSrc does not read as the user's.
+                        if (postReloadVideo && postReloadVideo.paused && !postReloadVideo.ended
+                            && !playerBufferState.userPauseIntent) {
+                            console.log('[AD DEBUG] Post-reload resume — element landed paused after reload');
+                            playPlayer(postReloadVideo, 'post-reload resume');
                         }
                         // Correct live drift after reload.
                         // For hard reload with large drift (>5s), hard-seek to live edge to flush

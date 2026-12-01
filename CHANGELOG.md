@@ -1,5 +1,20 @@
 ## Unreleased
 
+## v68.5.28 (2026-12-01)
+
+### Added
+- **Post-reload resume, mitigating FFZ's compressor bug from our side** — FFZ's audio compressor replaces the `<video>` element on every `player.load()` without carrying playback intent, so the element *our* reload creates can land paused and sit there until the user clicks play. That is FrankerFaceZ/FrankerFaceZ#1855, opened against FFZ and never merged, so there is no upstream fix coming and the mitigation has to be ours. It is also the most likely cause of #245 on Firefox, where FFZ never installs its visibility hook at all.
+
+  The `player.play()` immediately after `setSrc` cannot cover it — that runs before the replacement element exists. The existing post-reload block at 3000ms already re-resolves the element from the DOM for the unmute and the drift correction, so it finds whatever is actually mounted by then, FFZ's or Twitch's; it now also resumes it if it is paused.
+
+  **Nothing else recovered this.** The buffer monitor's stall branch requires `!player.isPaused()`, so a paused player drops out of stall detection entirely rather than being caught late, and the loading-circle check only runs while actively stripping. Outside a strip loop a paused-after-reload player stayed paused indefinitely.
+
+  Guarded on `userPauseIntent`, as the sibling unmute in the same block is: `weJustPaused` is armed across the reload, so the MSE-teardown pause Twitch dispatches during `setSrc` does not read as the user's. Placed before the drift correction so that acts on a playing element. Not FFZ-specific — any cause of a paused element after our own reload is picked up.
+
+  The `play()` rejection is logged rather than swallowed: whether the browser *refused* the resume is the whole diagnostic for a "still paused after the break" report, and a silent catch loses the difference between "we never tried" and "we tried and were refused". Release logs it inline; the testing pair routes through `playPlayer()`, which already did. A test forbids a silent catch on this site.
+
+  vaft only. video-swap-new triggers reloads too and FFZ's compressor will hit it the same way, but it has no `getPlayerVideoElement()`, no `playerBufferState` and so no pause-intent signal to guard with; adding all three to a script the README does not recommend is not worth it.
+
 ## v68.5.27 (2026-12-01)
 
 ### Fixed

@@ -549,6 +549,41 @@ function tabFocusResume(file) {
     return body;
 }
 
+// Post-reload resume (FFZ compressor mitigation, v68.5.28). This lives deep inside
+// doTwitchPlayerTask, which extractFunction cannot slice, so these are source-shape assertions
+// and are stated as such — they pin the guard and the ordering, not the runtime behaviour.
+function postReloadResume() {
+    check('vaft: the post-reload block resumes a paused element, guarded by userPauseIntent', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf('const postReloadVideo = getPlayerVideoElement();');
+            assert.ok(i > 0, f + ' resolves the post-reload element');
+            const j = src.indexOf('}, 3000);', i);
+            assert.ok(j > i, f + ' post-reload block found');
+            const block = src.slice(i, j);
+            // Release logs the rejection inline; the testing pair routes through playPlayer(),
+            // which logs it too. Either is fine — a silent catch is not.
+            assert.ok(block.includes("postReloadVideo.play()?.catch?.((err)")
+                   || block.includes('playPlayer(postReloadVideo,'),
+                f + ' resumes a paused element after reload');
+            assert.ok(!block.includes('postReloadVideo.play()?.catch?.(() => {})'),
+                f + ' does not swallow the post-reload play() rejection — whether the browser '
+                  + 'refused it is the whole diagnostic for a "still paused" report');
+            // The guard matters more than the resume: without it this would fight a pause the
+            // user made during the 3s window.
+            const cond = block.split('\n').find((l) => l.includes('&& !playerBufferState.userPauseIntent)'));
+            assert.ok(cond, f + ' guards the post-reload resume on userPauseIntent');
+            // Ordering: resume before the drift correction, so drift acts on a playing element.
+            assert.ok(block.indexOf('Post-reload resume — element landed paused') < block.indexOf('startDriftCorrection('),
+                f + ' resumes before correcting drift');
+            // It must re-resolve from the DOM, not reuse a reference captured before the reload —
+            // that is the whole point when something replaced the element underneath us.
+            assert.ok(!/if \(v && v\.paused/.test(block),
+                f + ' does not resume a pre-reload element reference');
+        }
+    });
+}
+
 function tabFocusIntent() {
     // Release honours userPauseIntent as a final guard; testing deliberately clears it, licensed
     // by sawHidden (see the comment at that site), so the two are asserted separately.
@@ -1313,6 +1348,7 @@ asyncChecks.then(() => {
     prerollOnlyGate();
     for (const f of VAFT.concat(VSN)) { tabFocusResume(f); }
     tabFocusIntent();
+    postReloadResume();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
