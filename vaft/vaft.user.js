@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.22
+// @version      68.5.23
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 108;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 109;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -76,6 +76,11 @@
         scope.UriAttributeRegex = /URI="([^"]+)"/;
         scope.ClientID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         scope.BackupPlayerTypes = [
+            // 'site' playerType on platform ps4 rather than web. chardido/twizen-adblock measured
+            // it clean at full quality on 41/41 channels with active PREROLLS (2026-11-26) where
+            // every web form received the break; PrerollOnlyBackupPlayerTypes below keeps it off
+            // midrolls, which their captures and local logs (3/3) both show it cannot help.
+            'site-PS4',//Source, platform ps4
             // Order matters: first clean type wins. 'embed' moved to end — field-observed
             // Twitch returns GQL 'server error' for streamPlaybackAccessToken on embed when
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
@@ -97,6 +102,7 @@
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
         scope.SoftReloadNoStrip = true;// Issue #129 (mode D): post-ad reload uses SOFT reload when the break stripped no segments (BackupSwapFirst CSAI swap). Hard reload's MediaSource flush is only needed after strip injection (BLANK_MP4/recovery) — on a no-strip break it just pays the desktop black-screen + play-icon teardown for nothing. Default on; set twitchAdSolutions_softReloadNoStrip=false to force the old always-hard behavior.
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
+        scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];// Candidates worth probing only on a PREROLL, mirroring twizen's per-shape `rolls` field. site/ps4 measured clean on prerolls but contaminated within seconds on midrolls (41/41 channels upstream; 3/3 locally), so probing it on a midroll spends a token + m3u8 fetch on a source the evidence says will be dirty.
         scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
@@ -388,6 +394,7 @@
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
+                    ${parseBackupCandidate.toString()}
                     ${getAccessToken.toString()}
                     ${gqlRequest.toString()}
                     ${parseAttributes.toString()}
@@ -1353,6 +1360,13 @@
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
         let matchedResolutionUrl = null;
         let matchedFrameRate = false;
+        // VIDEO group name of the rendition playing, e.g. 'chunked' (Source). A stronger identity
+        // than RESOLUTION: 'chunked' is Source whatever resolution it carries, and a backup master
+        // from another platform can label the same rendition differently — which matters now that
+        // a candidate can request one (site-PS4). Mirrors twizen's matchVariant.
+        const targetGroup = resolutionInfo.Video || '';
+        const targetCodecFamily = videoCodecFamily(resolutionInfo.Codecs);
+        let namedGroupUrl = null;
         let closestResolutionUrl = null;
         let closestResolutionDifference = Infinity;
         for (let i = 0; i < encodingsLines.length - 1; i++) {
@@ -1367,6 +1381,13 @@
                 const resolution = attributes['RESOLUTION'];
                 const frameRate = attributes['FRAME-RATE'];
                 if (resolution) {
+                    // Same-codec-family requirement written out explicitly: the testing scripts
+                    // get it from their three-tier codec selection (v674), which release does not
+                    // have, and a name match across families is the error-4000 splice.
+                    if (targetGroup && attributes['VIDEO'] === targetGroup && !namedGroupUrl
+                        && videoCodecFamily(attributes['CODECS']) === targetCodecFamily) {
+                        namedGroupUrl = encodingsLines[i + 1];
+                    }
                     if (resolution == resolutionInfo.Resolution && (!matchedResolutionUrl || (!matchedFrameRate && frameRate == resolutionInfo.FrameRate))) {
                         matchedResolutionUrl = encodingsLines[i + 1];
                         matchedFrameRate = frameRate == resolutionInfo.FrameRate;
@@ -1383,7 +1404,11 @@
                 }
             }
         }
-        return closestResolutionUrl;
+        // Exact resolution still wins (matchedResolutionUrl and closestResolutionUrl agree
+        // there, since an exact match has area difference 0); the name only decides when no
+        // variant carries the current resolution, which previously fell through to
+        // closest-by-area and could pick a lower rendition from a differently-labelled ladder.
+        return matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;
     }
     // Core ad-blocking logic: detect ads in m3u8, fetch backup streams, strip ad segments
     async function processM3U8(url, textStr, realFetch) {
@@ -1625,6 +1650,16 @@
             // autoplay only kicks in when they're all ad-laden. Keeps Source quality when
             // available while guaranteeing a clean backup for heavy SSAI breaks.
             const playerTypesToTry = PreferLowQualityBackup ? [...BackupPlayerTypes, 'autoplay'] : [...BackupPlayerTypes];
+            // Roll-type gate: drop preroll-only candidates on a midroll. Runs before the pinned-
+            // type reorder below, which would otherwise splice a dropped candidate back in, and
+            // iterates backwards because it splices.
+            if (streamInfo.IsMidroll && PrerollOnlyBackupPlayerTypes && PrerollOnlyBackupPlayerTypes.length) {
+                for (let i = playerTypesToTry.length - 1; i >= 0; i--) {
+                    if (PrerollOnlyBackupPlayerTypes.indexOf(playerTypesToTry[i]) !== -1) {
+                        playerTypesToTry.splice(i, 1);
+                    }
+                }
+            }
             if (streamInfo.PinnedBackupPlayerType) {
                 const pinnedIndex = playerTypesToTry.indexOf(streamInfo.PinnedBackupPlayerType);
                 if (pinnedIndex > 0) {
@@ -1736,6 +1771,14 @@
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
+                                // For a candidate carrying a platform suffix only: twizen set the
+                                // usher player_type as well as the token's, and that pairing is
+                                // what their captures measured. Every other candidate keeps
+                                // inheriting the page's param, unchanged.
+                                const usherCandidate = parseBackupCandidate(realPlayerType);
+                                if (usherCandidate.hasPlatformSuffix) {
+                                    urlInfo.searchParams.set('player_type', usherCandidate.playerType);
+                                }
                                 const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + realPlayerType + ')');
                                 if (encodingsM3u8Response.status === 200) {
                                     encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType] = await encodingsM3u8Response.text();
@@ -2122,7 +2165,33 @@
             }));
     }
     // Request a playback access token from Twitch GQL using the given player type
-    function getAccessToken(channelName, playerType) {
+    // Split a backup candidate into the (playerType, platform) pair Twitch expects. A candidate
+    // may carry a platform suffix, e.g. 'site-PS4': Twitch serves some playerType+platform pairs
+    // without the stitched break even when the same playerType on 'web' receives it
+    // (chardido/twizen-adblock measured site/ps4 clean at full quality on 41/41 channels with
+    // active prerolls, 2026-11-26, while every web form got the break). Shared by the GQL token
+    // request and the usher URL so both agree, which is how that measurement was taken.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    function parseBackupCandidate(candidate) {
+        const raw = String(candidate || '');
+        let playerType = raw;
+        let platform = raw === 'autoplay' ? 'android' : 'web';
+        const dash = raw.lastIndexOf('-');
+        if (dash > 0) {
+            const suffix = raw.slice(dash + 1).toLowerCase();
+            if (suffix === 'ps4' || suffix === 'ps5' || suffix === 'android' || suffix === 'ios' || suffix === 'web') {
+                platform = suffix;
+                playerType = raw.slice(0, dash);
+            }
+        }
+        return { playerType: playerType, platform: platform, hasPlatformSuffix: playerType !== raw };
+    }
+    function getAccessToken(channelName, candidate) {
+        // The caller passes the full candidate (which keeps its own lockout key and log
+        // identity); GQL needs the real pair.
+        const parsed = parseBackupCandidate(candidate);
+        const playerType = parsed.playerType;
+        const platform = parsed.platform;
         const body = {
             operationName: 'PlaybackAccessToken',
             variables: {
@@ -2131,7 +2200,7 @@
                 isVod: false,
                 vodID: "",
                 playerType: playerType,
-                platform: playerType == 'autoplay' ? 'android' : 'web'
+                platform: platform
             },
             extensions: {
                 persistedQuery: {

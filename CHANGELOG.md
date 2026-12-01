@@ -1,5 +1,15 @@
 ## Unreleased
 
+## v68.5.23 (2026-12-01)
+
+### Added
+- **`site-PS4` backup candidate, gated to prerolls** — promoted from the testing scripts. vaft hardcoded the GQL `platform` to `web` for every candidate except `autoplay`, so its whole Source tier shared one platform; chardido/twizen-adblock's parallel captures found every `web` form receives the stitched break while `site` + `platform: ps4` was clean **at full quality on 41 of 41 channels** with active prerolls. A candidate may now carry a platform suffix, which `parseBackupCandidate()` splits into the GQL pair and which also sets the usher `player_type` to match — both halves, as that measurement was taken. `PrerollOnlyBackupPlayerTypes` keeps it off midrolls, where both their captures and local logs (3/3 contaminated) show it cannot help, so it costs nothing there.
+
+  **Stated plainly: there is no local evidence that this works.** Three local midrolls confirmed only what was expected — that it does *not* help midrolls — and no preroll has been observed yet. It ships on an external measurement from one observer on one day, with the roll-type gate limiting exposure to cold starts. If a preroll shows `Backup stream (site-PS4) also has ads`, the whole apparatus should come back out rather than linger.
+- **Backup variant selection considers the `VIDEO` group name** — a dependency of the above rather than an independent change: a ps4 master can label the Source rendition at a different resolution, and matching by resolution and area alone could then pick a *lower* variant and read as a quality regression from the candidate. `VIDEO="chunked"` identifies Source whatever resolution it carries. Exact resolution still wins, so the common case is unchanged; the name only decides where no variant carries the current resolution.
+
+  The release pair has no codec tiering (that is a testing-only feature, v674), so the same-family requirement the testing version inherits from its tiers is written out inline here — without it a name match could splice across codec families, which is the error-4000 risk the tiering exists to prevent. The two forms are deliberately not identical, and the tests assert each separately.
+
 ### Testing scripts
 - **Preroll-only backup candidates are no longer probed on midrolls (testing v696)** — `PrerollOnlyBackupPlayerTypes` (currently `['site-PS4']`) is filtered out of the iteration when `streamInfo.IsMidroll`, mirroring twizen's per-shape `rolls` field. Their captures found `site/ps4` clean at full quality on 41/41 channels with active prerolls but reaching the break within seconds on midrolls; local logs now agree, 2 of 2 midrolls contaminated. Probing it on a midroll spent a token and an m3u8 fetch (~0.5s warm, ~0.9s cold) on a source the evidence says will be dirty.
 

@@ -774,17 +774,9 @@ function candidatePlatform() {
     console.log('--- backup candidate platform suffix (testing only) ---');
     const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
     const RELEASE = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js'];
-    for (const f of RELEASE) {
-        check('platform: ' + f + ' is untouched by the experiment', () => {
-            const src = read(f);
-            assert.ok(!src.includes("'site-PS4'"), 'the candidate leaked into release');
-            assert.ok(src.includes("platform: playerType == 'autoplay' ? 'android' : 'web'"),
-                'release platform expression changed');
-            assert.ok(!src.includes('parseBackupCandidate'), 'the parser leaked into release');
-            assert.ok(!src.includes("searchParams.set('player_type'"), 'release now sets the usher player_type');
-        });
-    }
-    for (const f of TESTING) {
+    // Promoted to release in v68.5.23: all four files carry the apparatus, so the checks that
+    // used to require its ABSENCE from release now run over every file instead.
+    for (const f of RELEASE.concat(TESTING)) {
         check('platform: ' + f + ' carries the candidate and parses its suffix', () => {
             const src = read(f);
             assert.ok(src.includes("'site-PS4',//Source, platform ps4"), 'candidate missing');
@@ -940,9 +932,16 @@ function playlistUris() {
 // a cross-codec-family variant (the error-4000 splice the tiering exists to prevent). Both pinned.
 function variantNameMatch() {
     console.log('--- backup variant VIDEO-name matching (testing only) ---');
+    // Release has no codec tiering (testing-only, v674), so its name match carries the
+    // same-family requirement inline. Assert that explicitly: a name match across codec families
+    // is the error-4000 splice the tiering exists to prevent.
     for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-        check('variant: ' + f + ' is untouched by the experiment', () =>
-            assert.ok(!read(f).includes('namedGroupUrl'), 'leaked into release'));
+        check('variant: ' + f + ' guards the name match by codec family inline', () => {
+            const src = read(f);
+            assert.ok(src.includes('const targetCodecFamily = videoCodecFamily(resolutionInfo.Codecs);'), 'target family not computed');
+            assert.ok(src.includes("&& videoCodecFamily(attributes['CODECS']) === targetCodecFamily) {"), 'name match is not codec-guarded');
+            assert.ok(src.includes('return matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;'), 'exact resolution no longer wins');
+        });
     }
     for (const f of ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
         const { getStreamUrlForResolution: pick } = load(
@@ -1011,11 +1010,8 @@ function variantNameMatch() {
 // ============================================================
 function prerollOnlyGate() {
     console.log('--- preroll-only candidate gate (testing only) ---');
-    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-        check('gate: ' + f + ' has no preroll-only list', () =>
-            assert.ok(!read(f).includes('PrerollOnlyBackupPlayerTypes'), 'leaked into release'));
-    }
-    for (const f of ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
+    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
+                     'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
         const src = read(f);
         check('gate: ' + f + ' lists site-PS4 as preroll-only', () => {
             assert.ok(src.includes("scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];"), 'list missing or changed');
