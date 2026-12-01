@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      698.0.0
+// @version      699.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 698;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 699;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3517,11 +3517,17 @@
             // this tab go hidden WHILE PLAYING can the pause be attributed to Twitch rather than
             // the user. Without it, a lying visibility getter made this resume — and clear a real
             // user pause, then retry twice — on any visibilitychange (#245).
-            // Never-played is let through alongside sawHidden: a tab that loaded hidden has no
-            // hidden transition to observe, and a video that has not rendered a frame cannot be
-            // one the user paused.
-            const neverPlayed = !!video.played && video.played.length === 0;
-            if (((sawHidden && wasVideoPlaying) || neverPlayed) && !video.ended && video.paused) {
+            // No never-played escape hatch here. v68.5.25 let a confirmed-empty `played` range
+            // stand in for sawHidden, to keep background-tab autoplay working on a tab that
+            // loaded hidden and so never produced a transition to observe. That premise — "a
+            // video that has not rendered a frame cannot be one the user paused" — is false in
+            // this codebase: setSrc({isNewMediaPlayerInstance:true}) replaces the <video> element
+            // on every hard reload, and FFZ's audio compressor replaces it on every player.load()
+            // (FrankerFaceZ/FrankerFaceZ#1855). A fresh element always has an empty played range,
+            // so the escape hatch resumed user-paused videos after any reload — #245 again, from
+            // our own code. Evidence of having seen this tab go hidden while playing is the only
+            // sound licence for a resume.
+            if (sawHidden && wasVideoPlaying && !video.ended && video.paused) {
                 playerBufferState.userPauseIntent = false;
                 console.log('[AD DEBUG] Tab focused with the video paused — resuming (muted: ' + video.muted + ')');
                 playPlayer(video, 'tab focus');

@@ -525,22 +525,21 @@ function tabFocusResume(file) {
         assert.strictEqual(t.player.plays, 0);
     });
 
-    // 6. The flip side of test 5: a tab that loaded hidden, whose video has never rendered a
-    //    frame, cannot be holding a user's pause — so focusing it must still start playback.
-    //    Without this branch the sawHidden gate would have silently killed background-tab
-    //    autoplay, which is a regression the #245 fix must not cause.
-    check(file + ': starts playback on focus when the video has never played', () => {
+    // 6. A FRESH element must not be resumed. v68.5.25 treated a confirmed-empty `played` range
+    //    as proof the user could not have paused it — but setSrc({isNewMediaPlayerInstance:true})
+    //    replaces the <video> on every hard reload, and FFZ's audio compressor replaces it on
+    //    every player.load(), so an empty played range is routine mid-session. That escape hatch
+    //    resumed user-paused videos after any reload, which is #245 from our own code.
+    check(file + ': does not resume a freshly created element the user had paused', () => {
         const t = build({ neverPlayed: true });
         t.player.paused = true;
         t.goVisible();
-        assert.strictEqual(t.player.plays, 1);
+        assert.strictEqual(t.player.plays, 0);
     });
 
-    // 7. And the guard on that branch: an unreadable `played` must not be taken as never-played,
-    //    or an unknown becomes a licence to resume a user's pause.
-    check(file + ': an unreadable played range is not treated as never-played', () => {
-        const t = build({});
-        t.player.played = undefined;
+    // 7. Nor with a hidden transition in between, which is the hard-reload-while-paused sequence.
+    check(file + ': does not resume a fresh element across a tab switch', () => {
+        const t = build({ neverPlayed: true });
         t.player.paused = true;
         t.goHidden();
         t.goVisible();
@@ -566,7 +565,7 @@ function tabFocusIntent() {
                 .filter((l) => !l.trim().startsWith('//')).join('\n');
             assert.ok(slice.includes('playerBufferState.userPauseIntent = false;'),
                 f + ' clears userPauseIntent before resuming');
-            const cond = slice.split('\n').find((l) => l.includes('|| neverPlayed)'));
+            const cond = slice.split('\n').find((l) => l.includes('if (sawHidden && wasVideoPlaying'));
             assert.ok(cond, f + ' has the resume condition');
             assert.ok(!cond.includes('userPauseIntent'),
                 f + ' does not gate the resume itself on userPauseIntent');
@@ -575,8 +574,11 @@ function tabFocusIntent() {
     check('all scripts: the resume requires sawHidden', () => {
         for (const f of VAFT.concat(VSN)) {
             const src = read(f);
-            assert.ok(/if \(\(\(sawHidden && wasVideoPlaying\) \|\| neverPlayed\)/.test(src),
-                f + ' gates on sawHidden, with the never-played branch beside it');
+            assert.ok(/if \(sawHidden && wasVideoPlaying/.test(src),
+                f + ' gates the resume on sawHidden and nothing weaker');
+            assert.ok(!src.includes('neverPlayed = '),
+                f + ' has no never-played escape hatch (v68.5.27: a fresh element has an empty '
+                  + 'played range after every hard reload)');
             assert.ok(src.includes('let wasVideoPlaying = false;'),
                 f + ' no longer defaults wasVideoPlaying to true');
             assert.ok(!/if \(document\.hidden\) \{\n\s+sawHidden/.test(src),

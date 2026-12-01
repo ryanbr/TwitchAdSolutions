@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 62;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 63;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1705,11 +1705,17 @@ twitch-videoad.js text/javascript
                 wasVideoPlaying = !videos[0].paused && !videos[0].ended;
                 return;
             }
-            // Never-played is let through alongside sawHidden: a tab that loaded hidden has no
-            // hidden transition to observe, and a video that has not rendered a frame cannot be
-            // one the user paused.
-            const neverPlayed = !!videos[0].played && videos[0].played.length === 0;
-            if (((sawHidden && wasVideoPlaying) || neverPlayed) && !videos[0].ended && videos[0].paused) {
+            // No never-played escape hatch here. v68.5.25 let a confirmed-empty `played` range
+            // stand in for sawHidden, to keep background-tab autoplay working on a tab that
+            // loaded hidden and so never produced a transition to observe. That premise — "a
+            // video that has not rendered a frame cannot be one the user paused" — is false in
+            // this codebase: setSrc({isNewMediaPlayerInstance:true}) replaces the <video> element
+            // on every hard reload, and FFZ's audio compressor replaces it on every player.load()
+            // (FrankerFaceZ/FrankerFaceZ#1855). A fresh element always has an empty played range,
+            // so the escape hatch resumed user-paused videos after any reload — #245 again, from
+            // our own code. Evidence of having seen this tab go hidden while playing is the only
+            // sound licence for a resume.
+            if (sawHidden && wasVideoPlaying && !videos[0].ended && videos[0].paused) {
                 videos[0].play()?.catch?.(() => {});
             }
         };

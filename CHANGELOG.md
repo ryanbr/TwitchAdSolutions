@@ -1,5 +1,23 @@
 ## Unreleased
 
+## v68.5.27 (2026-12-01)
+
+### Fixed
+- **Removed the never-played escape hatch added in v68.5.25** — it reintroduced #245 from our own code. That version let a confirmed-empty `played` range stand in for `sawHidden`, on the premise that "a video that has not rendered a frame cannot be one the user paused", to keep background-tab autoplay working on a tab that loaded hidden. The premise is false here: `setSrc({ isNewMediaPlayerInstance: true })` **replaces the `<video>` element** on every hard reload — our own comment at that call site says so — and FFZ's audio compressor replaces it on every `player.load()` (FrankerFaceZ/FrankerFaceZ#1855). A fresh element always has an empty `played` range, so the hatch resumed a user-paused video on the first tab switch after any hard reload, with no extension involved at all.
+
+  Evidence of having seen this tab go hidden *while playing* is now the only licence for a resume. The cost is the speculative case the hatch was protecting: a tab that loaded hidden no longer gets an attempted `play()` on first focus. That attempt had no user gesture behind it and would mostly have been refused by autoplay policy, and nobody reported wanting it — where a resume after a hard reload while paused is a bug someone did report.
+
+### Corrected
+- **The FFZ mechanism claimed in v68.5.25 and v68.5.26 was asserted without being verified.** Having now read FFZ's source, the accurate picture:
+
+  - FFZ *does* override the getter, in `installVisibilityHook()`: `Object.defineProperty(document, 'hidden', …)`. That is **instance-level**, which is exactly the case the `Document.prototype` descriptor sees past and exactly the case `document.__lookupGetter__('hidden')` fails at when FFZ installs first. So the hardening in v68.5.25 was necessary rather than theoretical — that part stands.
+  - It does **not** always lie. The getter returns `false` only while PiP is active or the `player.force-visible` setting is on; otherwise it reports the real `visibilityState`.
+  - `installVisibilityHook()` returns early unless `document.pictureInPictureEnabled` is set. Firefox does not implement the PiP Web API, so **on Firefox FFZ never installs the hook at all** — and the #245 reporter is on Firefox. The visibility getter was therefore *not* the cause of their bug.
+
+  What most likely was: `wasVideoPlaying` defaulting to `true`, the handler resolving the player with `videos[0]` and so reading a side or chat ad element's paused state, and FFZ's compressor swapping the element underneath it. All three are fixed, and #245 should be resolved for them — but by those changes, not by the visibility hardening. PR #1855, which would have fixed the compressor half upstream, was never applied.
+
+  The visibility work is still worth having: it is correct for Chromium users with PiP or force-visible enabled, and it revived the background-resume guard (#255), which those settings made unreachable. The claim that it fixed #245 was the overreach.
+
 ## v68.5.26 (2026-12-01)
 
 ### Fixed
