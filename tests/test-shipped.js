@@ -901,74 +901,134 @@ function declaredAdDuration() {
     // Pull the regex out of the shipped source rather than restating it here — a copy would be
     // the same drift this suite exists to prevent, and it would still pass if the shipped one
     // were broken.
-    // Both the line guard and the regex come out of the shipped source, and the sum is computed
-    // with them — restating either here would be the drift this suite exists to prevent, and a
-    // source-contains assertion is too weak: a mutation widening the guard to every DATERANGE
-    // passed it while silently summing the 2s quartile markers into the ad's length.
-    check('duration: the shipped guard and regex sum only the ad, on the real capture', () => {
-        const src = read(VAFT[0]);
-        const gm = src.match(/if \(dline\.indexOf\('([^']+)'\) === -1\) \{ continue; \}/);
-        assert.ok(gm, 'could not locate the DATERANGE line guard in the shipped source');
-        const rm = src.match(/const dm = dline\.match\((\/[^\n]+?\/)\);/);
-        assert.ok(rm, 'could not locate the duration regex in the shipped source');
-        const guard = gm[1];
-        const re = new RegExp(rm[1].slice(1, -1));
+    // Now that the scan is a function rather than inline, extract and CALL it. The previous
+    // version of these tests pulled the guard string and the regex out of the source with regexes
+    // of their own, which worked but tested archaeology; this tests behaviour, and it broke
+    // loudly the moment the code moved, which is what a test should do.
+    const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')], ['getDeclaredAdWindow'], QUIET)
+        .getDeclaredAdWindow;
+    const edge = load([extractFunction(VAFT[0], 'getPlaylistEdgeMs')], ['getPlaylistEdgeMs'], QUIET)
+        .getPlaylistEdgeMs;
 
-        const sumFor = (poll) => {
-            let sec = 0, ads = 0;
-            for (const line of poll.split('\n')) {
-                if (line.indexOf(guard) === -1) { continue; }
-                const hit = line.match(re);
-                if (hit) {
-                    const v = parseFloat(hit[1]);
-                    if (isFinite(v) && v > 0) { sec += v; ads++; }
-                }
-            }
-            return { sec, ads };
-        };
-
-        // Poll 1 declares one 30.235s ad and carries a 2.000s quartile DATERANGE beside it.
-        const first = sumFor(fx.mediaPolls[0]);
-        assert.strictEqual(first.ads, 1, 'expected exactly one stitched-ad DATERANGE, got ' + first.ads);
-        assert.strictEqual(Number(first.sec.toFixed(3)), 30.235,
-            'declared duration should be the ad length alone, got ' + first.sec);
-
-        // By the last poll Twitch has added more quartile markers; the ad length must not move.
-        const last = sumFor(fx.mediaPolls[fx.mediaPolls.length - 1]);
-        assert.strictEqual(Number(last.sec.toFixed(3)), 30.235,
-            'quartile markers leaked into the ad length by the last poll: ' + last.sec);
-        const quartiles = fx.mediaPolls[fx.mediaPolls.length - 1]
-            .split('\n').filter((l) => l.includes('CLASS="twitch-ad-quartile"')).length;
-        assert.ok(quartiles >= 2, 'fixture should carry several quartile markers by the last poll');
+    check('duration: reads the real capture exactly', () => {
+        const d = win(fx.mediaPolls[0]);
+        assert.strictEqual(d.ads, 1);
+        assert.strictEqual(Number(d.seconds.toFixed(3)), 30.235);
+        // START-DATE 19:09:51.558 + 30.235s
+        assert.strictEqual(d.endMs, Date.parse('2026-11-08T19:10:21.793Z'));
     });
 
-    // The figure must be qualified whenever the marked count disagrees with the pod length, in
-    // EITHER direction. A window carrying the previous break's DATERANGE inflates the sum, and an
-    // unqualified inflated total is the same defect as podLength * 30 wearing different clothes.
-    check('duration: an ad-count mismatch is always qualified', () => {
+    check('duration: the 2s quartile markers are not summed into the ad length', () => {
+        // By the last poll Twitch has added several quartile DATERANGEs, each with its own
+        // DURATION=2.000. Widening the line guard to every #EXT-X-DATERANGE would inflate this.
+        const last = fx.mediaPolls[fx.mediaPolls.length - 1];
+        const quartiles = last.split('\n').filter((l) => l.includes('CLASS="twitch-ad-quartile"')).length;
+        assert.ok(quartiles >= 2, 'fixture should carry several quartile markers by the last poll');
+        assert.strictEqual(Number(win(last).seconds.toFixed(3)), 30.235);
+    });
+
+    check('duration: PLANNED-DURATION is not read as the ad length', () => {
+        // HLS defines PLANNED-DURATION on DATERANGE; matching it would report a scheduled window.
+        const d = win('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",PLANNED-DURATION=45.0');
+        assert.strictEqual(d.ads, 0);
+        assert.strictEqual(d.seconds, 0);
+        // DURATION as the first attribute must still match.
+        assert.strictEqual(win('#EXT-X-DATERANGE:DURATION=12.5,CLASS="twitch-stitched-ad"').ads, 1);
+    });
+
+    check('duration: a multi-ad pod takes the furthest declared end', () => {
+        const pod = [
+            '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",START-DATE="2026-01-01T00:00:00.000Z",DURATION=15.0',
+            '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",START-DATE="2026-01-01T00:00:15.000Z",DURATION=20.0'
+        ].join('\n');
+        const d = win(pod);
+        assert.strictEqual(d.ads, 2);
+        assert.strictEqual(Number(d.seconds.toFixed(1)), 35.0);
+        assert.strictEqual(d.endMs, Date.parse('2026-01-01T00:00:35.000Z'));
+    });
+
+    check('duration: tolerates junk and non-strings', () => {
+        for (const v of [null, undefined, 42, {}]) {
+            assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0 });
+        }
+        // A DURATION we cannot parse must not become NaN seconds.
+        const d = win('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=abc');
+        assert.strictEqual(d.seconds, 0);
+    });
+
+    check('edge: the playlist clock advances per poll, unlike X-SERVER-TIME', () => {
+        const edges = fx.mediaPolls.map((poll) => edge(poll));
+        for (const e of edges) { assert.ok(e > 0, 'no leading edge found in a poll'); }
+        assert.strictEqual(edges[0], Date.parse('2026-11-08T19:09:57.558Z'));
+        assert.strictEqual(edges[edges.length - 1], Date.parse('2026-11-08T19:10:07.558Z'));
+        for (let i = 1; i < edges.length; i++) {
+            assert.strictEqual(edges[i] - edges[i - 1], 2000, 'edge should advance one segment per poll');
+        }
+        // The reason this is not X-SERVER-TIME: that value is the pod's creation time and is
+        // identical in the first and last poll, so it cannot serve as a clock.
+        const sv = (poll) => (poll.match(/X-SERVER-TIME="([0-9.]+)"/) || [])[1];
+        assert.strictEqual(sv(fx.mediaPolls[0]), sv(fx.mediaPolls[fx.mediaPolls.length - 1]),
+            'fixture no longer demonstrates the static X-SERVER-TIME this choice rests on');
+    });
+
+    check('edge: tolerates a playlist with no PROGRAM-DATE-TIME', () => {
+        assert.strictEqual(edge('#EXTM3U\n#EXTINF:2.000,live\nx.ts'), 0);
+        for (const v of [null, undefined, 42]) { assert.strictEqual(edge(v), 0); }
+    });
+
+    check('tail: measured in the playlist time base, never Date.now()', () => {
         for (const f of VAFT) {
             const src = read(f);
-            const i = src.indexOf('const podInfo = declaredAds > 0');
-            assert.ok(i > 0, f + ': podInfo not found');
-            const expr = src.slice(i, src.indexOf("'s declared'", i) + 200);
-            assert.ok(expr.includes('declaredAds !== podLength'),
-                f + ': must qualify on any mismatch, not only when fewer ads are marked');
-            assert.ok(!/declaredAds < podLength/.test(expr),
-                f + ': a one-sided comparison leaves an inflated total unqualified');
+            // Scoped to the tail computation alone. The break duration beside it legitimately
+            // uses Date.now() (it measures from our detection), so a wider window would flag it.
+            const i = src.indexOf("let tailNote = '';");
+            assert.ok(i > 0, f + ': tail block not found');
+            const block = src.slice(i, src.indexOf("console.log('[AD DEBUG] Finished blocking ads", i));
+            assert.ok(block.includes("tail: ' + tailSec"), f + ': tail not reported');
+            assert.ok(block.includes("'s before declared ad end'"),
+                f + ': a break that ends before the declared ad end must say so, not print a '
+                  + 'negative "past"');
+            // Both sides of the subtraction can go negative, and the detect line was left with
+            // the bug two lines after the tail line was fixed.
+            assert.ok(block.includes("'s after it)'"),
+                f + ': detection landing after the declared end must say "after", not print a '
+                  + 'negative "before"');
+            assert.ok(block.includes('getPlaylistEdgeMs(textStr)'),
+                f + ': the tail must be measured from the playlist edge');
+            assert.ok(!block.includes('Date.now()'),
+                f + ': mixing Date.now() into the tail makes it clock-skew noise, not a measurement');
         }
     });
 
-    check('duration: rejects PLANNED-DURATION and non-numeric values', () => {
-        const src = read(VAFT[0]);
-        const rm = src.match(/const dm = dline\.match\((\/[^\n]+?\/)\);/);
-        assert.ok(rm, 'duration regex not found');
-        const re = new RegExp(rm[1].slice(1, -1));
-        // HLS defines PLANNED-DURATION on DATERANGE; matching it would report a scheduled
-        // window as the ad's length.
-        assert.strictEqual('#EXT-X-DATERANGE:ID="x",PLANNED-DURATION=45.0'.match(re), null,
-            'PLANNED-DURATION must not be read as the ad duration');
-        assert.ok('#EXT-X-DATERANGE:ID="x",DURATION=30.235'.match(re), 'DURATION should match');
-        assert.ok('#EXT-X-DATERANGE:DURATION=12.5'.match(re), 'DURATION as first attribute should match');
+    // Placement, not just presence. The first version of this change put the per-poll refresh in
+    // the break-TEARDOWN block — after IsShowingAd = false, alongside the counter resets — where
+    // it could never see a pod's later ads and was overwritten by the next detect. Every test
+    // passed. Nothing about the refresh's text was wrong; only where it sat.
+    check('tail: the declared end is refreshed per ad-laden poll, not at teardown', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const upd = src.indexOf('const declaredNow = getDeclaredAdWindow(textStr);');
+            const teardown = src.indexOf('streamInfo.IsShowingAd = false;');
+            const tail = src.indexOf("let tailNote = '';");
+            assert.ok(upd > 0, f + ': per-poll refresh not found');
+            assert.ok(tail > 0 && teardown > 0, f + ': tail or teardown markers not found');
+            assert.ok(upd < tail, f + ': the refresh must run before the tail is measured');
+            assert.ok(upd < teardown,
+                f + ': the refresh sits in the break-teardown block, where it cannot see a '
+                  + "pod's later ads and is overwritten by the next detect");
+            const ctx = src.slice(Math.max(0, upd - 500), upd);
+            assert.ok(ctx.includes('if (streamInfo.IsShowingAd) {'),
+                f + ': the refresh must be gated on an active break');
+        }
+    });
+
+    check('parity: both declared-window helpers are identical across the vaft files', () => {
+        for (const name of ['getDeclaredAdWindow', 'getPlaylistEdgeMs']) {
+            const texts = VAFT.map((f) => extractFunction(f, name));
+            for (let i = 1; i < texts.length; i++) {
+                assert.strictEqual(texts[i], texts[0], VAFT[i] + ': ' + name + ' diverged');
+            }
+        }
     });
 
     check('action: the no-player-action claim is conditional on there being none', () => {
@@ -1255,6 +1315,31 @@ function hiddenPageGuards() {
             assert.ok(!/wedgeHidden = document\.hidden/.test(src), f + ': wedge guard uses isDocumentHidden()');
             assert.ok(!/if \(!document\.hidden && playerBufferState\.position/.test(src),
                 f + ': position-jump guard uses isDocumentHidden()');
+        }
+    });
+}
+
+// CLAUDE.md states the createStreamInfo field counts. An unenforced number in documentation
+// rots: the vaft figure was 4 short and the video-swap-new figure 1 short by the time anyone
+// checked, and the vsn one had drifted before today. Either the number is enforced or it should
+// not be written down.
+function streamInfoFieldCounts() {
+    check('createStreamInfo: the field counts in CLAUDE.md are correct', () => {
+        const doc = read('CLAUDE.md');
+        const m = doc.match(/declares all fields up-front \((\d+) fields vaft, (\d+) fields video-swap-new/);
+        assert.ok(m, 'CLAUDE.md no longer states the field counts in the expected form');
+        const counted = (f) => (extractFunction(f, 'createStreamInfo')
+            .match(/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/gm) || []).length;
+        assert.strictEqual(counted(VAFT[0]), Number(m[1]),
+            'vaft createStreamInfo has ' + counted(VAFT[0]) + ' fields; CLAUDE.md says ' + m[1]);
+        assert.strictEqual(counted(VSN[0]), Number(m[2]),
+            'video-swap-new createStreamInfo has ' + counted(VSN[0]) + ' fields; CLAUDE.md says ' + m[2]);
+    });
+    check('createStreamInfo: the new tail fields exist in every vaft file', () => {
+        for (const f of VAFT) {
+            const t = extractFunction(f, 'createStreamInfo');
+            assert.ok(t.includes('AdDeclaredEndAt: 0'), f + ': AdDeclaredEndAt not declared up-front');
+            assert.ok(t.includes('AdDetectEdgeAt: 0'), f + ': AdDetectEdgeAt not declared up-front');
         }
     });
 }
@@ -1922,6 +2007,7 @@ asyncChecks.then(() => {
     playlistCapture();
     declaredAdDuration();
     hiddenPageGuards();
+    streamInfoFieldCounts();
     benchmarkGuard();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');

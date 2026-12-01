@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 119;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 120;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -199,6 +199,8 @@ twitch-videoad.js text/javascript
             LoggedOfflineTransition: false,// Detection diagnostic: set when m3u8 transitions to offline-shape mid-session.
             ConsecutiveTokenFetchFailures: 0,// Detection diagnostic: counter for consecutive failed access-token fetches across player types. Logged at threshold, reset on success.
             LoggedTokenFailureStreak: false,// Once-per-streak guard for the threshold log.
+            AdDeclaredEndAt: 0,// Furthest stitched-ad START-DATE + DURATION seen this break, in the playlist's time base
+            AdDetectEdgeAt: 0,// The playlist's leading edge when the break was detected, same time base
         };
     }
     function maskAsNative(fn, name) {
@@ -824,6 +826,52 @@ twitch-videoad.js text/javascript
             }
             return realFetch.apply(this, arguments);
         };
+    }
+    // Everything the stitched-ad DATERANGEs declare about this break, in the playlist's OWN time
+    // base. Twitch gives START-DATE and DURATION per stitched ad, so the ad's real end is known
+    // rather than guessed — the v68.5.33 log stopped inventing podLength * 30 using this, and the
+    // end timestamp makes the post-ad tail measurable.
+    //
+    // [,:]DURATION= on purpose: it keeps HLS's own PLANNED-DURATION= out, where the preceding
+    // character is '-'.
+    // Serialized into the worker blob — no outer-scope references.
+    function getDeclaredAdWindow(textStr) {
+        let seconds = 0;
+        let ads = 0;
+        let endMs = 0;
+        if (typeof textStr !== 'string') { return { seconds: 0, ads: 0, endMs: 0 }; }
+        for (const line of textStr.split('\n')) {
+            if (line.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
+            const dm = line.match(/[,:]DURATION=([0-9.]+)/);
+            if (!dm) { continue; }
+            const dv = parseFloat(dm[1]);
+            if (!Number.isFinite(dv) || dv <= 0) { continue; }
+            seconds += dv;
+            ads++;
+            const sm = line.match(/START-DATE="([^"]+)"/);
+            if (sm) {
+                const startMs = Date.parse(sm[1]);
+                if (Number.isFinite(startMs)) {
+                    endMs = Math.max(endMs, startMs + dv * 1000);
+                }
+            }
+        }
+        return { seconds: seconds, ads: ads, endMs: endMs };
+    }
+    // The playlist's leading edge in the same time base as START-DATE: the last
+    // #EXT-X-PROGRAM-DATE-TIME, which advances one segment per poll. Deliberately NOT the
+    // `timestamp` DATERANGE's X-SERVER-TIME — that is the pod's creation time and does not move
+    // between polls (identical in polls 1 and 6 of the captured fixture), so it cannot serve as a
+    // clock. And deliberately not Date.now(): this file already carries getServerTimeFromM3u8
+    // because client and server clocks disagree, so a measurement that mixes them is worthless.
+    // Serialized into the worker blob — no outer-scope references.
+    function getPlaylistEdgeMs(textStr) {
+        if (typeof textStr !== 'string') { return 0; }
+        const all = textStr.match(/#EXT-X-PROGRAM-DATE-TIME:(\S+)/g);
+        if (!all || !all.length) { return 0; }
+        const last = all[all.length - 1].slice('#EXT-X-PROGRAM-DATE-TIME:'.length);
+        const ms = Date.parse(last);
+        return Number.isFinite(ms) ? ms : 0;
     }
     function getServerTimeFromM3u8(encodingsM3u8) {
         if (V2API) {
@@ -1536,18 +1584,15 @@ twitch-videoad.js text/javascript
                 // assumption — which made every "break ran longer than expected" reading in a
                 // field log meaningless. Only the ads stitched so far carry a DATERANGE, so this
                 // is "declared so far" and not the pod total; the pod count is logged beside it.
-                let declaredSec = 0;
-                let declaredAds = 0;
-                for (const dline of textStr.split('\n')) {
-                    if (dline.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
-                    // [,:] on purpose: it keeps HLS's own PLANNED-DURATION= out, since the
-                    // character before DURATION there is '-'.
-                    const dm = dline.match(/[,:]DURATION=([0-9.]+)/);
-                    if (dm) {
-                        const dv = parseFloat(dm[1]);
-                        if (Number.isFinite(dv) && dv > 0) { declaredSec += dv; declaredAds++; }
-                    }
-                }
+                const declared = getDeclaredAdWindow(textStr);
+                const declaredSec = declared.seconds;
+                const declaredAds = declared.ads;
+                // Measured in the playlist's own time base, so the two ends of the subtraction
+                // share a clock. AdBreakStartedAt is Date.now() at DETECTION, which is already
+                // several seconds after the ad began (5.06s in the captured fixture), so the
+                // break duration alone cannot be compared against the declared length.
+                streamInfo.AdDeclaredEndAt = declared.endMs;
+                streamInfo.AdDetectEdgeAt = getPlaylistEdgeMs(textStr);
                 // Qualify on ANY mismatch, not just when fewer are marked than the pod declares.
                 // A media-playlist window can still carry the previous break's stitched-ad
                 // DATERANGE — likely on back-to-back breaks — and summing that into an
@@ -1566,6 +1611,15 @@ twitch-videoad.js text/javascript
             }
             // Spoof ad-completion every ad-laden poll (not just break-start). Multi-ad
             // pods surface one ad per poll; notifyAdComplete dedups via SpoofedAdIds.
+            // Every ad-laden poll, for the reason the spoof block below gives: a multi-ad pod
+            // surfaces one ad per poll. Keep the declared end at the furthest one seen, or a
+            // pod's tail would be measured against its first ad alone.
+            if (streamInfo.IsShowingAd) {
+                const declaredNow = getDeclaredAdWindow(textStr);
+                if (declaredNow.endMs > (streamInfo.AdDeclaredEndAt || 0)) {
+                    streamInfo.AdDeclaredEndAt = declaredNow.endMs;
+                }
+            }
             if (!DisableAdSpoofing) {
                 // Defer off the playlist critical path — synchronous matchAll + parse +
                 // JSON.stringify here delays the modified-m3u8 return to the player
@@ -2059,7 +2113,35 @@ twitch-videoad.js text/javascript
                     console.log('[AD DEBUG] Backup stream has no live segments — forcing immediate reload');
                 }
                 const adBreakDurationSec = streamInfo.AdBreakStartedAt ? ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) : '?';
-                console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's');
+                // The tail: how long past the ads' declared end we went on treating the stream as
+                // ad-laden. Both terms come from the playlist, so no client clock is involved.
+                // This is a measurement, NOT a control input — ending a break on a computed
+                // timestamp would re-open the premature-ad-end failure the 3-clean-poll rule
+                // exists to prevent, and would do it on the strength of an unverified guess about
+                // why the tail is as long as it is.
+                let tailNote = '';
+                const endEdge = getPlaylistEdgeMs(textStr);
+                if (streamInfo.AdDeclaredEndAt > 0 && endEdge > 0) {
+                    const tailSec = (endEdge - streamInfo.AdDeclaredEndAt) / 1000;
+                    // Phrase the sign rather than printing a negative "past": ending before the
+                    // declared end is a different fact from overrunning it, and "tail: -14.2s
+                    // past declared ad end" makes a reader work that out. A break can genuinely
+                    // end early — Twitch truncating a pod, or the no-live-segments escape.
+                    tailNote = tailSec >= 0
+                        ? ', tail: ' + tailSec.toFixed(1) + 's past declared ad end'
+                        : ', ended ' + (-tailSec).toFixed(1) + 's before declared ad end';
+                    if (streamInfo.AdDetectEdgeAt > 0) {
+                        // Same sign handling as above, for the same reason. Detection can land
+                        // after the declared end — a DATERANGE lingering from an earlier ad, or a
+                        // first ad-laden poll arriving late — and '(detected -3.0s before it)'
+                        // is the reader doing arithmetic the log should have done.
+                        const detectToEndSec = (streamInfo.AdDeclaredEndAt - streamInfo.AdDetectEdgeAt) / 1000;
+                        tailNote += detectToEndSec >= 0
+                            ? ' (detected ' + detectToEndSec.toFixed(1) + 's before it)'
+                            : ' (detected ' + (-detectToEndSec).toFixed(1) + 's after it)';
+                    }
+                }
+                console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote);
                 if (streamInfo.TotalAllStrippedPolls > 0) {
                     const reloadInfo = streamInfo.EarlyReloadAtPoll ? ', early reload at poll ' + streamInfo.EarlyReloadAtPoll : '';
                     const wallClockFreeze = streamInfo.FreezeStartedAt ? ((Date.now() - streamInfo.FreezeStartedAt) / 1000).toFixed(1) + 's wall-clock' : 'unknown';

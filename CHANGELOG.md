@@ -1,5 +1,32 @@
 ## Unreleased
 
+## v68.5.34 (2026-12-01)
+
+### Added
+- **The post-ad tail is now measured, not guessed.** Twitch declares `START-DATE` and `DURATION` on each stitched-ad DATERANGE, so the ads' real end is knowable. The break-end log now reports how far past it we went on treating the stream as ad-laden: `tail: 9.4s past declared ad end (detected 25.2s before it)`.
+
+  This is deliberately **a measurement and not a control input.** Ending a break on a computed timestamp would re-open the premature-ad-end failure the 3-consecutive-clean-polls rule exists to prevent — that threshold was raised 1 → 2 → 3 precisely because Twitch serves clean playlists mid-break — and it would do so on the strength of an unverified guess about *why* the tail is as long as it is. Measure first.
+
+  Three things had to be got right, and two of them invalidated earlier reasoning:
+  - **`duration` and `DURATION` do not share an origin.** `AdBreakStartedAt` is `Date.now()` at *detection*, and detection lags the ad's real start — by 5.06s in the captured fixture. So the "15.1s overshoot" computed from the v117 log by subtracting one from the other was wrong, and the tail is reported against the declared end instead.
+  - **The clock has to come from the playlist.** This file already carries `getServerTimeFromM3u8` because client and server clocks disagree, so a tail computed with `Date.now()` would be skew noise. A test fails if `Date.now()` appears in the tail computation.
+  - **`X-SERVER-TIME` is not a clock.** It is the pod's creation time and is *identical* in the first and last poll of the fixture. The leading edge comes from the last `#EXT-X-PROGRAM-DATE-TIME`, which advances exactly one segment per poll in the same time base as `START-DATE`. A test asserts both halves of that, including the staticness of `X-SERVER-TIME` the choice rests on.
+
+  `getDeclaredAdWindow()` replaces the inline scan added in v68.5.33, so there is one implementation, and it keeps the declared end current across a multi-ad pod — later ads' DATERANGEs only appear on later polls.
+
+  Re-review caught that refresh in the **wrong branch**: it had landed in the break-*teardown* block, after `IsShowingAd = false` and alongside the counter resets, where it could never see a pod's later ads and was overwritten by the next detect. It was dead code for its stated purpose. The cause was an anchor collision — `streamInfo.CleanPlaylistCount = 0;` appears twice, at 12-space indent in the per-poll ad-laden path and at 16-space in the teardown, and the patch matched the wrong one while still matching exactly once. The correct site is self-documenting: the block immediately after it reads *"Spoof ad-completion every ad-laden poll (not just break-start). Twitch discloses each ad's DATERANGE only as that ad starts, so multi-ad pods surface one ad per poll."*
+
+  **Every test passed the whole time it was misplaced**, because nothing about the refresh's text was wrong — only where it sat. There is now an assertion on placement (it must precede both the tail measurement and the teardown, and be gated on an active break), and moving it back into the teardown fails it.
+
+### Fixed (found verifying the above)
+- **A break that ends *before* the declared ad end now says so**, instead of printing `tail: -14.2s past declared ad end` and leaving the reader to work out the sign. It happens for real — Twitch truncating a pod, or the no-live-segments escape — and running the arithmetic end-to-end against the fixture is what surfaced it, since that capture stops mid-break and produced exactly that negative reading.
+- **Both sides of the subtraction handle their sign.** The fix above was applied to the tail and *not* to the detection offset two lines below it, which would have printed `(detected -3.0s before it)` when detection landed after the declared end — a DATERANGE lingering from an earlier ad, or a late first ad-laden poll. It now says "after". Fixing one of a pair and leaving its twin adjacent happened three times in this change alone; both lines are now asserted.
+- **CLAUDE.md's `createStreamInfo` field counts were wrong** — it claimed 51 vaft and 34 video-swap-new; the real figures are 55 and 35, and the video-swap-new number had already drifted before today. An unenforced number in documentation rots, so `test-shipped.js` now parses those counts out of CLAUDE.md and asserts them against the shipped functions. Adding a field fails the test until the line is updated, and both directions are mutation-checked.
+
+### Tests
+- Thirteen assertions, all mutation-checked: reading `X-SERVER-TIME` as the clock, computing the tail from `Date.now()`, taking the last declared end rather than the furthest, and widening the line guard to every `#EXT-X-DATERANGE` each fail. The tests now **call** the extracted helpers rather than scraping the guard string and regex out of the source with regexes of their own — the old form worked but tested archaeology, and it broke loudly the moment the code moved into a function, which is the right failure.
+- Both helpers are asserted byte-identical across all four vaft files.
+
 ## v68.5.33 (2026-12-01)
 
 ### Fixed

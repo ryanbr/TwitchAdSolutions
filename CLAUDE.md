@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.33/119, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 705.0.0/705, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.34/120, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 706.0.0/706, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -91,7 +91,7 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 
   Note this does **not** make the script reload-free while hidden: the stall path reaches `doTwitchPlayerTask` independently and has no visibility gate. It cannot false-fire when hidden (`positionFrozen` needs both `state.position` and `currentTime` unchanged, and both keep advancing), so a hidden reload from there means a genuine stall.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
-- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (51 fields vaft, 34 fields video-swap-new). Serialized into worker blob.
+- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (55 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
 
 ## GQL Request Matching
 
@@ -105,6 +105,14 @@ The CSAI line `const csaiType = ...` exists in **both** the fetch and XHR hooks.
 
 All logs use `[AD DEBUG]` prefix. Logs in `.toString()` functions must use `console.log` directly. Some logs are deduped (once per ad break or once per page load) to prevent console spam.
 
+**Timing measurements must stay in one clock, and it must be the playlist's.** `getDeclaredAdWindow()` reads `START-DATE` + `DURATION` from the stitched-ad DATERANGEs (the ads' real end), and `getPlaylistEdgeMs()` reads the last `#EXT-X-PROGRAM-DATE-TIME` (the playlist's leading edge, advancing one segment per poll). Both are in Twitch's time base, which is the only way the subtraction means anything — `getServerTimeFromM3u8` exists in this file precisely because client and server clocks disagree. Do **not** use `X-SERVER-TIME` as a clock: it is the pod's creation time and does not move between polls. And note `AdBreakStartedAt` is `Date.now()` at *detection*, which lags the ad's real start (5.06s in the captured fixture), so the logged break `duration` cannot be subtracted from the declared `DURATION`.
+
+Note `streamInfo.CleanPlaylistCount = 0;` appears **twice** — at 12-space indent in the per-poll ad-laden path and at 16-space in the break teardown. A patch anchored on it can match exactly once and still pick the wrong branch, which is how v68.5.34's per-poll refresh first landed in the teardown where it was dead code. Anchor on `if (!DisableAdSpoofing) {` for the per-poll ad-laden path; it is a code line, so it survives the uBlock variants' comment trimming.
+
+The tail is **reported, not acted on** (v68.5.34). Ending a break on a computed timestamp would re-open the premature-ad-end failure the 3-clean-poll rule exists to prevent; that threshold went 1 → 2 → 3 because Twitch serves clean playlists mid-break. Measure before changing control flow.
+
+**When a logged quantity can go negative, phrase the sign; do not print a negative.** `tail: -14.2s past declared ad end` and `(detected -3.0s before it)` both make the reader do arithmetic the log should have done, and both are real: a break can end before the declared ad end (Twitch truncating a pod, the no-live-segments escape) and detection can land after it (a lingering DATERANGE, a late first poll). Fixing one of a pair while leaving its twin two lines away happened repeatedly in v68.5.34 — check the sibling.
+
 **A log line must not state more than it knows.** The ad-detected line printed `podLength * 30` as an "expected" duration, which read as ground truth and made every expected-vs-actual comparison in a field log meaningless; Twitch declares the real length on the stitched-ad DATERANGE (`DURATION=`), one attribute from the number being invented (v68.5.33). The CSAI-only line said "clearing backup without player action" one statement before a hard reload. Both were cosmetic in the code and expensive in diagnosis.
 
 Prefer **counter-based** dedupe (first, then every Nth, with the running total) over a time window for anything that can recur indefinitely. A time window silently becomes a permanent trickle if the condition lasts longer than assumed — which is what happened to the `twitch-maf-ad` line, whose 30s window was written believing the marker only appears for an ad slot's duration (field logs show minutes, outside breaks included). `tests/test-shipped.js` asserts that 120 removals produce 3 lines rather than a per-interval drip.
@@ -115,7 +123,7 @@ Upstream attribution (TTV-AB versions, issue numbers) belongs in **comments, not
 
 `npx acorn --ecma2022 file.js` (skip line 1 for uBlock files: `tail -n +2 file.js | npx acorn --ecma2022`). GitHub Actions validates on push/PR.
 
-Two test suites run in CI alongside that, both dependency-free (`node tests/<file>`, ~0.08s for both):
+Two test suites run in CI alongside that, both dependency-free (`node tests/<file>`, well under a second together — about 0.3s at the time of writing, having been ~0.08s before the shipped-source evaluations and the captured fixture. Deliberately not a precise figure: it is machine-dependent, so it cannot be enforced the way the `createStreamInfo` field counts are, and an unenforceable number stated precisely just rots):
 - `tests/test.js` — the older suite. Keeps its **own copies** of the functions under test, so a copy can drift from the script that ships. It no longer has a perf harness of its own: `benchmark.js` measures the shipped code now.
 - `tests/benchmark.js` — the perf harness. It loads the shipped functions through `extract.js`'s shared `workerScope()`, so it cannot drift; it previously kept its own copy and spent 65 versions measuring a function that no longer existed. The `pixeltris` side is a frozen copy on purpose (upstream is archived). Current: the full ad cycle is ~8.8µs per poll, 1.37x the baseline — tens of microseconds per second in practice, so the hot path is not worth optimising. `test-shipped.js` asserts the harness still extracts rather than copies.
 - `tests/test-shipped.js` — loads function text out of the real scripts via `tests/extract.js` (slices `    function NAME(` through the first `    }`), so it cannot pass against a stale copy. Also asserts the helpers ported verbatim stay byte-identical across all four vaft files, and guards `test.js`'s copied `AdSignifiers` against `declareOptions`. Add tests for new helpers here, not to the copies.
