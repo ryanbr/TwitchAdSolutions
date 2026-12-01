@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      682.0.0
+// @version      683.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 682;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 683;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -355,6 +355,7 @@
                     ${stripAdSegments.toString()}
                     ${videoCodecFamily.toString()}
                     ${getStreamUrlForResolution.toString()}
+                    ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
@@ -642,9 +643,27 @@
                                 const encodingsM3u8 = await response.text();
                                 const serverTime = getServerTimeFromM3u8(encodingsM3u8);
                                 let streamInfo = StreamInfos[channelName];
-                                if (streamInfo != null && streamInfo.EncodingsM3U8 != null && (await realFetch(streamInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)?.[0])).status !== 200) {
-                                    // The cached encodings are dead (the stream probably restarted)
-                                    streamInfo = null;
+                                if (streamInfo != null && streamInfo.EncodingsM3U8 != null) {
+                                    // Timeout AND a local catch. This probe runs on every master-playlist
+                                    // request and sits inside processAfter, an async function invoked with
+                                    // no catch — an unhandled rejection here leaves the master Promise
+                                    // unsettled and hangs the player's m3u8 fetch rather than failing it.
+                                    // A timeout is treated as the non-200 it replaces: no answer means
+                                    // assume the cached encodings are dead and rebuild from this master.
+                                    let cachedEncodingsAlive = false;
+                                    try {
+                                        const probeUrl = streamInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)?.[0];
+                                        const probeResponse = await fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe');
+                                        cachedEncodingsAlive = probeResponse.status === 200;
+                                        // Only the status is wanted, so release the body stream rather than leave a full
+                                        // master playlist unconsumed on every master request — an unread body is held
+                                        // until GC and keeps its connection from being reused.
+                                        try { probeResponse.body?.cancel()?.catch?.(() => {}); } catch {}
+                                    } catch {}
+                                    if (!cachedEncodingsAlive) {
+                                        // The cached encodings are dead (the stream probably restarted)
+                                        streamInfo = null;
+                                    }
                                 }
                                 if (streamInfo == null || streamInfo.EncodingsM3U8 == null) {
                                     console.log('[AD DEBUG] New stream session — channel: ' + channelName + ', API: ' + (V2API ? 'v2' : 'v1'));
@@ -1124,6 +1143,31 @@
     // Detection is unaffected: hasAdTags() runs on the fetched text inside processM3U8, before
     // this. Mirrors GosuDRM/TTV-AB 28.0.0 (GosuDRM/TTV-AB#108).
     // Serialized into the worker blob — must not reference outer-scope variables.
+    // AbortController timeout for the worker's own m3u8 fetches. Without one they fall back to the
+    // browser default, which for fetch() is effectively unbounded, so a single hung Twitch response
+    // blocks the backup-search iteration and with it the whole ad break. 8s mirrors TTV-AB 23.0.2
+    // ("give up on a backup source that does not answer within 8 seconds, cancel its requests, and
+    // check the next source"). The abort surfaces as an AbortError, which the call sites' existing
+    // catch paths already handle as a failed source and move past.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    async function fetchWithTimeout(realFetch, url, timeoutMs, label) {
+        // Explicit, rather than letting fetch() resolve the string "undefined" against the origin:
+        // both call sites below derive their URL from a regex match or a lookup that can come back empty.
+        if (!url) { throw new Error(label + ': no URL to fetch'); }
+        const controller = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch {} }, timeoutMs);
+        try {
+            return await realFetch(url, { signal: controller.signal });
+        } catch (err) {
+            if (timedOut) {
+                console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source (mirrors TTV-AB 23.0.2)');
+            }
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
     function removeClientSideAdSlotMarkers(textStr) {
         if (typeof textStr !== 'string' || !textStr.includes('twitch-maf-ad')) { return textStr; }
         // Media playlists only. A master playlist carries STREAM-INF and no EXTINF, and its
@@ -1537,7 +1581,7 @@
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
-                                const encodingsM3u8Response = await realFetch(urlInfo.href);
+                                const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + realPlayerType + ')');
                                 if (encodingsM3u8Response.status === 200) {
                                     encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType] = await encodingsM3u8Response.text();
                                     streamInfo.ConsecutiveTokenFetchFailures = 0;
@@ -1569,7 +1613,7 @@
                     if (encodingsM3u8) {
                         try {
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo);
-                            const streamM3u8Response = await realFetch(streamM3u8Url);
+                            const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = await streamM3u8Response.text();
                                 if (m3u8Text) {

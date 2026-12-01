@@ -1,5 +1,18 @@
 ## Unreleased
 
+## v68.5.11 / video-swap-new 1.89 (2026-12-01)
+
+### Fixed
+- **A hung Twitch request no longer holds an ad break open** — the worker's own m3u8 fetches had no timeout, so they fell back to the browser default, which for `fetch()` is effectively unbounded. One slow response blocked the backup-search iteration and with it the whole break; the 5s `AbortController` we already had covers only the main-thread GQL bridge, so tokens were bounded while every playlist fetch was not. A shared `fetchWithTimeout()` now bounds them at 8s, mirroring TTV-AB 23.0.2 ("give up on a backup source that does not answer within 8 seconds, cancel its requests, and check the next source"). In vaft that is the cached-encodings probe on the master path, the Usher fetch per candidate player type and the backup variant fetch; in video-swap-new, those plus the cached-backup shortcut, the ad-end main-stream poll and the session-setup variant probe. The abort surfaces as an `AbortError` which the backup-search call sites' existing catch paths already treat as a failed source. Each site's label names itself in the log, with the player type where there is one.
+- **Three of those fetches could hang the playlist response rather than fail it** — the cached-encodings probe (both scripts), and video-swap-new's cached-backup shortcut, ad-end poll and session-setup probe, all sit inside an `async` function or Promise executor that nothing catches, so a rejection left the m3u8 Promise unsettled. Each now has a local catch with a defined fallback: the probe treats no answer as the non-200 it replaces and rebuilds the session, the shortcut falls through to the full backup search, the ad-end poll skips that one refresh and retries ~2s later, and the setup probe falls through to the normal resolve instead of a pass-through that needs a real response. Adding the timeout without these would have converted a slow request into a stuck one.
+
+### Not changed
+- video-swap-new's two `realFetch(url, options)` calls on the master path re-issue the player's own request. Bounding them means merging a signal into caller-supplied options and inventing a response to hand back on timeout, which is a behavioural decision rather than a timeout; they are left alone deliberately.
+
+### video-swap-new 1.88 / testing 622
+- **`twitch-maf-ad` DATERANGE removal ported from vaft v68.5.9** — same change, same reason: the marker is already in `AD_SIGNIFIERS`, so the break was detected and the ad video blocked, but the line still reached Twitch's player, which shrank the stream into a corner beside a blank ad area for the ad's duration. `removeClientSideAdSlotMarkers()` is serialized into the worker blob and wraps the media-playlist response at the single `processM3U8` call site; it matches on the `CLASS` attribute and only in playlists carrying `#EXTINF:` segments, so a master playlist's session-metadata DATERANGEs survive. The helper is copied verbatim from `vaft.user.js` (only the signifier constant's name differs in the comment) so the two cannot drift. Mirrors TTV-AB 28.0.0 (GosuDRM/TTV-AB#108).
+- The other two items from that TTV-AB review do not apply here: the offline guard protects buffer-monitor reload budgets and video-swap-new has no buffer monitor, and the separate-`<video>` ad guard it extends is vaft-only.
+
 ## v68.5.10 (2026-12-01)
 
 ### Fixed

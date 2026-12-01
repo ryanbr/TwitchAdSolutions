@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 621;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 623;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -239,6 +239,8 @@ twitch-videoad.js text/javascript
                     ${hasAdTags.toString()}
                     ${getMatchedAdSignifiers.toString()}
                     ${stripAdSegments.toString()}
+                    ${fetchWithTimeout.toString()}
+                    ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
@@ -446,11 +448,17 @@ twitch-videoad.js text/javascript
             return textStr;
         }
         if (streamInfo.BackupEncodings && !streamInfo.BackupEncodings.includes(url)) {
-            const streamM3u8Url = getStreamUrlForResolution(streamInfo.BackupEncodings, resolutionInfo);
-            const streamM3u8Response = await realFetch(streamM3u8Url);
-            if (streamM3u8Response.status === 200) {
-                return await streamM3u8Response.text();
-            }
+            // Local catch as well as the timeout: this sits outside the search loop's try, and the
+            // caller chain (processM3U8 -> processAfter) has none either, so a throw would leave the
+            // m3u8 Promise unsettled. Falling through to the search below is the right answer for a
+            // cached backup that will not answer.
+            try {
+                const streamM3u8Url = getStreamUrlForResolution(streamInfo.BackupEncodings, resolutionInfo);
+                const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Cached backup variant fetch');
+                if (streamM3u8Response.status === 200) {
+                    return await streamM3u8Response.text();
+                }
+            } catch {}
         }
         const backupSearchStart = Date.now();
         let backupPlayerTypeInfo = '';
@@ -489,7 +497,7 @@ twitch-videoad.js text/javascript
                         const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                         urlInfo.searchParams.set('sig', spat.signature);
                         urlInfo.searchParams.set('token', spat.value);
-                        const encodingsM3u8Response = await realFetch(urlInfo.href);
+                        const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + playerType + ')');
                         if (encodingsM3u8Response != null && encodingsM3u8Response.status !== 200) {
                             console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + playerType);
                         }
@@ -498,7 +506,7 @@ twitch-videoad.js text/javascript
                             streamInfo.LoggedTokenFailureStreak = false;
                             let encodingsM3u8 = await encodingsM3u8Response.text();
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, resolutionInfo);
-                            const streamM3u8Response = await realFetch(streamM3u8Url);
+                            const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status === 200) {
                                 const backTextStr = await streamM3u8Response.text();
                                 if ((!hasAdTags(backTextStr) && (SimulatedAdsDepth == 0 || i >= SimulatedAdsDepth - 1)) || i >= playerTypes.length - 1) {
@@ -775,8 +783,13 @@ twitch-videoad.js text/javascript
         }
         if (streamInfo.BackupEncodings) {
             const streamM3u8Url = streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0];
-            const streamM3u8Response = await realFetch(streamM3u8Url);
-            if (streamM3u8Response.status == 200) {
+            // Timeout, and null rather than a throw on failure: this ad-end poll runs on every
+            // playlist refresh while a backup is serving, outside any catch and with none in the
+            // caller chain — a hung fetch would block break-end detection and leave the stream on
+            // the backup. Skipping one poll is harmless; the next refresh retries in ~2s.
+            let streamM3u8Response = null;
+            try { streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Ad-end main-stream poll'); } catch {}
+            if (streamM3u8Response && streamM3u8Response.status == 200) {
                 const streamM3u8 = await streamM3u8Response.text();
                 if (streamM3u8 != null) {
                     if (!hasAdTags(streamM3u8) && SimulatedAdsDepth == 0) {
@@ -894,7 +907,7 @@ twitch-videoad.js text/javascript
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
                             if (response.status === 200) {
-                                const str = await processM3U8(url, await response.text(), realFetch);
+                                const str = removeClientSideAdSlotMarkers(await processM3U8(url, await response.text(), realFetch));
                                 resolve(new Response(str, {
                                     status: response.status,
                                     statusText: response.statusText,
@@ -926,9 +939,25 @@ twitch-videoad.js text/javascript
                         // - First m3u8 request is the m3u8 with the video encodings (360p,480p,720p,etc).
                         // - Second m3u8 request is the m3u8 for the given encoding obtained in the first request. At this point we will know if there's ads.
                         let streamInfo = StreamInfos[channelName];
-                        if (streamInfo != null && streamInfo.Encodings != null && (await realFetch(streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0])).status !== 200) {
-                            // The cached encodings are dead (the stream probably restarted)
-                            streamInfo = null;
+                        if (streamInfo != null && streamInfo.Encodings != null) {
+                            // Timeout AND a local catch: this probe runs on every master-playlist
+                            // request inside a Promise executor with no catch, so an unhandled
+                            // rejection would hang the player's m3u8 fetch instead of failing it.
+                            // A timeout is treated as the non-200 it replaces.
+                            let cachedEncodingsAlive = false;
+                            try {
+                                const probeUrl = streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0];
+                                const probeResponse = await fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe');
+                                cachedEncodingsAlive = probeResponse.status === 200;
+                                // Only the status is wanted, so release the body stream rather than leave a full
+                                // master playlist unconsumed on every master request — an unread body is held
+                                // until GC and keeps its connection from being reused.
+                                try { probeResponse.body?.cancel()?.catch?.(() => {}); } catch {}
+                            } catch {}
+                            if (!cachedEncodingsAlive) {
+                                // The cached encodings are dead (the stream probably restarted)
+                                streamInfo = null;
+                            }
                         }
                         let serverTime = null;
                         if (streamInfo == null || streamInfo.Encodings == null) {
@@ -940,13 +969,18 @@ twitch-videoad.js text/javascript
                                 setStreamInfoUrls(streamInfo, encodingsM3u8);
                                 serverTime = getServerTimeFromM3u8(encodingsM3u8);
                                 const resolutionInfo = streamInfo.Urls.values().next().value;
-                                const streamM3u8Response = await realFetch(resolutionInfo.Url);
-                                if (streamM3u8Response.status == 200) {
+                                // Timeout, null on failure: same uncaught Promise executor as the
+                                // probe above. With no response there is nothing to hand back, so a
+                                // timeout falls through to the normal resolve below instead of the
+                                // pass-through, which still needs a real response to pass through.
+                                let streamM3u8Response = null;
+                                try { streamM3u8Response = await fetchWithTimeout(realFetch, resolutionInfo.Url, 8000, 'Session-setup variant probe'); } catch {}
+                                if (streamM3u8Response && streamM3u8Response.status == 200) {
                                     const streamM3u8 = await streamM3u8Response.text();
                                     if (hasAdTags(streamM3u8) || SimulatedAdsDepth > 0) {
                                         await onFoundAd(streamInfo, streamM3u8, false, realFetch, resolutionInfo.Url, resolutionInfo);
                                     }
-                                } else {
+                                } else if (streamM3u8Response) {
                                     resolve(streamM3u8Response);
                                     return;
                                 }
@@ -982,6 +1016,61 @@ twitch-videoad.js text/javascript
             return newServerTime ? encodingsM3u8.replace(/(#EXT-X-SESSION-DATA:DATA-ID="SERVER-TIME",VALUE=")[^"]+(")/, `$1${newServerTime}$2`) : encodingsM3u8;
         }
         return newServerTime ? encodingsM3u8.replace(/(SERVER-TIME=")[0-9.]+"/, `SERVER-TIME="${newServerTime}"`) : encodingsM3u8;
+    }
+    // Twitch cues the ad format that shrinks the stream into a corner beside a blank ad area
+    // from a #EXT-X-DATERANGE with CLASS="twitch-maf-ad" in the live media playlist. We already
+    // list that marker in AD_SIGNIFIERS, so the break is detected either way — but the line also
+    // reaches Twitch's player, which shrinks the stream for the ad's duration even though the ad
+    // video itself is blocked. Drop just those lines from the media playlist handed back.
+    // Detection is unaffected: hasAdTags() runs on the fetched text inside processM3U8, before
+    // this. Mirrors GosuDRM/TTV-AB 28.0.0 (GosuDRM/TTV-AB#108).
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    // AbortController timeout for the worker's own m3u8 fetches. Without one they fall back to the
+    // browser default, which for fetch() is effectively unbounded, so a single hung Twitch response
+    // blocks the backup-search iteration and with it the whole ad break. 8s mirrors TTV-AB 23.0.2
+    // ("give up on a backup source that does not answer within 8 seconds, cancel its requests, and
+    // check the next source"). The abort surfaces as an AbortError, which the call sites' existing
+    // catch paths already handle as a failed source and move past.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    async function fetchWithTimeout(realFetch, url, timeoutMs, label) {
+        // Explicit, rather than letting fetch() resolve the string "undefined" against the origin:
+        // both call sites below derive their URL from a regex match or a lookup that can come back empty.
+        if (!url) { throw new Error(label + ': no URL to fetch'); }
+        const controller = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch {} }, timeoutMs);
+        try {
+            return await realFetch(url, { signal: controller.signal });
+        } catch (err) {
+            if (timedOut) {
+                console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source (mirrors TTV-AB 23.0.2)');
+            }
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    function removeClientSideAdSlotMarkers(textStr) {
+        if (typeof textStr !== 'string' || !textStr.includes('twitch-maf-ad')) { return textStr; }
+        // Media playlists only. A master playlist carries STREAM-INF and no EXTINF, and its
+        // DATERANGE lines (session metadata) must survive untouched.
+        if (!textStr.includes('#EXTINF:') || textStr.includes('#EXT-X-STREAM-INF')) { return textStr; }
+        let removed = 0;
+        const out = textStr.replace(/^#EXT-X-DATERANGE:[^\r\n]*(?:\r?\n|$)/gm, (line) => {
+            if (line.indexOf('CLASS="twitch-maf-ad"') === -1) { return line; }
+            removed++;
+            return '';
+        });
+        if (removed > 0) {
+            // Deduped to once per 30s: the marker is re-served on every poll for the slot's
+            // duration. Function property, not an outer-scope variable — this runs in the worker.
+            const now = Date.now();
+            if (!removeClientSideAdSlotMarkers.lastLoggedAt || now - removeClientSideAdSlotMarkers.lastLoggedAt > 30000) {
+                removeClientSideAdSlotMarkers.lastLoggedAt = now;
+                console.log('[AD DEBUG] Removed ' + removed + ' twitch-maf-ad DATERANGE marker(s) from the media playlist — stops Twitch shrinking the stream into a corner beside a blank ad area (mirrors TTV-AB 28.0.0 / TTV-AB#108)');
+            }
+        }
+        return out;
     }
     function getStreamUrlForResolution(encodingsM3u8, resolutionInfo) {
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
