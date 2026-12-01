@@ -39,7 +39,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.36/122, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 708.0.0/708, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.37/123, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 709.0.0/709, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -116,6 +116,8 @@ Note `streamInfo.CleanPlaylistCount = 0;` appears **twice** — at 12-space inde
 The tail is **reported, not acted on** (v68.5.34). Ending a break on a computed timestamp would re-open the premature-ad-end failure the 3-clean-poll rule exists to prevent; that threshold went 1 → 2 → 3 because Twitch serves clean playlists mid-break. Measure before changing control flow.
 
 **When a logged quantity can go negative, phrase the sign; do not print a negative.** `tail: -14.2s past declared ad end` and `(detected -3.0s before it)` both make the reader do arithmetic the log should have done, and both are real: a break can end before the declared ad end (Twitch truncating a pod, the no-live-segments escape) and detection can land after it (a lingering DATERANGE, a late first poll). Fixing one of a pair while leaving its twin two lines away happened repeatedly in v68.5.34 — check the sibling.
+
+**A bare `catch {}` around a diagnostic turns a missing function into silence.** The capture call swallowed everything, so v68.5.35's missing blob entry presented only as `Nothing captured` — no error, no hint. Report once and name the failure; the same applies to any opt-in path whose only user-visible signal is an absence. For the same reason, a flag set to an unexpected value is reported rather than ignored: `=== 'true'` stays the comparison, but a key set to anything else now says so.
 
 **A log line must not state more than it knows.** The ad-detected line printed `podLength * 30` as an "expected" duration, which read as ground truth and made every expected-vs-actual comparison in a field log meaningless; Twitch declares the real length on the stitched-ad DATERANGE (`DURATION=`), one attribute from the number being invented (v68.5.33). The CSAI-only line said "clearing backup without player action" one statement before a hard reload. Both were cosmetic in the code and expensive in diagnosis.
 

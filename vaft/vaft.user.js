@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.36
+// @version      68.5.37
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 122;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 123;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -73,6 +73,7 @@
         scope.CaptureRecentClean = [];// Ring of the last few clean polls, flushed when a break starts
         scope.CaptureCleanContext = 3;// Clean polls to keep before a break
         scope.CaptureTrailing = 0;// Clean polls still to post after the last ad-laden one
+        scope.CaptureFailed = false;// Once-per-session guard for the capture-failure log
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
         // inside the per-line strip loop don't recompile on every iteration — for
@@ -696,7 +697,19 @@
                                 const rawText = await response.text();
                                 const processedText = removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch));
                                 if (CapturePlaylists) {
-                                    try { capturePlaylistPoll(url, rawText, processedText); } catch {}
+                                    // Report a failure once instead of swallowing it. A bare
+                                    // `catch {}` here is exactly how v68.5.35's missing blob entry
+                                    // stayed invisible: capturePlaylistPoll threw ReferenceError on
+                                    // every poll and the only symptom was "Nothing captured", with
+                                    // no indication that anything had gone wrong at all.
+                                    try {
+                                        capturePlaylistPoll(url, rawText, processedText);
+                                    } catch (err) {
+                                        if (!CaptureFailed) {
+                                            CaptureFailed = true;
+                                            console.log('[AD DEBUG] Playlist capture FAILED — ' + (err && err.message ? err.message : err) + ' (capture is off for this session; the rest of the script is unaffected)');
+                                        }
+                                    }
                                 }
                                 resolve(new Response(processedText));
                             } else {
@@ -4022,9 +4035,16 @@
         try {
             // Diagnostic only, for building test fixtures. Opt-in, and the capture is redacted in
             // the worker before it reaches this scope.
-            if (localStorage.getItem('twitchAdSolutions_capturePlaylists') === 'true') {
+            const lsCapture = localStorage.getItem('twitchAdSolutions_capturePlaylists');
+            if (lsCapture === 'true') {
                 CapturePlaylists = true;
-                console.log('[AD DEBUG] Playlist capture ENABLED (twitchAdSolutions_capturePlaylists) — up to ' + CaptureMaxPolls + ' polls will be kept in window.__tasCapture');
+                console.log('[AD DEBUG] Playlist capture ENABLED (twitchAdSolutions_capturePlaylists) — polls around the next ad break will be kept in window.__tasCapture');
+            } else if (lsCapture !== null) {
+                // Set but not to the exact string 'true'. The common cause is typing "true" WITH
+                // quote marks into the DevTools value cell, which stores six characters. Silently
+                // ignoring it leaves the user watching a whole ad break for nothing and then
+                // reading "Nothing captured", with no hint that the value is the problem.
+                console.log('[AD DEBUG] twitchAdSolutions_capturePlaylists is set to ' + JSON.stringify(lsCapture) + ' — capture stays OFF; it must be the exact string true. Use localStorage.setItem(\'twitchAdSolutions_capturePlaylists\', \'true\') rather than typing it into the DevTools value cell, which keeps the quote marks.');
             }
         } catch {}
         const lsFastAutoplay = localStorage.getItem('twitchAdSolutions_fastAutoplayFirstTry');

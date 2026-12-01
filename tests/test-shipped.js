@@ -1052,6 +1052,37 @@ function playlistCapture() {
     const redact = load([extractFunction(VAFT[0], 'redactPlaylistForCapture')],
                         ['redactPlaylistForCapture'], QUIET).redactPlaylistForCapture;
 
+    // A bare catch around the capture call is how v68.5.35's missing blob entry stayed invisible:
+    // it threw on every poll and the only symptom was "Nothing captured".
+    // A flag set to the wrong value must say so. The exact-string comparison is correct, but
+    // silently ignoring '"true"' costs the user a whole ad break and tells them nothing.
+    check('capture: a wrong flag value is reported, not ignored', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf("localStorage.getItem('twitchAdSolutions_capturePlaylists')");
+            assert.ok(i > 0, f + ': capture flag read not found');
+            const block = src.slice(i, i + 1400);
+            assert.ok(block.includes("=== 'true'"), f + ': must still require the exact string');
+            assert.ok(block.includes('!== null'),
+                f + ': a key set to something else must be reported, not ignored');
+            assert.ok(block.includes('DevTools value cell'),
+                f + ': the message should name the usual cause');
+        }
+    });
+
+    check('capture: a capture failure is reported, not swallowed', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const i = src.indexOf('capturePlaylistPoll(url, rawText, processedText);');
+            assert.ok(i > 0, f + ': capture call site not found');
+            const block = src.slice(i - 200, i + 700);
+            assert.ok(!/catch \{\}/.test(block), f + ': the capture call must not swallow errors');
+            assert.ok(block.includes('Playlist capture FAILED'),
+                f + ': a capture failure must be logged');
+            assert.ok(block.includes('CaptureFailed'), f + ': the failure log must be deduped');
+        }
+    });
+
     check('capture: the flag is off by default in every vaft file', () => {
         for (const f of VAFT) {
             const src = read(f);

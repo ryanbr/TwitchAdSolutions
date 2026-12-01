@@ -1,5 +1,13 @@
 ## Unreleased
 
+## v68.5.37 (2026-12-02)
+
+### Fixed
+- **Capture failures are no longer swallowed.** The call site was `try { capturePlaylistPoll(...) } catch {}`, which is precisely how v68.5.35's missing worker-blob entry stayed invisible: it threw `ReferenceError` on every poll and the only symptom was `Nothing captured`, with nothing to suggest anything had gone wrong. It now reports the error once per session and says the rest of the script is unaffected.
+- **A capture flag set to the wrong value is reported.** `=== 'true'` is the right comparison, but silently ignoring any other value costs the user a whole ad break and tells them nothing. If the key exists and is not exactly `true`, the script now says so and names the usual cause.
+
+Both are hardening found while diagnosing a report of `tasCaptureFixture()` returning `null` with the flag correctly set on v68.5.36. Neither is a diagnosis of that: the path reads correct end to end — flag read before the `Config:` log, which the field logs show preceding `Worker intercepted`; `CapturePlaylists = ${CapturePlaylists};` injected at the blob; all five capture functions serialized as of v68.5.36 — and the fault has not been located yet. `window.CapturePlaylists` in the console splits it: `true` means the main thread read the flag and the fault is worker-side.
+
 ## v68.5.36 (2026-12-02)
 
 ### Fixed
