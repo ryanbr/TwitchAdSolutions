@@ -207,12 +207,16 @@ CSAI arm covers a window of polls around each ad request, so a break whose ad re
 than that window is captured in patches; the poll cap can also truncate one mid-break. A gapped
 capture is still useful as a record, but do not commit it as a sequence.
 
-Two things to fix by hand before committing a fixture:
+Three things to fix by hand before committing a fixture:
 
 - **`description`** is a placeholder. Say what it is: roll type, logged in or out, pod length, and
   what makes it worth keeping.
 - **`expect`** records what the script *did* on that run, not what it *should* do. Review it. If the
   run was buggy, committing it as-is locks the bug in as the expectation.
+- **`capturedAt`**, but only when built from raw `.m3u8` files — those carry no timestamp, so it
+  falls back to the day the tool ran, which is the day you *built* the fixture, not the day you
+  captured it. Set it to the capture date. A HAR timestamps its entries, so `--har` gets this
+  right on its own and needs no edit.
 
 **The in-page flag does not capture the master playlist**, so a fixture built from it carries the media playlists only and cannot exercise backup variant selection — `getStreamUrlForResolution`, the codec-family tiering, or the `VIDEO`-group name matching. Use `tools/fixture-from-polls.js` with a HAR, or pass `--master`, to get one; the bundled fixture's was added by hand before the tool existed.
 
