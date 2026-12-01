@@ -23,7 +23,17 @@ Two more found on re-review, both in input handling:
 - **The HAR prefilter matched on the URL only**, so a playlist served from a path without `.m3u8` was dropped before its body was ever looked at — and the master, the hardest input to obtain and the one the in-page flag can never give us, is exactly what would go missing. It now also accepts `content.mimeType` matching `mpegurl`. The prefilter cannot simply be removed: a HAR holding base64 video segments would mean decoding hundreds of megabytes to test each body for `#EXTINF:`.
 - **`capturedAt` recorded the date the tool ran, not the date of the capture.** Build a fixture a week after capturing it and the fixture claimed the wrong day — and the bundled fixture's own filename shows this field is meant to be the capture date. A HAR timestamps its entries, so it now dates from the first poll, falling back to today only for raw files, which carry no timestamp.
 
-477 assertions, up from 464.
+Three more found on re-review, two of them in the tool's own plumbing rather than its logic:
+
+- **Output was silently truncated through a pipe.** `process.exit()` discards unflushed asynchronous writes, so a fixture larger than the 64KB pipe buffer — which is any real break — came out cut off mid-JSON **with exit code 0**. `node tools/... > file` hid it completely, because file writes are synchronous; `| jq` or a pipe into anything else produced a corrupt fixture and no error. Measured at exactly 65536 bytes of a 129246-byte fixture. Now sets `process.exitCode` and lets Node flush.
+
+  The first test written for this **passed with the bug present**: `execFileSync` drains its pipe synchronously, so the write never blocks. The guard that actually bites is a source assertion; the functional check uses a real shell pipeline and is kept for what it does prove, not relied on. Three harness defects of this kind are already recorded above — this is the fourth, and the lesson holds: a green test is a claim to be tested.
+
+- **An oversized HAR failed with an opaque V8 string-length error.** A HAR is read whole and parsed, so it is bounded at ~537MB, and ten minutes of waiting for a midroll at source quality exceeds that — the exact workflow `DEBUG.md` recommends. It is now refused with the size, the ceiling, and the two remedies (clear the Network panel at the start of the break; or save the playlist responses and pass them as files with `--master`, which has no limit). Just over half the ceiling it warns instead, since parsing needs roughly three times the file size.
+
+- The no-copied-rules guard fired on a comment again, this time on one containing the literal call it forbids. Reworded again rather than relaxed, and the comment now says why it cannot spell the call out.
+
+480 assertions, up from 464. Tool timings: 0.03s for 80 polls, 0.12s and 216MB peak for a 79MB HAR.
 
 ## v68.5.40 (2026-12-02)
 

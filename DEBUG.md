@@ -127,8 +127,12 @@ playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are r
 ### From DevTools, with `tools/fixture-from-polls.js`
 
 This needs nothing working in the page, so it is the route to use when the in-page flag captures
-nothing. In Firefox: `F12` → **Network**, filter `m3u8`, enable **Persist Logs**, and let a break
-happen. The media playlist is re-requested every ~2s; you want the ad-laden polls plus two or three
+nothing. In Firefox: `F12` → **Network**, filter `m3u8`, and let a break happen. **Clear the panel (the bin
+icon) when the break starts and export right after it ends** — almost all the weight of a HAR is
+video segment bodies, and ten minutes of waiting at source quality produces one too large to read
+(the tool refuses it and says so). A 90-second break is around 120MB, which is fine. `Persist Logs`
+is only needed if the page itself navigates; our own post-break reload is a player reload, not a
+navigation, so it does not clear the panel. The media playlist is re-requested every ~2s; you want the ad-laden polls plus two or three
 clean ones either side, not all of them.
 
 Then either save each response (**Response** tab → copy) as `poll1.m3u8`, `poll2.m3u8`, … in order:

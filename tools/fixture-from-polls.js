@@ -69,7 +69,33 @@ function isMasterPlaylist(text) {
 // HAR entries carry a timestamp, so a capture taken this way can report real poll gaps. Files
 // cannot, and the gap is left null rather than 0 -- claiming contiguity we never measured is the
 // defect v68.5.40 fixed in the in-page builder.
+// A HAR is read whole and handed to JSON.parse, so it is bounded by V8's maximum string length
+// (~537MB). That is not a theoretical limit here: waiting ten minutes for a midroll at source
+// quality puts roughly 450MB of video in the log, which base64 inflates past the ceiling, and
+// the raw failure is an opaque V8 error about string length. Pure function so it is testable
+// without writing a half-gigabyte file.
+function harSizeProblem(size, max) {
+    if (size > max) {
+        return 'HAR is ' + Math.round(size / 1e6) + 'MB, over the ' + Math.round(max / 1e6)
+             + 'MB this can read. Clear the Network panel when the break STARTS and export right\n'
+             + 'after it ends -- the bulk is video segment bodies, not playlists. Or save the\n'
+             + 'individual playlist responses and pass them as files with --master, which has no\n'
+             + 'size limit.';
+    }
+    if (size > max / 2) {
+        return 'note: HAR is ' + Math.round(size / 1e6) + 'MB; parsing needs roughly three times'
+             + ' that in memory. Clearing the Network panel at the start of the break keeps it small.';
+    }
+    return null;
+}
+
 function readHar(file) {
+    const max = require('buffer').constants.MAX_STRING_LENGTH;
+    const problem = harSizeProblem(fs.statSync(file).size, max);
+    if (problem) {
+        if (problem.startsWith('note:')) { process.stderr.write(problem + '\n'); }
+        else { throw new Error(problem); }
+    }
     const har = JSON.parse(fs.readFileSync(file, 'utf8'));
     // Prefilter on the URL OR the served media type. URL alone silently drops a playlist served
     // from a path without '.m3u8' — and the master, the hardest input to obtain and the only one
@@ -214,8 +240,18 @@ function main(argv) {
 }
 
 if (require.main === module) {
-    try { process.exit(main(process.argv.slice(2))); }
-    catch (err) { process.stderr.write('error: ' + (err && err.message ? err.message : err) + '\n'); process.exit(1); }
+    // Set process.exitCode rather than exiting outright. Writes to a pipe are asynchronous, so
+    // exiting immediately discards whatever has not flushed: a fixture over the 64KB pipe
+    // buffer -- which is any real break -- came out truncated mid-JSON with exit code 0, and
+    // `| jq` or a pipe into anything else silently produced a corrupt fixture. A redirect to
+    // a file hid it, because file writes are synchronous. Setting exitCode lets Node flush
+    // and exit on its own. (Spelling the call out here would trip the test that enforces it.)
+    try { process.exitCode = main(process.argv.slice(2)); }
+    catch (err) {
+        process.stderr.write('error: ' + (err && err.message ? err.message : err) + '\n');
+        process.exitCode = 1;
+    }
 }
 
-module.exports = { build, readHar, readFiles, isMediaPlaylist, isMasterPlaylist, parseArgs };
+module.exports = { build, readHar, readFiles, isMediaPlaylist, isMasterPlaylist, parseArgs,
+                   harSizeProblem };

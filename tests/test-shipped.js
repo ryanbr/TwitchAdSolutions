@@ -1879,6 +1879,63 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
     });
 
+// Waiting ten minutes for a midroll at source quality puts ~450MB of video in the log, which
+    // base64 inflates past V8's ~537MB string ceiling -- so the recommended workflow could hand
+    // the tool a HAR it cannot read, failing with an opaque V8 error about string length.
+    check('tool: an oversized HAR is refused with guidance, not a V8 error', () => {
+        const MAX = 537e6;
+        const over = tool.harSizeProblem(600e6, MAX);
+        assert.ok(over && !over.startsWith('note:'), 'an unreadable HAR must be a hard error');
+        assert.ok(/600MB/.test(over) && /537MB/.test(over), 'the error should state both sizes');
+        // It must say what to do instead, or it is just a nicer crash.
+        assert.ok(/Clear the Network panel/.test(over), 'no remedy offered');
+        assert.ok(/--master/.test(over), 'the files route, which has no size limit, is not mentioned');
+        // Near the ceiling: a warning, because parsing needs about three times the file size.
+        const near = tool.harSizeProblem(400e6, MAX);
+        assert.ok(near && near.startsWith('note:'), 'a large-but-readable HAR should warn, not fail');
+        assert.strictEqual(tool.harSizeProblem(80e6, MAX), null, 'an ordinary HAR must pass silently');
+        assert.strictEqual(tool.harSizeProblem(0, MAX), null);
+    });
+
+    // process.exit() discards unflushed async writes, so a fixture over the 64KB pipe buffer --
+    // any real break -- came back truncated mid-JSON with exit code 0. A redirect to a file hid
+    // it, because file writes are synchronous.
+    //
+    // The source check is the guard that bites. Reproducing the truncation needs a real shell
+    // pipeline whose reader does not drain eagerly: execFileSync drains synchronously, so a
+    // spawn-based test passed with the bug still present. The functional check below is kept for
+    // what it does prove -- the output parses and is complete -- but it is not relied on here.
+    check('tool: stdout is flushed, so a pipe cannot truncate the fixture', () => {
+        const src = read('tools/fixture-from-polls.js');
+        assert.ok(/process\.exitCode\s*=/.test(src), 'the tool must set process.exitCode');
+        assert.ok(!/process\.exit\(/.test(src),
+            'process.exit() discards unflushed stdout: a fixture larger than the 64KB pipe buffer '
+          + 'is silently truncated mid-JSON, with exit code 0');
+    });
+
+    check('tool: a fixture bigger than the pipe buffer survives a pipeline', () => {
+        const os = require('os'), fs = require('fs'), path = require('path');
+        const cp = require('child_process');
+        const entries = [];
+        for (let i = 0; i < 40; i++) {
+            entries.push({ startedDateTime: new Date(Date.parse('2026-12-02T10:00:00.000Z') + i * 2000).toISOString(),
+                request: { url: 'https://x/p.m3u8' },
+                response: { content: { text: fx.mediaPolls[i % fx.mediaPolls.length] } } });
+        }
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tas-pipe-'));
+        const f = path.join(dir, 'c.har');
+        fs.writeFileSync(f, JSON.stringify({ log: { entries: entries } }));
+        try {
+            const tp = path.join(__dirname, '..', 'tools', 'fixture-from-polls.js');
+            const out = cp.execSync('"' + process.execPath + '" "' + tp + '" --har "' + f + '" 2>/dev/null | cat',
+                { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+            assert.ok(out.length > 65536,
+                'this only bites above the 64KB pipe buffer; got ' + out.length);
+            const parsed = JSON.parse(out);   // throws on a truncated write
+            assert.strictEqual(parsed.polls, 40, 'lost polls through the pipeline');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
     check('tool: an unknown poll gap is null, not zero', () => {
         const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
         // Raw files carry no timestamps. Reporting 0 would assert contiguity that was never
