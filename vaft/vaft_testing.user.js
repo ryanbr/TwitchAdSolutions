@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      713.0.0
+// @version      714.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 713;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 714;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -224,6 +224,7 @@
             AdDeclaredEndAt: 0,// Furthest stitched-ad START-DATE + DURATION seen this break, in the playlist's time base
             AdDetectEdgeAt: 0,// The playlist's leading edge when the break was detected, same time base
             AdDeclaredStarts: new Set(),// Distinct stitched-ad START-DATEs disclosed this break. Cleared at break end.
+            AdPodEndAt: 0,// Pod start + X-TV-TWITCH-AD-POD-FILLED-DURATION: the whole pod's declared end
         };
     }
     // CSAI ad-request counters, keyed by type and split on whether a detected ad break was in
@@ -905,8 +906,12 @@
         let seconds = 0;
         let ads = 0;
         let endMs = 0;
+        let podEndMs = 0;
+        let podSeconds = 0;
         const starts = [];
-        if (typeof textStr !== 'string') { return { seconds: 0, ads: 0, endMs: 0, starts: [] }; }
+        if (typeof textStr !== 'string') {
+            return { seconds: 0, ads: 0, endMs: 0, starts: [], podEndMs: 0, podSeconds: 0 };
+        }
         for (const line of textStr.split('\n')) {
             if (line.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
             const dm = line.match(/[,:]DURATION=([0-9.]+)/);
@@ -925,10 +930,31 @@
                     // counts one window and a pod is disclosed one ad per poll: a single
                     // window says nothing about how much of the pod was ever marked.
                     starts.push(sm[1]);
+                    // Twitch declares the WHOLE pod's length here, and we were never reading
+                    // it: `seconds` above sums only the ads currently marked, which is one of
+                    // five on a real midroll, so the tail was measured against a fifth of the
+                    // pod. Confirmed on both captures (POD-LENGTH 1 / FILLED 30s, POD-LENGTH 5
+                    // / FILLED 150s) and against a field log whose 3-ad pod ran 88.0s.
+                    //
+                    // This is NOT the podLength * 30 that v68.5.33 removed: that 30 was ours,
+                    // this is Twitch's own number. Requires POD-POSITION=0, because the pod's
+                    // start is that ad's START-DATE and deriving it from a later position would
+                    // mean inventing a per-ad length -- exactly what v68.5.33 took out. Only
+                    // position 0 has ever been seen marked, so the other case is unmeasured.
+                    const pp = line.match(/POD-POSITION="(\d+)"/);
+                    const fd = line.match(/POD-FILLED-DURATION="([0-9.]+)"/);
+                    if (pp && pp[1] === '0' && fd) {
+                        const fdv = parseFloat(fd[1]);
+                        if (Number.isFinite(fdv) && fdv > 0 && startMs + fdv * 1000 > podEndMs) {
+                            podEndMs = startMs + fdv * 1000;
+                            podSeconds = fdv;
+                        }
+                    }
                 }
             }
         }
-        return { seconds: seconds, ads: ads, endMs: endMs, starts: starts };
+        return { seconds: seconds, ads: ads, endMs: endMs, starts: starts,
+                 podEndMs: podEndMs, podSeconds: podSeconds };
     }
     // The playlist's leading edge in the same time base as START-DATE: the last
     // #EXT-X-PROGRAM-DATE-TIME, which advances one segment per poll. Deliberately NOT the
@@ -1725,6 +1751,7 @@
                 // break duration alone cannot be compared against the declared length.
                 streamInfo.AdDeclaredEndAt = declared.endMs;
                 streamInfo.AdDetectEdgeAt = getPlaylistEdgeMs(textStr);
+                streamInfo.AdPodEndAt = declared.podEndMs;
                 // Qualify on ANY mismatch, not just when fewer are marked than the pod declares.
                 // A media-playlist window can still carry the previous break's stitched-ad
                 // DATERANGE — likely on back-to-back breaks — and summing that into an
@@ -1760,6 +1787,9 @@
                 // nothing returns in between — so there is no separate population at detect.
                 if (streamInfo.AdDeclaredStarts) {
                     for (const s of declaredNow.starts) { streamInfo.AdDeclaredStarts.add(s); }
+                }
+                if (declaredNow.podEndMs > (streamInfo.AdPodEndAt || 0)) {
+                    streamInfo.AdPodEndAt = declaredNow.podEndMs;
                 }
             }
             if (!DisableAdSpoofing) {
@@ -2245,39 +2275,50 @@
                 let tailNote = '';
                 const endEdge = getPlaylistEdgeMs(textStr);
                 if (streamInfo.AdDeclaredEndAt > 0 && endEdge > 0) {
-                    const tailSec = (endEdge - streamInfo.AdDeclaredEndAt) / 1000;
-                    // Phrase the sign rather than printing a negative "past": ending before the
-                    // declared end is a different fact from overrunning it, and "tail: -14.2s
-                    // past declared ad end" makes a reader work that out. A break can genuinely
-                    // end early — Twitch truncating a pod, or the no-live-segments escape.
-                    tailNote = tailSec >= 0
-                        ? ', tail: ' + tailSec.toFixed(1) + 's past declared ad end'
-                        : ', ended ' + (-tailSec).toFixed(1) + 's before declared ad end';
-                    if (streamInfo.AdDetectEdgeAt > 0) {
-                        // Same sign handling as above, for the same reason. Detection can land
-                        // after the declared end — a DATERANGE lingering from an earlier ad, or a
-                        // first ad-laden poll arriving late — and '(detected -3.0s before it)'
-                        // is the reader doing arithmetic the log should have done.
-                        const detectToEndSec = (streamInfo.AdDeclaredEndAt - streamInfo.AdDetectEdgeAt) / 1000;
-                        tailNote += detectToEndSec >= 0
-                            ? ' (detected ' + detectToEndSec.toFixed(1) + 's before it)'
-                            : ' (detected ' + (-detectToEndSec).toFixed(1) + 's after it)';
-                    }
-                    // The declared end only covers the ads the playlist actually marked.
-                    // Twitch discloses a pod's DATERANGEs one ad at a time and the refresh
-                    // above raises the end as later ones appear — but when they never
-                    // appear, that end describes part of the pod, and the tail past it is
-                    // mostly the pod's remaining ads rather than an overrun on our side.
-                    // Field case (channel aspen, 2026-12-02): pod of 3 with 1 ever marked,
-                    // DURATION 30.2s, break 88.0s, reported as 'tail: 34.0s past declared ad
-                    // end'. Unqualified that invites exactly the wrong reading, and the
-                    // detect line's own '(1 marked in window)' is far away in the log.
                     const markedAds = streamInfo.AdDeclaredStarts?.size || 0;
-                    if (markedAds > 0 && (streamInfo.PodLength || 0) > markedAds) {
-                        tailNote += ' — only ' + markedAds + ' of ' + streamInfo.PodLength
-                                  + ' pod ads ever marked, so that end is part of the pod,'
-                                  + ' not all of it';
+                    // One reference end for the whole note. Prefer the pod's declared end
+                    // (POD-FILLED-DURATION on the position-0 DATERANGE) over the end of the ads
+                    // that happened to be MARKED, which is one of five on a real midroll. The
+                    // first cut of v68.5.42 built the marked-ads note and then overwrote it,
+                    // silently dropping '(detected Xs before it)' on every break with a pod end
+                    // -- and that number is why AdBreakStartedAt cannot be compared against a
+                    // declared length, so losing it costs more than the tail itself.
+                    const havePod = streamInfo.AdPodEndAt > 0;
+                    const refEnd = havePod ? streamInfo.AdPodEndAt : streamInfo.AdDeclaredEndAt;
+                    const endLabel = havePod ? 'declared pod end' : 'declared ad end';
+                    // Sign phrased, never printed: a break can genuinely end before the declared
+                    // end (Twitch truncating a pod, the no-live-segments escape) and detection can
+                    // land after it. 'tail: -138.0s past' makes the reader do the arithmetic.
+                    const tailSec = (endEdge - refEnd) / 1000;
+                    tailNote = tailSec >= 0
+                        ? ', tail: ' + tailSec.toFixed(1) + 's past ' + endLabel
+                        : ', ended ' + (-tailSec).toFixed(1) + 's before ' + endLabel;
+                    const parts = [];
+                    if (streamInfo.AdDetectEdgeAt > 0) {
+                        const detectToEndSec = (refEnd - streamInfo.AdDetectEdgeAt) / 1000;
+                        parts.push(detectToEndSec >= 0
+                            ? 'detected ' + detectToEndSec.toFixed(1) + 's before it'
+                            : 'detected ' + (-detectToEndSec).toFixed(1) + 's after it');
                     }
+                    const partial = (streamInfo.PodLength || 0) > markedAds;
+                    if (havePod) {
+                        parts.push(markedAds + ' of ' + (streamInfo.PodLength || '?') + ' ads marked');
+                        // Only contrast the two ends when they disagree. On a one-ad pod the
+                        // marked-ads end IS the pod end, and calling it misleading would be the
+                        // log stating more than it knows.
+                        if (partial) {
+                            const markedSec = (endEdge - streamInfo.AdDeclaredEndAt) / 1000;
+                            parts.push('the marked ads alone would have read '
+                                + (markedSec >= 0
+                                    ? markedSec.toFixed(1) + 's past'
+                                    : (-markedSec).toFixed(1) + 's before'));
+                        }
+                    } else if (markedAds > 0 && partial) {
+                        parts.push('only ' + markedAds + ' of ' + streamInfo.PodLength
+                                 + ' pod ads ever marked, so that end is part of the pod,'
+                                 + ' not all of it');
+                    }
+                    if (parts.length) { tailNote += ' (' + parts.join('; ') + ')'; }
                 }
                 console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote + ' (IsUsingModifiedM3U8: ' + streamInfo.IsUsingModifiedM3U8 + ')');
                 if (streamInfo.TotalAllStrippedPolls > 0) {

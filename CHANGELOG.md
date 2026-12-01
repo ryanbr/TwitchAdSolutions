@@ -1,5 +1,27 @@
 ## Unreleased
 
+## v68.5.42 (2026-12-02)
+
+### Fixed
+- **The tail was measured against a fifth of the pod, because Twitch declares the whole pod's length and we never read it.** `X-TV-TWITCH-AD-POD-FILLED-DURATION` sits on the stitched-ad DATERANGE: 30 for the preroll capture's one-ad pod, **150** for the midroll capture's five-ad pod. `getDeclaredAdWindow` summed `DURATION` from the ads currently *marked* instead — one of five on a real midroll — so v68.5.39 could only qualify the tail rather than compute it.
+
+  It now returns `podEndMs`/`podSeconds`, `streamInfo` carries `AdPodEndAt` (57 fields vaft), and the tail is measured against the pod's declared end, falling back to the old marked-ads end when Twitch gives no pod length. The number checks out against the field log that started this: a 3-ad pod would declare 90s, and that break ran **88.0s**.
+
+  **This is not the `podLength * 30` that v68.5.33 removed** — that 30 was invented by us, this is Twitch's own figure. It requires `POD-POSITION="0"`, since the pod's start is that ad's `START-DATE`, and deriving it from a later position would mean assuming a per-ad length, which is exactly what v68.5.33 took out. Only position 0 has ever been observed marked, so that case yields no pod end rather than a guess. `FILLED` likely means the filled portion of the pod, so it need not equal `POD-LENGTH × 30`; both captures carry 30s ads, so n=2 cannot distinguish those readings.
+
+### Changed
+- The tail line now reads `ended 138.0s before declared pod end (detected 154.0s before it; 1 of 5 ads marked; the marked ads alone would have read 18.2s before)`, and on a one-ad pod simply `(detected 24.0s before it; 1 of 1 ads marked)`. It is built from **one** reference end feeding both the tail and the detect figure.
+
+  The first cut built the marked-ads note and then **overwrote** it in the pod branch, silently dropping `(detected Xs before it)` on every break that had a pod end — and that figure is the reason `AdBreakStartedAt` cannot be compared against a declared length, so losing it costs more than the tail. It also computed two values and threw them away. Found on re-review by reading the control flow rather than the output. The contrast clause appears **only** when fewer ads were marked than the pod declares: on a one-ad pod the marked-ads end *is* the pod end, and the first cut printed `(1 of 1 ads marked; ... which is why that number alone misleads)`, which is false. That cut also printed a raw negative (`the marked-ads end was -14.2s back`) — the third time this file has needed the phrase-the-sign rule, and the second time the sibling went unchecked. Both were caught by rendering the line against the two real captures instead of reading the code.
+
+### Tests
+- The pod end is asserted against **both** real captures: `podSeconds` of 30 and 150, `podEndMs` equal to the position-0 `START-DATE` plus that, and the two ends differing by over 100s on the five-ad pod while agreeing within a second on the one-ad pod.
+- Guards: a non-zero `POD-POSITION` yields no pod end, a missing `FILLED-DURATION` yields none while leaving the marked-ads end intact, and `POD-FILLED-DURATION` is asserted not to leak into the per-ad `seconds` sum — the existing `[,:]DURATION=` regex cannot match it, and that is now pinned rather than incidental.
+- The tail **arithmetic** is pinned, not just its label. Swapping `AdPodEndAt` for `AdDeclaredEndAt` there would print `past declared pod end` over a number measured from the marked ads, and every other assertion passed with that swap in place until this was added.
+
+493 assertions, up from 490.
+
+
 ## v68.5.41 (2026-12-02)
 
 ### Fixed

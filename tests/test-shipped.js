@@ -949,7 +949,8 @@ function declaredAdDuration() {
 
     check('duration: tolerates junk and non-strings', () => {
         for (const v of [null, undefined, 42, {}]) {
-            assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0, starts: [] });
+            assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0, starts: [],
+                                             podEndMs: 0, podSeconds: 0 });
         }
         // A DURATION we cannot parse must not become NaN seconds.
         const d = win('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=abc');
@@ -985,14 +986,20 @@ function declaredAdDuration() {
             assert.ok(i > 0, f + ': tail block not found');
             const block = src.slice(i, src.indexOf("console.log('[AD DEBUG] Finished blocking ads", i));
             assert.ok(block.includes("tail: ' + tailSec"), f + ': tail not reported');
-            assert.ok(block.includes("'s before declared ad end'"),
-                f + ': a break that ends before the declared ad end must say so, not print a '
+            // The label is now built from endLabel, since the reference end is either the pod's
+            // or the marked ads'. What must hold is that BOTH signs are phrased.
+            assert.ok(block.includes("'s past ' + endLabel") && block.includes("'s before ' + endLabel"),
+                f + ': a break that ends before the declared end must say so, not print a '
                   + 'negative "past"');
-            // Both sides of the subtraction can go negative, and the detect line was left with
-            // the bug two lines after the tail line was fixed.
-            assert.ok(block.includes("'s after it)'"),
+            // Every quantity in this note can go negative, and each has been shipped printing one
+            // at some point: the tail in v68.5.34, the detect figure two lines below it in the
+            // same version, and the marked-ads contrast in the first cut of v68.5.42.
+            assert.ok(block.includes("'s after it'"),
                 f + ': detection landing after the declared end must say "after", not print a '
                   + 'negative "before"');
+            assert.ok(block.includes("'s before'") && block.includes("'s past'"),
+                f + ': the marked-ads contrast must phrase its sign too');
+            assert.ok(!/-[0-9]\.[0-9]s/.test(block), f + ': a negative is being printed literally');
             assert.ok(block.includes('getPlaylistEdgeMs(textStr)'),
                 f + ': the tail must be measured from the playlist edge');
             assert.ok(!block.includes('Date.now()'),
@@ -1056,6 +1063,72 @@ function declaredAdDuration() {
         assert.strictEqual(w.ads, 1, 'it still counts toward the window total');
         assert.strictEqual(w.starts.length, 0, 'but it cannot be identified, so it adds no key');
         assert.strictEqual(w.endMs, 0, 'and it cannot move the declared end');
+    });
+
+// Twitch declares the whole pod's length on the position-0 DATERANGE, and we never read it:
+    // `seconds` sums only the ads currently MARKED, which is one of five on the real midroll, so
+    // the tail was measured against a fifth of the pod (v68.5.42). Both captures give real input.
+    check('pod end: POD-FILLED-DURATION gives the whole pod, not just the marked ads', () => {
+        const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                         ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+        const cases = [
+            ['./fixtures/preroll-stitched-ad-2026-11-08.json', 1, 30],
+            ['./fixtures/midroll-stitched-ad-2026-12-01.json', 5, 150]
+        ];
+        for (const [file, podLength, filled] of cases) {
+            const fx = require(file);
+            const poll = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'))[0];
+            const d = win(poll);
+            assert.strictEqual(d.ads, 1, file + ': expected one marked ad');
+            assert.strictEqual(d.podSeconds, filled, file + ': wrong pod length');
+            const start = Date.parse(d.starts[0]);
+            assert.strictEqual(d.podEndMs, start + filled * 1000, file + ': wrong pod end');
+            // The point of the change: on a multi-ad pod the two ends differ by the unmarked ads.
+            const markedEnd = d.endMs;
+            if (podLength > 1) {
+                assert.ok(d.podEndMs - markedEnd > 100000,
+                    file + ': the pod end should be ~2 minutes past the marked-ads end, got '
+                        + (d.podEndMs - markedEnd));
+            } else {
+                // A single-ad pod: the two agree to within the integer rounding of FILLED-DURATION.
+                assert.ok(Math.abs(d.podEndMs - markedEnd) < 1000,
+                    file + ': a one-ad pod should agree with its marked end');
+            }
+        }
+    });
+
+    check('pod end: requires position 0, since the pod start comes from that ad', () => {
+        const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                         ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+        const line = (pos) => '#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-stitched-ad",'
+            + 'START-DATE="2026-12-01T22:37:17.321Z",DURATION=30.235,'
+            + 'X-TV-TWITCH-AD-POD-LENGTH="5",X-TV-TWITCH-AD-POD-POSITION="' + pos + '",'
+            + 'X-TV-TWITCH-AD-POD-FILLED-DURATION="150"\n';
+        assert.ok(win(line('0')).podEndMs > 0, 'position 0 should yield a pod end');
+        // A later position gives no pod end: deriving the pod START from it would mean assuming
+        // a per-ad length, which is exactly the invented number v68.5.33 removed.
+        assert.strictEqual(win(line('2')).podEndMs, 0, 'a non-zero position must not set a pod end');
+        assert.strictEqual(win(line('2')).podSeconds, 0);
+        // Missing or unusable FILLED-DURATION: no pod end, and the marked-ads path is untouched.
+        const noFilled = '#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-stitched-ad",'
+            + 'START-DATE="2026-12-01T22:37:17.321Z",DURATION=30.235,'
+            + 'X-TV-TWITCH-AD-POD-POSITION="0"\n';
+        const d = win(noFilled);
+        assert.strictEqual(d.podEndMs, 0, 'no FILLED-DURATION must mean no pod end');
+        assert.ok(d.endMs > 0, 'the marked-ads end must still be computed');
+    });
+
+    check('pod end: POD-FILLED-DURATION is not mistaken for the per-ad DURATION', () => {
+        const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                         ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+        // The per-ad regex requires [,:] before DURATION, so POD-FILLED-DURATION (preceded by a
+        // hyphen) cannot feed it. If that ever changes, `seconds` silently gains 150.
+        const d = win('#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-stitched-ad",'
+            + 'START-DATE="2026-12-01T22:37:17.321Z",DURATION=30.235,'
+            + 'X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="150"\n');
+        assert.strictEqual(Number(d.seconds.toFixed(3)), 30.235,
+            'the pod duration leaked into the per-ad sum');
+        assert.strictEqual(d.ads, 1, 'the pod duration was counted as a second ad');
     });
 
     check('parity: both declared-window helpers are identical across the vaft files', () => {
@@ -1874,15 +1947,48 @@ function streamInfoFieldCounts() {
                 f + ': a per-window ad count must not drive the tail qualification');
             // The qualification belongs on the tail line: that is the number a reader acts on,
             // and the detect line's own '(N marked in window)' is far away in a real log.
-            const i = src.indexOf("'s after it)'");
+            const i = src.indexOf("'s after it'");
             assert.ok(i > 0, f + ': the tail detect-to-end branch was not found');
             const j = src.indexOf('pod ads ever marked', i);
-            assert.ok(j > i && j - i < 1500,
+            // A loose bound only: it checks the fallback still lives in the tail-note block
+            // rather than drifting elsewhere. The ordering assertions below are the real ones.
+            assert.ok(j > i && j - i < 4500,
                 f + ': the qualification must be appended to the tail note');
+            // And it is now the FALLBACK: when Twitch declares a pod end, the tail is measured
+            // against that instead, because the marked-ads end covers a fraction of the pod.
+            // The label is chosen by the ternary, so assert that rather than a baked string.
+            assert.ok(src.includes("const endLabel = havePod ? 'declared pod end' : 'declared ad end';"),
+                f + ': the pod end must be preferred over the marked-ads end');
+            assert.ok(src.includes('const havePod = streamInfo.AdPodEndAt > 0;'),
+                f + ': the pod tail must be gated on a pod end actually being known');
+            // Pin the arithmetic, not just the label. Swapping in AdDeclaredEndAt here would
+            // print 'past declared POD end' over a number measured from the marked ads -- the
+            // exact mislabelling this change exists to remove, and every other assertion in this
+            // test passes with that swap in place.
+            // The reference end feeds BOTH the tail and the detect-to-end figure, so one
+            // assertion covers the arithmetic of both.
+            assert.ok(src.includes('const refEnd = havePod ? streamInfo.AdPodEndAt : streamInfo.AdDeclaredEndAt;'),
+                f + ': the tail must be measured from the pod end when there is one');
+            assert.ok(src.includes('const tailSec = (endEdge - refEnd) / 1000;'),
+                f + ': the tail must come from the reference end');
+            // Dropping this is what the first cut of v68.5.42 did: it rebuilt tailNote in the
+            // pod branch and lost the detection figure on every break with a pod end.
+            assert.ok(src.includes('const detectToEndSec = (refEnd - streamInfo.AdDetectEdgeAt) / 1000;'),
+                f + ': the detection figure must survive and use the same reference end');
+            assert.ok(/detected ' \+ detectToEndSec/.test(src),
+                f + ': the detection figure must still be printed');
+            // And the parenthetical that contrasts the two must use the marked-ads end.
+            assert.ok(src.includes('const markedSec = (endEdge - streamInfo.AdDeclaredEndAt) / 1000;'),
+                f + ': the contrast figure must come from the marked-ads end');
             // It must be conditional. Printing it unconditionally would be the same defect in
             // the other direction, claiming a partial pod on a fully marked one.
-            assert.ok(src.includes('(streamInfo.PodLength || 0) > markedAds) {'),
+            assert.ok(src.includes('const partial = (streamInfo.PodLength || 0) > markedAds;'),
                 f + ': the qualification must only fire when the pod was partially marked');
+            // Guarded on `partial` in both branches: unconditionally claiming the marked-ads end
+            // misleads is false on a one-ad pod, where it IS the pod end.
+            assert.ok(src.includes('if (partial) {'), f + ': the contrast must be conditional');
+            assert.ok(src.includes('} else if (markedAds > 0 && partial) {'),
+                f + ': the no-pod-end fallback must also be conditional');
         }
     });
 }
