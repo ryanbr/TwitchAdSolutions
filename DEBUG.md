@@ -119,6 +119,45 @@ When reporting an issue, include:
 4. **What happened** — describe what you saw (loading circle, video pause, ad shown, etc.)
 5. **Channel** — which Twitch channel you were watching
 
+## Capturing a Playlist for a Test Fixture
+
+The strongest strip-path tests run against a **real** captured ad break rather than hand-written
+playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are renewable:
+
+1. On a Twitch page, in the console:
+   ```js
+   localStorage.setItem('twitchAdSolutions_capturePlaylists', 'true')
+   ```
+2. Reload. You should see `[AD DEBUG] Playlist capture ENABLED`.
+3. Watch until an ad break starts **and finishes**. Up to 40 polls are kept, then it stops and says so.
+4. Dump it:
+   ```js
+   copy(JSON.stringify(window.tasCaptureFixture(), null, 1))
+   ```
+5. Turn it off — it is not meant to be left on:
+   ```js
+   localStorage.removeItem('twitchAdSolutions_capturePlaylists')
+   ```
+
+**It is redacted before it leaves the worker**, not afterwards: `USER-IP` is zeroed, session and ad
+tokens (`X-TV-TWITCH-SESSIONID`, RADS token, ad session id, click beacon id, `SERVING-ID`,
+`VIDEO-SESSION-ID`, `C=`, `E=`) become `REDACTED`, query strings are dropped whole, and any path
+segment over 32 characters becomes a stable `R<hash>` token keeping its extension. Host and path
+shape survive, because that is what makes a capture diagnosable. Skim it before posting anyway.
+
+Two things to fix by hand before committing a fixture:
+
+- **`description`** is a placeholder. Say what it is: roll type, logged in or out, pod length, and
+  what makes it worth keeping.
+- **`expect`** records what the script *did* on that run, not what it *should* do. Review it. If the
+  run was buggy, committing it as-is locks the bug in as the expectation.
+
+Shapes still missing, if you want to help: a **midroll**, a **CSAI-only** break, a **mixed**
+playlist with both live and ad segments, and anything carrying `#EXT-X-PART`,
+`#EXT-X-PRELOAD-HINT` or `#EXT-X-TWITCH-PREFETCH` — the code handles all three and no captured
+input exercises any of them. For a **preroll**, use a fresh tab on a channel you neither follow nor
+subscribe to; Twitch tends to skip prerolls otherwise.
+
 ## localStorage Configuration
 
 You can change settings via the browser console:

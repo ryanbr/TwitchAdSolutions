@@ -1,5 +1,20 @@
 ## Unreleased
 
+## v68.5.32 (2026-12-01)
+
+### Added
+- **Playlist capture, so fixtures are renewable instead of borrowed** — `twitchAdSolutions_capturePlaylists=true`, off by default and inert when off. The worker posts up to 40 media playlists (raw and processed, plus the leaked-segment count and the matched signifiers) to `window.__tasCapture`, and `window.tasCaptureFixture()` shapes them into a `tests/fixtures/` entry. `DEBUG.md` has the procedure.
+
+  This existed nowhere before: the one real fixture in the suite was borrowed from unkarelian/rebound-twitch, and with no capture path it could neither be refreshed when Twitch changes playlist shape nor extended to the shapes that have **no** real-world coverage at all — a midroll, a CSAI-only break, a mixed live/ad playlist, and anything carrying `#EXT-X-PART`, `#EXT-X-PRELOAD-HINT` or `#EXT-X-TWITCH-PREFETCH`, all three of which the strip path handles.
+
+  **The redaction is the point, and it runs in the worker before anything leaves it.** A capture exists to be pasted into a public issue, so redacting at the point of capture rather than in the instructions is the difference between a tool and a credential leak. `USER-IP` is zeroed; `X-TV-TWITCH-SESSIONID`, the ad RADS token, ad session id, click beacon id, `SERVING-ID`, `VIDEO-SESSION-ID`, `C=` and `E=` become `REDACTED`; query strings are dropped whole (that is where the signature lives); any path segment over 32 characters becomes a stable `R<hash>` token keeping its extension, so a capture still reads as a sequence while carrying no opaque identifiers. Host and path shape survive, since that is what makes a capture diagnosable. Rules follow rebound-twitch's `monitor/lib/redact.js`; the hash is FNV-1a rather than SHA-256 because the worker has no synchronous digest, and it is de-identification, not secrecy.
+
+  `capturePlaylistPoll` computes `leakedAdSegments` the same way `test-shipped.js` asserts it — a non-live output segment whose URL is not in `AdSegmentCache` — so a captured `expect` block means the same thing as the test that will consume it.
+
+  Seven assertions, all mutation-checked: removing the redaction, keeping query strings, dropping the `USER-IP` rule, making the token unstable, and defaulting the flag to on each fail. `capturePlaylistPoll` is additionally evaluated with **only** the bindings `declareOptions` provides, so an outer-scope reference fails here rather than as a `ReferenceError` at playlist time.
+
+  The generated `expect` records what the run actually did, not what it should have done — `DEBUG.md` says to review it before committing, since otherwise a bug gets locked in as the expectation.
+
 ### Corrected
 - **`expect.leakedAdSegments` does not contradict our retention design — that claim was wrong.** The previous entry and CLAUDE.md both said the fixture's own criterion was unusable because our strip path deliberately keeps ad lines in the playlist. Reading how upstream actually computes it settles it the other way: they count non-live output segments whose URL is **not** in `AdSegmentCache`, precisely because strip mode keeps the lines and the worker's fetch hook serves `BLANK_MP4` for cached URLs. Their own comment says so.
 

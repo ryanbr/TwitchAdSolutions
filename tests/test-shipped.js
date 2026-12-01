@@ -874,6 +874,118 @@ function benchmarkGuard() {
 // It is a frozen snapshot. If Twitch changes playlist shape this keeps passing against November
 // 2026 — green means "still correct for the captured shape", not "correct today". Same rot that
 // left benchmark.js measuring a v51 function, so the capture date stays in the filename.
+// ---------------------------------------------------------------------------
+// Playlist capture (v68.5.32). The point of these tests is that the redaction is the safety
+// property: a capture exists to be pasted into a public issue, so anything the worker emits must
+// already be clean. Both functions run inside the worker blob, so they are also evaluated with
+// only the bindings declareOptions provides — a reference to outer scope would be a ReferenceError
+// at playlist time, which no amount of acorn parsing would catch.
+function playlistCapture() {
+    const redact = load([extractFunction(VAFT[0], 'redactPlaylistForCapture')],
+                        ['redactPlaylistForCapture'], QUIET).redactPlaylistForCapture;
+
+    check('capture: the flag is off by default in every vaft file', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(src.includes('scope.CapturePlaylists = false;'), f + ': must default to off');
+            assert.ok(src.includes('CapturePlaylists = ${CapturePlaylists};'),
+                f + ': the flag must be injected into the worker blob');
+            // Inert when off: the capture call has to sit behind the flag.
+            assert.ok(src.includes('if (CapturePlaylists) {'), f + ': capture must be flag-gated');
+        }
+    });
+
+    check('redact: strips USER-IP, session ids and ad tokens', () => {
+        const input = [
+            '#EXT-X-DATERANGE:ID="x",USER-IP="203.0.113.47",X-TV-TWITCH-SESSIONID="deadbeefcafe1234"',
+            '#EXT-X-DATERANGE:X-TV-TWITCH-AD-RADS-TOKEN="tok-abc",X-TV-TWITCH-AD-AD-SESSION-ID="sess-9"',
+            '#EXT-X-DATERANGE:VIDEO-SESSION-ID="vs-123",SERVING-ID="srv-456"'
+        ].join('\n');
+        const out = redact(input);
+        assert.ok(out.includes('USER-IP="0.0.0.0"'), 'USER-IP not neutralised');
+        for (const v of ['203.0.113.47', 'deadbeefcafe1234', 'tok-abc', 'sess-9', 'vs-123', 'srv-456']) {
+            assert.ok(!out.includes(v), 'sensitive value survived redaction: ' + v);
+        }
+    });
+
+    check('redact: drops query strings and tokenises long path segments', () => {
+        const u = 'https://video-edge-abc.fra02.abs.hls.ttvnw.net/v1/segment/'
+                + 'CpUEveryLongOpaqueSignedSegmentNameThatExceedsThirtyTwoChars.ts?sig=SECRETSIG&token=SECRETTOKEN';
+        const out = redact('#EXTINF:2.000,live\n' + u);
+        assert.ok(!out.includes('SECRETSIG') && !out.includes('SECRETTOKEN'), 'query string survived');
+        assert.ok(!out.includes('CpUEveryLongOpaqueSignedSegmentNameThatExceedsThirtyTwoChars'),
+            'long opaque segment was not tokenised');
+        assert.ok(/\/v1\/segment\/R[0-9a-f]{8}\.ts/.test(out), 'token shape or extension lost: ' + out);
+        // Host and path shape survive, since that is what makes a capture diagnosable.
+        assert.ok(out.includes('video-edge-abc.fra02.abs.hls.ttvnw.net/v1/segment/'), 'path shape lost');
+    });
+
+    check('redact: the same segment maps to the same token across polls', () => {
+        const u = 'https://h.example.net/v1/segment/AnOpaqueSegmentNameLongerThanThirtyTwoCharacters.ts';
+        const a = redact(u);
+        const b = redact('#EXTINF:2.000,\n' + u);
+        const tokA = (a.match(/R[0-9a-f]{8}/) || [])[0];
+        const tokB = (b.match(/R[0-9a-f]{8}/) || [])[0];
+        assert.ok(tokA && tokA === tokB, 'tokens must be stable so a capture reads as a sequence');
+    });
+
+    check('redact: tolerates non-string input', () => {
+        for (const v of [null, undefined, 42, {}]) {
+            assert.strictEqual(redact(v), '', 'non-string should redact to empty, got ' + typeof v);
+        }
+    });
+
+    // Run it over the real capture: nothing long and opaque may survive.
+    check('redact: no long opaque path segment survives the real fixture', () => {
+        const fx = require('./fixtures/preroll-stitched-ad-2026-11-08.json');
+        for (const poll of fx.mediaPolls) {
+            const out = redact(poll);
+            for (const line of out.split('\n')) {
+                if (!/^https?:\/\//.test(line)) { continue; }
+                assert.ok(!line.includes('?'), 'query string survived: ' + line);
+                for (const seg of line.split('/').slice(3)) {
+                    assert.ok(seg.length <= 32, 'long segment survived: ' + seg);
+                }
+            }
+        }
+    });
+
+    // capturePlaylistPoll runs in the worker. Evaluate it with ONLY the worker's bindings: if it
+    // ever reaches for something in main scope, this throws where the browser would too.
+    check('capture: the poll builder runs in worker scope and counts leaks correctly', () => {
+        const src = read(VAFT[0]);
+        const names = ['declareOptions', 'hasAdTags', 'getMatchedAdSignifiers', 'createStreamInfo',
+                       'stripAdSegments', 'redactPlaylistForCapture', 'capturePlaylistPoll'];
+        const sent = [];
+        const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
+            + names.map((n) => extractFunction(VAFT[0], n)).join('\n')
+            + '\ndeclareOptions(__opts);'
+            + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
+            + '\n    AdSegmentURLPatterns = __opts.AdSegmentURLPatterns, TwitchAdUrlRewriteRegex = __opts.TwitchAdUrlRewriteRegex,'
+            + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
+            + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments,'
+            + '\n    CaptureMaxPolls = __opts.CaptureMaxPolls, CaptureCount = __opts.CaptureCount;'
+            + '\nreturn { capturePlaylistPoll, cache: AdSegmentCache, max: CaptureMaxPolls };';
+        const w = new Function('postMessage', body)((m) => sent.push(m));
+
+        const adUrl = 'https://h.example.net/v1/segment/AnOpaqueAdSegmentNameLongerThanThirtyTwo.ts';
+        const playlist = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXTINF:2.000,\n' + adUrl + '\n';
+        // Uncached: the player would really fetch it, so it must count as leaked.
+        w.capturePlaylistPoll('u', playlist, playlist);
+        assert.strictEqual(sent.length, 1, 'nothing posted');
+        assert.strictEqual(sent[0].key, 'CapturePlaylist');
+        assert.strictEqual(sent[0].value.leakedAdSegments, 1, 'uncached ad segment should count as leaked');
+        assert.strictEqual(sent[0].value.rawHasAds, true);
+        assert.ok(!sent[0].value.raw.includes('AnOpaqueAdSegmentNameLongerThanThirtyTwo'),
+            'the posted capture must already be redacted');
+        // Cached: the fetch hook serves BLANK_MP4, so it is not a leak.
+        w.cache.set(adUrl, Date.now());
+        w.capturePlaylistPoll('u', playlist, playlist);
+        assert.strictEqual(sent[1].value.leakedAdSegments, 0, 'cached ad segment is not a leak');
+        assert.ok(w.max >= 1, 'CaptureMaxPolls should come from declareOptions');
+    });
+}
+
 function realCapture() {
     const fx = require('./fixtures/preroll-stitched-ad-2026-11-08.json');
     const polls = fx.mediaPolls;
@@ -1699,6 +1811,7 @@ asyncChecks.then(() => {
     postReloadResume();
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
     realCapture();
+    playlistCapture();
     hiddenPageGuards();
     benchmarkGuard();
     driftGuard();

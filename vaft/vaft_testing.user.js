@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      703.0.0
+// @version      704.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 703;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 704;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -66,6 +66,9 @@
         // Confirmed session/source metadata, never ad markers — filter from candidate log.
         scope.KnownNonAdSignifiers = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment'];
         scope.AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
+        scope.CapturePlaylists = false;// Playlist capture for building test fixtures (localStorage twitchAdSolutions_capturePlaylists=true). Off by default and inert when off.
+        scope.CaptureMaxPolls = 40;// Hard cap; ~20KB per poll, so a full capture is under 1MB
+        scope.CaptureCount = 0;
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
         // inside the per-line strip loop don't recompile on every iteration.
@@ -411,6 +414,7 @@
                     BackupSwapFirst = ${BackupSwapFirst};
                     DisableAdSpoofing = ${DisableAdSpoofing};
                     SoftReloadNoStrip = ${SoftReloadNoStrip};
+                    CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = '${ForceAccessTokenPlayerType}';
                     GQLDeviceID = ${GQLDeviceID ? "'" + GQLDeviceID + "'" : null};
                     AuthorizationHeader = ${AuthorizationHeader ? "'" + AuthorizationHeader + "'" : undefined};
@@ -482,6 +486,12 @@
                         } else if (e.data.key == 'SimulateAds') {
                             SimulatedAdsDepth = e.data.value;
                             console.log('SimulatedAdsDepth: ' + SimulatedAdsDepth);
+                        } else if (e.data.key == 'CapturePlaylist') {
+                            const cap = window.__tasCapture || (window.__tasCapture = []);
+                            cap.push(e.data.value);
+                            if (cap.length === 1) {
+                                console.log('[AD DEBUG] Playlist capture armed — polls are accumulating in window.__tasCapture; dump with copy(JSON.stringify(window.tasCaptureFixture()))');
+                            }
                         } else if (e.data.key == 'AllSegmentsAreAdSegments') {
                             AllSegmentsAreAdSegments = !AllSegmentsAreAdSegments;
                             console.log('AllSegmentsAreAdSegments: ' + AllSegmentsAreAdSegments);
@@ -684,7 +694,12 @@
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
                             if (response.status === 200) {
-                                resolve(new Response(removeClientSideAdSlotMarkers(await processM3U8(url, await response.text(), realFetch))));
+                                const rawText = await response.text();
+                                const processedText = removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch));
+                                if (CapturePlaylists) {
+                                    try { capturePlaylistPoll(url, rawText, processedText); } catch {}
+                                }
+                                resolve(new Response(processedText));
                             } else {
                                 resolve(response);
                             }
@@ -1233,6 +1248,72 @@
             throw err;
         } finally {
             clearTimeout(timer);
+        }
+    }
+    // Redaction for playlist captures. Runs in the WORKER, before anything leaves it: playlists
+    // carry USER-IP, signed segment URLs and per-viewer session ids, and the first thing anyone
+    // does with a capture is paste it into a public issue. Redacting at the point of capture
+    // rather than in the instructions is the difference between a tool and a credential leak.
+    // Rules follow unkarelian/rebound-twitch's monitor/lib/redact.js.
+    // Serialized into the worker blob — no outer-scope references.
+    function redactPlaylistForCapture(textStr) {
+        if (typeof textStr !== 'string') { return ''; }
+        // Deterministic and NOT cryptographic: the same opaque path segment maps to the same
+        // token across polls, so the captured sequence still reads as a sequence. FNV-1a because
+        // the worker has no synchronous hash available. De-identification, not secrecy.
+        const token = function(sv) {
+            let h = 0x811c9dc5;
+            for (let i = 0; i < sv.length; i++) {
+                h ^= sv.charCodeAt(i);
+                h = (h * 0x01000193) >>> 0;
+            }
+            return 'R' + h.toString(16).padStart(8, '0');
+        };
+        return textStr
+            .replace(/USER-IP="[^"]*"/g, 'USER-IP="0.0.0.0"')
+            .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|X-TV-TWITCH-AD-RADS-TOKEN|X-TV-TWITCH-AD-AD-SESSION-ID|X-TV-TWITCH-AD-CLICK-BEACON-ID)="[^"]*"/g, '$1="REDACTED"')
+            .replace(/https?:\/\/[^\s",]+/g, function(u) {
+                // Query strings carry the signature; drop them entirely rather than try to parse.
+                const q = u.indexOf('?');
+                const bare = q === -1 ? u : u.slice(0, q);
+                const m = bare.match(/^(https?:\/\/[^/]+)(\/.*)?$/);
+                if (!m) { return bare; }
+                const path = (m[2] || '').split('/').map(function(sv) {
+                    if (sv.length <= 32) { return sv; }
+                    const dot = sv.lastIndexOf('.');
+                    return token(sv) + (dot > 0 ? sv.slice(dot) : '');
+                }).join('/');
+                return m[1] + path;
+            });
+    }
+    // One captured poll, shaped so a tests/fixtures/*.json entry can be assembled from it.
+    // leakedAdSegments is the honest end-to-end measure and matches what test-shipped.js asserts:
+    // a non-live output segment whose URL is NOT in AdSegmentCache is media the player would
+    // really fetch; one that IS cached gets BLANK_MP4 from the fetch hook, so it is not a leak.
+    // Serialized into the worker blob — no outer-scope references.
+    function capturePlaylistPoll(url, rawText, processedText) {
+        if (CaptureCount >= CaptureMaxPolls) { return; }
+        CaptureCount++;
+        const outLines = String(processedText).split(/\r?\n/);
+        let leaked = 0;
+        for (let i = 0; i < outLines.length - 1; i++) {
+            if (!outLines[i].startsWith('#EXTINF')) { continue; }
+            const next = outLines[i + 1];
+            if ((!outLines[i].includes(',live') || AdSegmentURLPatterns.some((p) => next.includes(p)))
+                && !AdSegmentCache.has(next)) { leaked++; }
+        }
+        postMessage({ key: 'CapturePlaylist', value: {
+            n: CaptureCount,
+            at: Date.now(),
+            rawHasAds: hasAdTags(rawText),
+            outHasAds: hasAdTags(String(processedText)),
+            leakedAdSegments: leaked,
+            signifiers: getMatchedAdSignifiers(rawText),
+            raw: redactPlaylistForCapture(rawText),
+            out: redactPlaylistForCapture(String(processedText))
+        }});
+        if (CaptureCount === CaptureMaxPolls) {
+            console.log('[AD DEBUG] Playlist capture hit its ' + CaptureMaxPolls + '-poll cap — run copy(JSON.stringify(window.tasCaptureFixture())) in the console');
         }
     }
     function removeClientSideAdSlotMarkers(textStr) {
@@ -3738,6 +3819,14 @@
             PreferLowQualityBackup = false;
             console.log('[AD DEBUG] PreferLowQualityBackup disabled via localStorage — sticky CSAI path only, no autoplay fallback or escape hatch');
         }
+        try {
+            // Diagnostic only, for building test fixtures. Opt-in, and the capture is redacted in
+            // the worker before it reaches this scope.
+            if (localStorage.getItem('twitchAdSolutions_capturePlaylists') === 'true') {
+                CapturePlaylists = true;
+                console.log('[AD DEBUG] Playlist capture ENABLED (twitchAdSolutions_capturePlaylists) — up to ' + CaptureMaxPolls + ' polls will be kept in window.__tasCapture');
+            }
+        } catch {}
         const lsFastAutoplay = localStorage.getItem('twitchAdSolutions_fastAutoplayFirstTry');
         if (lsFastAutoplay === 'false') {
             FastAutoplayFirstTry = false;
@@ -3824,6 +3913,30 @@
             onContentLoaded();
         });
     }
+    // Assemble the captured polls into the shape tests/fixtures/*.json uses. The `expect` values
+    // are what this run actually did, not what it should have done — review them before committing
+    // a fixture, or a bug gets locked in as the expectation.
+    window.tasCaptureFixture = () => {
+        const cap = window.__tasCapture || [];
+        if (!cap.length) {
+            console.log('[AD DEBUG] Nothing captured. Set localStorage.twitchAdSolutions_capturePlaylists = "true" and reload, then watch an ad break.');
+            return null;
+        }
+        const withAds = cap.filter((c) => c.rawHasAds);
+        return {
+            description: 'REPLACE ME: roll type, logged in/out, pod length, what is interesting about it',
+            capturedAt: new Date().toISOString().slice(0, 10),
+            channel: 'fixturechannel',
+            polls: cap.length,
+            pollsWithAds: withAds.length,
+            signifiers: [...new Set(cap.flatMap((c) => c.signifiers || []))],
+            mediaPolls: cap.map((c) => c.raw),
+            expect: {
+                rawHasAds: withAds.length > 0,
+                leakedAdSegments: Math.max(0, ...cap.map((c) => c.leakedAdSegments || 0))
+            }
+        };
+    };
     window.simulateAds = (depth) => {
         if (depth === undefined || depth < 0) {
             console.log('Ad depth parameter required (0 = no simulated ad, 1+ = use backup player for given depth)');
