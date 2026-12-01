@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.29/115, video-swap-new 1.96/64, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 701.0.0/701, video-swap-new -/630.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.30/116, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 702.0.0/702, video-swap-new -/631.
 
 ## localStorage Config
 
@@ -89,7 +89,7 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 
 ## GQL Request Matching
 
-The window `fetch` hook must identify Twitch's GQL endpoint by **exact `origin` + `pathname`**, never `url.includes('gql')`: on a match it captures `Authorization` / `Client-Integrity` and rewrites the request body, so a loose match lets a third-party request poison the credentials the worker sends to Twitch (surfacing as "no backup found", far from the cause). Reject embedded-credential URLs too. Normalise the argument first — `fetch()` accepts a string, a `URL` or a `Request`, and gating on `typeof url === 'string'` silently skipped the latter two. Read headers through the `Headers` API, not plain-object indexing, since `init.headers` may be a `Headers` instance or live on the `Request`. Guard every `init.*` dereference: a missing `init` used to throw a `TypeError` out of our hook and kill the caller's own request (v68.5.29).
+The window `fetch` hook must identify Twitch's GQL endpoint by **exact `origin` + `pathname`**, never `url.includes('gql')`: on a match it captures `Authorization` / `Client-Integrity` and rewrites the request body, so a loose match lets a third-party request poison the credentials the worker sends to Twitch (surfacing as "no backup found", far from the cause). Reject embedded-credential URLs too. Normalise the argument first — `fetch()` accepts a string, a `URL` or a `Request`, and gating on `typeof url === 'string'` silently skipped the latter two. Read headers through the `Headers` API, not plain-object indexing, since `init.headers` may be a `Headers` instance or live on the `Request`. Guard every `init.*` dereference: a missing `init` used to throw a `TypeError` out of our hook and kill the caller's own request (v68.5.29). Read each header into a local rather than calling `.get()` repeatedly — `Headers.get()` normalises the name per call, unlike the plain-object indexing it replaced.
 
 The CSAI line `const csaiType = ...` exists in **both** the fetch and XHR hooks. Only the fetch hook has the normalised `requestUrl`, so a blanket replacement breaks XHR — anchor on the fetch hook's own `requestUrl.includes('edge.ads.twitch.tv')` guard.
 

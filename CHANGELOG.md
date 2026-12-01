@@ -1,5 +1,10 @@
 ## Unreleased
 
+## v68.5.30 (2026-12-01)
+
+### Changed
+- **Each GQL header is read once.** v68.5.29 substituted `init.headers['X']` with `gqlHeaders.get('X')` mechanically, and the surrounding code reads each header three times — free with plain-object indexing, but `Headers.get()` normalises the header name on every call. Hoisting each into a local takes vaft from 14 calls to 6 and video-swap-new from 8 to 4. No behaviour change, and the matching path is rare enough that the saving is nominal; the point is that three reads per header was a substitution artefact rather than a choice, and it read as careless.
+
 ## v68.5.29 (2026-12-01)
 
 ### Fixed

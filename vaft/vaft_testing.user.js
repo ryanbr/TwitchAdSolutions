@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      701.0.0
+// @version      702.0.0
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 701;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 702;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3430,6 +3430,10 @@
                     // capture nothing and every backup token fetch would fail. It also tolerates
                     // a missing init: `fetch(urlContaining_gql)` with no second argument used to
                     // throw a TypeError out of this hook and kill the caller's own request.
+                    // Each header is read once into a local: Headers.get() normalises the name
+                    // per call, unlike the plain-object indexing this replaced, where repeated
+                    // access was free. Three reads per header was a mechanical-substitution
+                    // artefact, not a deliberate choice.
                     let gqlHeaders;
                     try {
                         gqlHeaders = new Headers(init?.headers
@@ -3443,17 +3447,21 @@
                         GQLDeviceID = deviceId;
                         postTwitchWorkerMessage('UpdateDeviceId', GQLDeviceID);
                     }
-                    if (typeof gqlHeaders.get('Client-Version') === 'string' && gqlHeaders.get('Client-Version') !== ClientVersion) {
-                        postTwitchWorkerMessage('UpdateClientVersion', ClientVersion = gqlHeaders.get('Client-Version'));
+                    const clientVersionHeader = gqlHeaders.get('Client-Version');
+                    if (typeof clientVersionHeader === 'string' && clientVersionHeader !== ClientVersion) {
+                        postTwitchWorkerMessage('UpdateClientVersion', ClientVersion = clientVersionHeader);
                     }
-                    if (typeof gqlHeaders.get('Client-Session-Id') === 'string' && gqlHeaders.get('Client-Session-Id') !== ClientSession) {
-                        postTwitchWorkerMessage('UpdateClientSession', ClientSession = gqlHeaders.get('Client-Session-Id'));
+                    const clientSessionHeader = gqlHeaders.get('Client-Session-Id');
+                    if (typeof clientSessionHeader === 'string' && clientSessionHeader !== ClientSession) {
+                        postTwitchWorkerMessage('UpdateClientSession', ClientSession = clientSessionHeader);
                     }
-                    if (typeof gqlHeaders.get('Client-Integrity') === 'string' && gqlHeaders.get('Client-Integrity') !== ClientIntegrityHeader) {
-                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = gqlHeaders.get('Client-Integrity'));
+                    const clientIntegrityValue = gqlHeaders.get('Client-Integrity');
+                    if (typeof clientIntegrityValue === 'string' && clientIntegrityValue !== ClientIntegrityHeader) {
+                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = clientIntegrityValue);
                     }
-                    if (typeof gqlHeaders.get('Authorization') === 'string' && gqlHeaders.get('Authorization') !== AuthorizationHeader) {
-                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = gqlHeaders.get('Authorization'));
+                    const authorizationValue = gqlHeaders.get('Authorization');
+                    if (typeof authorizationValue === 'string' && authorizationValue !== AuthorizationHeader) {
+                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = authorizationValue);
                     }
                     if (!hasLoggedHeaders && GQLDeviceID && AuthorizationHeader) {
                         hasLoggedHeaders = true;

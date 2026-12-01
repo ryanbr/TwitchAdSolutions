@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 630;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 631;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1331,6 +1331,10 @@ twitch-videoad.js text/javascript
                     // capture nothing and every backup token fetch would fail. It also tolerates
                     // a missing init: `fetch(urlContaining_gql)` with no second argument used to
                     // throw a TypeError out of this hook and kill the caller's own request.
+                    // Each header is read once into a local: Headers.get() normalises the name
+                    // per call, unlike the plain-object indexing this replaced, where repeated
+                    // access was free. Three reads per header was a mechanical-substitution
+                    // artefact, not a deliberate choice.
                     let gqlHeaders;
                     try {
                         gqlHeaders = new Headers(init?.headers
@@ -1344,11 +1348,13 @@ twitch-videoad.js text/javascript
                         gql_device_id = deviceId;
                         postTwitchWorkerMessage('UboUpdateDeviceId', gql_device_id);
                     }
-                    if (typeof gqlHeaders.get('Client-Integrity') === 'string' && gqlHeaders.get('Client-Integrity') !== ClientIntegrityHeader) {
-                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = gqlHeaders.get('Client-Integrity'));
+                    const clientIntegrityValue = gqlHeaders.get('Client-Integrity');
+                    if (typeof clientIntegrityValue === 'string' && clientIntegrityValue !== ClientIntegrityHeader) {
+                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = clientIntegrityValue);
                     }
-                    if (typeof gqlHeaders.get('Authorization') === 'string' && gqlHeaders.get('Authorization') !== AuthorizationHeader) {
-                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = gqlHeaders.get('Authorization'));
+                    const authorizationValue = gqlHeaders.get('Authorization');
+                    if (typeof authorizationValue === 'string' && authorizationValue !== AuthorizationHeader) {
+                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = authorizationValue);
                     }
                     if (!hasLoggedHeaders && gql_device_id && AuthorizationHeader) {
                         hasLoggedHeaders = true;
