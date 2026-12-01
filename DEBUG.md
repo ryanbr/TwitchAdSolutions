@@ -229,11 +229,8 @@ Shapes still missing, if you want to help. The repo has exactly one fixture: a *
 all-ads polls, a **single-ad pod**, with a master. So all of these are uncovered, and each is
 code that runs in the field against input no test has ever seen:
 
-- a **midroll**, and a **multi-ad pod** — the only pod ever captured declares one ad, so the
-  per-poll declared-end refresh and the `only N of M pod ads ever marked` tail qualification
-  have no real input at all. A field log (channel `aspen`) showed a 3-ad pod disclosing one
-  ad and never catching up, which is the case worth capturing most.
-- a **mixed** playlist with both live and ad segments — every captured poll is all-ads.
+- a **preroll with a multi-ad pod** — the midroll capture has one (5 ads), but the only
+  preroll is a single-ad pod, so the preroll path has never been seen with a real pod.
 - one carrying **`twitch-maf-ad`** — `removeClientSideAdSlotMarkers` strips these and its
   counter-based dedupe is tested only against synthetic input.
 - a **CSAI-only** break — capturable since v68.5.38, and the playlists are clean by
