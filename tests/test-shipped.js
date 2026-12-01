@@ -891,6 +891,79 @@ function playlistUris() {
     }
 }
 
+// ============================================================
+// Backup variant selection by VIDEO group name (testing only, v694)
+// ============================================================
+// The risk is twofold: changing the pick where it used to be right, and letting a name match buy
+// a cross-codec-family variant (the error-4000 splice the tiering exists to prevent). Both pinned.
+function variantNameMatch() {
+    console.log('--- backup variant VIDEO-name matching (testing only) ---');
+    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+        check('variant: ' + f + ' is untouched by the experiment', () =>
+            assert.ok(!read(f).includes('namedGroupUrl'), 'leaked into release'));
+    }
+    for (const f of ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
+        const { getStreamUrlForResolution: pick } = load(
+            [extractFunction(f, 'videoCodecFamily'), extractFunction(f, 'parseAttributes'),
+             extractFunction(f, 'getStreamUrlForResolution')],
+            ['getStreamUrlForResolution'], 'const console = { log: () => {} };');
+        const V = (attrs, url) => '#EXT-X-STREAM-INF:' + attrs + '\n' + url;
+        const master = (...vs) => '#EXTM3U\n' + vs.join('\n') + '\n';
+        const AVC = 'CODECS="avc1.4d402a,mp4a.40.2"';
+        const HEVC = 'CODECS="hvc1.2.4.L123.B0,mp4a.40.2"';
+        const target = { Resolution: '1920x1080', FrameRate: '60.000', Codecs: 'avc1.4d402a,mp4a.40.2', Video: 'chunked' };
+        const si = {};
+
+        check('variant: an exact resolution + frame rate match still wins (unchanged)', () => {
+            const m = master(
+                V(AVC + ',RESOLUTION=1280x720,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/named-but-smaller.m3u8'),
+                V(AVC + ',RESOLUTION=1920x1080,FRAME-RATE=60.000,VIDEO="1080p60"', 'https://h/exact.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/exact.m3u8');
+        });
+        check('variant: an exact resolution beats a name match when the fps differs', () => {
+            const m = master(
+                V(AVC + ',RESOLUTION=1920x1080,FRAME-RATE=30.000,VIDEO="1080p30"', 'https://h/same-res.m3u8'),
+                V(AVC + ',RESOLUTION=1280x720,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/named.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/same-res.m3u8');
+        });
+        check('variant: with no exact resolution, the VIDEO name beats closest-by-area', () => {
+            // The ps4 case: the backup labels Source at a different resolution, so area-matching
+            // would pick the nearer-but-lower rendition and we would misread it as a quality loss.
+            const m = master(
+                V(AVC + ',RESOLUTION=1600x900,FRAME-RATE=60.000,VIDEO="900p60"', 'https://h/closest-area.m3u8'),
+                V(AVC + ',RESOLUTION=2560x1440,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/named-source.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/named-source.m3u8');
+        });
+        check('variant: a name match can NOT buy a cross-family variant', () => {
+            // The safety property: HEVC 'chunked' must lose to a same-family AVC variant, or the
+            // splice risks error 4000 — which is what the codec tiering exists to prevent.
+            const m = master(
+                V(HEVC + ',RESOLUTION=1920x1080,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/hevc-named.m3u8'),
+                V(AVC + ',RESOLUTION=1280x720,FRAME-RATE=30.000,VIDEO="720p30"', 'https://h/avc-worse.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/avc-worse.m3u8');
+        });
+        check('variant: no VIDEO group on the current stream falls back to the old behaviour', () => {
+            const noGroup = { Resolution: '1920x1080', FrameRate: '60.000', Codecs: target.Codecs, Video: '' };
+            const m = master(
+                V(AVC + ',RESOLUTION=1600x900,FRAME-RATE=60.000,VIDEO="900p60"', 'https://h/closest-area.m3u8'),
+                V(AVC + ',RESOLUTION=2560x1440,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/named-source.m3u8'));
+            assert.strictEqual(pick(m, noGroup, si), 'https://h/closest-area.m3u8');
+        });
+        check('variant: no matching VIDEO group in the backup falls back to closest-by-area', () => {
+            const m = master(
+                V(AVC + ',RESOLUTION=1600x900,FRAME-RATE=60.000,VIDEO="900p60"', 'https://h/closest-area.m3u8'),
+                V(AVC + ',RESOLUTION=640x360,FRAME-RATE=30.000,VIDEO="360p30"', 'https://h/far.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/closest-area.m3u8');
+        });
+        check('variant: the first matching VIDEO group wins, not the last', () => {
+            const m = master(
+                V(AVC + ',RESOLUTION=2560x1440,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/first.m3u8'),
+                V(AVC + ',RESOLUTION=3840x2160,FRAME-RATE=60.000,VIDEO="chunked"', 'https://h/second.m3u8'));
+            assert.strictEqual(pick(m, target, si), 'https://h/first.m3u8');
+        });
+    }
+}
+
 asyncChecks.then(() => {
     // Only helpers that were ported verbatim across all four files. Byte-identity is NOT the
     // invariant for the rest: CLAUDE.md describes the pairs as "same logic, different format",
@@ -899,8 +972,13 @@ asyncChecks.then(() => {
     // reports differences that are by design — those two want behavioural tests instead, which
     // need a worker-scope prelude (AdSegmentCache, signifiers, postMessage) and are the obvious
     // next step rather than something to fake here.
+    // parseAttributes is back in this list. It was removed on 2026-12-01 after being read as a
+    // legitimate release/testing divergence; it was not. The testing copy had lost release's
+    // "#TAG:" normalization, so every caller passing a whole STREAM-INF line (two of them) lost
+    // the line's FIRST attribute — silently, since the mangled key just never matched a lookup.
     parity(VAFT, ['videoCodecFamily', 'removeClientSideAdSlotMarkers', 'fetchWithTimeout',
-                  'getPlayerVideoElement', 'getIndependentVideoAdLabel', 'hasAdTags'],
+                  'getPlayerVideoElement', 'getIndependentVideoAdLabel', 'hasAdTags',
+                  'parseAttributes'],
            'the vaft pair + testing pair');
     parity(VSN, ['removeClientSideAdSlotMarkers', 'fetchWithTimeout'], 'the video-swap-new files');
     relayGuard();
@@ -912,6 +990,7 @@ asyncChecks.then(() => {
     vodAdBlocking();
     candidatePlatform();
     playlistUris();
+    variantNameMatch();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 693;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 694;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1284,6 +1284,14 @@ twitch-videoad.js text/javascript
         const targetFamily = videoCodecFamily(resolutionInfo.Codecs);
         let matchedResolutionUrl = null;
         let matchedFrameRate = false;
+        // VIDEO group name of the rendition currently playing, e.g. 'chunked' (Source) or
+        // '720p60'. A stronger identity than RESOLUTION: 'chunked' is the Source rendition
+        // whatever resolution it carries, and a backup master from another platform can label
+        // the same rendition differently — which matters now that a candidate can request a
+        // different platform (site-PS4, v691). Mirrors chardido/twizen-adblock's matchVariant,
+        // which tries the VIDEO name before falling back to closest area + fps.
+        const targetGroup = resolutionInfo.Video || '';
+        let namedGroupUrl = null;
         let closestResolutionUrl = null;
         let closestResolutionDifference = Infinity;
         let unknownClosestUrl = null;
@@ -1312,6 +1320,12 @@ twitch-videoad.js text/javascript
                     const [width, height] = resolution.split('x').map(Number);
                     const difference = Math.abs((width * height) - (targetWidth * targetHeight));
                     if (knownSameFamily) {
+                        // Deliberately inside the same-family tier: a name match in a different
+                        // codec family would be exactly the error-4000 splice the tiering exists
+                        // to prevent, so the name can never buy a cross-family variant.
+                        if (targetGroup && attributes['VIDEO'] === targetGroup && !namedGroupUrl) {
+                            namedGroupUrl = encodingsLines[i + 1];
+                        }
                         if (resolution == resolutionInfo.Resolution && (!matchedResolutionUrl || (!matchedFrameRate && frameRate == resolutionInfo.FrameRate))) {
                             matchedResolutionUrl = encodingsLines[i + 1];
                             matchedFrameRate = frameRate == resolutionInfo.FrameRate;
@@ -1337,7 +1351,11 @@ twitch-videoad.js text/javascript
                 }
             }
         }
-        const sameFamilyPick = matchedResolutionUrl || closestResolutionUrl;
+        // Order matters: an exact resolution match still wins, so the common case is
+        // byte-identical to before. The name only decides when no same-family variant carries
+        // the current resolution — the case that previously fell through to closest-by-area and
+        // could pick a lower rendition from a differently-labelled ladder.
+        const sameFamilyPick = matchedResolutionUrl || namedGroupUrl || closestResolutionUrl;
         if (sameFamilyPick) {
             return sameFamilyPick;
         }
@@ -2028,6 +2046,12 @@ twitch-videoad.js text/javascript
         return textStr;
     }
     function parseAttributes(str) {
+        if (!str) return {};
+        // Normalize: always pass only attribute section
+        if (str.charCodeAt(0) === 35) { // '#'
+            const idx = str.indexOf(':');
+            if (idx !== -1) str = str.slice(idx + 1);
+        }
         return Object.fromEntries(
             str.split(/(?:^|,)((?:[^=]*)=(?:"[^"]*"|[^,]*))/)
             .filter(Boolean)

@@ -33,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.20/106, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 693.0.0/693, video-swap-new -/624.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.20/106, video-swap-new 1.90/58, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 694.0.0/694, video-swap-new -/624.
 
 ## localStorage Config
 
@@ -107,7 +107,9 @@ Byte-identical parity is **not** an invariant for pre-existing functions: the uB
 
 Testing files include experimental features (ad completion spoofing, lower thresholds, removed pruneStreamInfos). Don't apply to main scripts without explicit request.
 
-Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `parseBackupCandidate` (v692), `absolutizePlaylistUris` (v693). Testing-script-only changes commit directly to master; PRs are for release scripts.
+Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `parseBackupCandidate` (v692), `absolutizePlaylistUris` (v693).
+
+`parseAttributes` normalizes a leading `#TAG:` itself, so callers may pass a whole playlist line or just the attribute section. Keep it that way: two callers pass whole `#EXT-X-STREAM-INF` lines, and a copy without that normalization silently drops each line's **first** attribute (the mangled key simply never matches a lookup). `tests/test-shipped.js` asserts all four files carry identical text. Testing-script-only changes commit directly to master; PRs are for release scripts.
 
 ## Backup Player Types
 
