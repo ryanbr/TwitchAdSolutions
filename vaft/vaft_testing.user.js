@@ -1331,8 +1331,11 @@
                 // never over a real same-family match, however much closer its resolution.
                 // A known different family is the error-4000 risk and goes last.
                 // When the current stream's own family is unknown there is nothing to rank
-                // against, so every variant stays in the primary tier — the old codec-blind
-                // selection verbatim, frame-rate preference included.
+                // against, so every variant stays in the primary tier: codec-blind selection,
+                // frame-rate preference included. Note that since v694 the VIDEO-group match
+                // below also applies in that tier, so with no exact resolution match the group
+                // name decides rather than closest-area — which is no worse a basis than area
+                // when the codec gives us nothing to go on, but it is not the pre-v694 pick.
                 const knownSameFamily = targetFamily === 'unknown' || (family === targetFamily && family !== 'unknown');
                 const unknownFamily = family === 'unknown';
                 if (resolution) {
