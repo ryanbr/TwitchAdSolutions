@@ -1415,6 +1415,70 @@ function realCapture() {
         assert.deepStrictEqual(tripped, ['stitched-ad', 'twitch-stitched']);
     });
 
+// The empirical basis for leaving those two signifiers dead. If Twitch ever emits CLASS first,
+    // this fails and the signifiers above start matching -- which is the moment to re-read the
+    // note there, because it changes behaviour rather than fixing it.
+    check('capture: every DATERANGE in the capture puts ID before CLASS', () => {
+        const lines = [];
+        for (const poll of polls) {
+            for (const l of poll.split('\n')) { if (l.startsWith('#EXT-X-DATERANGE')) { lines.push(l); } }
+        }
+        for (const l of (fx.master || '').split('\n')) {
+            if (l.startsWith('#EXT-X-DATERANGE')) { lines.push(l); }
+        }
+        assert.ok(lines.length >= 40, 'expected the fixture to carry plenty of DATERANGEs, got ' + lines.length);
+        const classFirst = lines.filter((l) => l.startsWith('#EXT-X-DATERANGE:CLASS='));
+        assert.deepStrictEqual(classFirst, [],
+            'a DATERANGE with CLASS first would make the anchored signifiers live: ' + classFirst[0]);
+        // And the classes really are varied, so this is not one tag's quirk.
+        const classes = new Set();
+        for (const l of lines) { const m = l.match(/CLASS="([^"]+)"/); if (m) { classes.add(m[1]); } }
+        assert.ok(classes.size >= 5, 'expected several DATERANGE classes, got ' + classes.size);
+    });
+
+    // Two AdSignifiers entries anchor CLASS= directly to EXT-X-DATERANGE:, and real Twitch output
+    // puts ID= first -- so they never match. This capture proves it: it carries a
+    // CLASS="twitch-trigger" DATERANGE and the twitch-trigger signifier does not trip on it. Only
+    // the bare 'stitched-ad'/'twitch-stitched' substrings do any work on real input, which is why
+    // nothing has ever looked wrong.
+    //
+    // This is pinned, NOT a bug to fix by loosening the pattern. CLAUDE.md records from field logs
+    // that twitch-maf-ad markers persist for minutes and appear outside ad breaks; a signifier that
+    // matched them would make hasAdTags true almost permanently, and vaft would behave as though a
+    // break never ended. The twitch-trigger case is simply unmeasured outside a break. Loosening
+    // either needs evidence first, so the dead state is asserted to stay dead until then.
+    check('signifiers: the CLASS-anchored entries do not match real Twitch attribute order', () => {
+        const w = workerScope(VAFT[0]);
+        const anchored = w.signifiers.filter((sig) => sig.startsWith('EXT-X-DATERANGE:CLASS='));
+        assert.strictEqual(anchored.length, 2, 'expected two CLASS-anchored signifiers');
+        for (const sig of anchored) {
+            const cls = sig.match(/CLASS="([^"]+)"/)[1];
+            // Real shape: ID first, as every DATERANGE in the captured fixture is written.
+            const real = '#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="' + cls + '",DURATION=15.0\n'
+                       + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
+            assert.strictEqual(w.hasAdTags(real), false,
+                cls + ': this signifier is dead against real attribute order. If this now passes, '
+                    + 'Twitch changed its output or someone loosened the pattern -- read the note '
+                    + 'above before treating either as a fix.');
+            // It does match when CLASS happens to come first, which is the shape it was written for.
+            const assumed = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="' + cls + '",DURATION=15.0\n'
+                          + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
+            assert.strictEqual(w.hasAdTags(assumed), true, cls + ': signifier matches nothing at all');
+        }
+    });
+
+    // The strip path is order-independent, so marker REMOVAL is unaffected by the above.
+    check('signifiers: marker removal still works on real attribute order', () => {
+        const rm = load([extractFunction(VAFT[0], 'removeClientSideAdSlotMarkers')],
+                        ['removeClientSideAdSlotMarkers'], QUIET).removeClientSideAdSlotMarkers;
+        const pl = '#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-maf-ad",DURATION=15.0\n'
+                 + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
+        const out = rm(pl);
+        assert.ok(!out.includes('twitch-maf-ad'), 'the maf-ad marker must be stripped regardless of '
+            + 'attribute order -- removal matches per line, unlike the signifier');
+        assert.ok(out.includes('https://h.example.net/x.ts'), 'the live segment must survive');
+    });
+
     check('capture: every ad segment is cached, across all six polls', () => {
         const w = workerScope(VAFT[0]);
         const si = w.streamInfo();

@@ -75,6 +75,16 @@ All read at init, injected into worker blob:
 
 Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`, not `/channel/hls/`, so `processM3U8` finds no `streamInfo` and returns it untouched, and the buffer monitor gates on `content.type === 'live'`. Replay ads are client-side only. Since v68.5.20 the fetch and XHR hooks fail those requests on replay pages (`shouldBlockVodAdRequest`), after the CSAI counter so the tally survives. The pathname test gates everything, so live pages take the old path unchanged.
 
+## Ad Signifiers
+
+**Two of the five `AdSignifiers` do not match any Twitch output we have ever captured.** `EXT-X-DATERANGE:CLASS="twitch-maf-ad"` and `EXT-X-DATERANGE:CLASS="twitch-trigger"` anchor `CLASS=` directly to `EXT-X-DATERANGE:`, and Twitch emits `ID=` first — in **44 of 44** DATERANGE lines across the captured fixture's six polls and its master, spanning six distinct CLASS values. Those two bare substrings `stitched-ad` and `twitch-stitched` do all the real work, which is why nothing has ever looked wrong.
+
+The direct proof is `twitch-trigger`: the fixture carries a `CLASS="twitch-trigger"` DATERANGE and the matched signifiers are only `['stitched-ad', 'twitch-stitched']`. For `twitch-maf-ad` the conclusion is an inference from the same attribute order, since **no capture has ever contained a maf-ad line** — one of the shapes `DEBUG.md` still lists as missing. And it rests on one session's output: HLS does not mandate attribute order, so this is Twitch's current template rather than a guarantee.
+
+**Do not "fix" this by loosening the pattern.** Field logs show `twitch-maf-ad` markers persisting for minutes and appearing *outside* ad breaks (see the counter-dedupe note under Debug Logging). A signifier that matched them would make `hasAdTags` true almost permanently, and vaft would behave as though a break never ended — constant backup swapping and reloads. The `twitch-trigger` case is simply unmeasured outside a break. Either change needs field evidence first, so `tests/test-shipped.js` asserts the dead state **stays** dead and explains why; if that test starts failing, Twitch changed its attribute order or someone loosened the pattern, and both need reading before being treated as a fix.
+
+Marker *removal* is unaffected: `removeClientSideAdSlotMarkers` tests each line for `CLASS="twitch-maf-ad"` independently of attribute order, so stripping works on real input. Only detection is dead.
+
 ## CSAI vs SSAI
 
 - **SSAI** (Server-Side Ad Insertion) — ads embedded in m3u8 segments. Blockable by stripping.

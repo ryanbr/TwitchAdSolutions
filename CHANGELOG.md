@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Fixed (documentation and tests only)
+- **Two of the five `AdSignifiers` do not match any Twitch output we have captured**, found while running the new tool over a playlist carrying every exotic tag and noticing `twitch-maf-ad` was absent from the reported signifiers. `EXT-X-DATERANGE:CLASS="twitch-maf-ad"` and `EXT-X-DATERANGE:CLASS="twitch-trigger"` anchor `CLASS=` directly to `EXT-X-DATERANGE:`, and Twitch emits `ID=` first — in 44 of 44 DATERANGE lines across the fixture's six polls and its master, over six distinct CLASS values. The bare `stitched-ad` and `twitch-stitched` substrings have been doing all the work, which is why nothing ever looked wrong.
+
+  The direct proof is `twitch-trigger`: the fixture carries one and it is not among the matched signifiers. `twitch-maf-ad` is an inference from the same attribute order — no capture has ever contained a maf-ad line, which is itself one of the gaps `DEBUG.md` lists. And it is one session's output; HLS does not mandate attribute order.
+
+  **Deliberately not fixed by loosening the pattern.** Field logs already record `twitch-maf-ad` markers persisting for minutes and appearing *outside* ad breaks; a signifier matching them would make `hasAdTags` true almost permanently, and vaft would behave as though a break never ended — constant backup swapping and reloads. `twitch-trigger` is simply unmeasured outside a break. Both need field evidence first, so the dead state is now asserted to **stay** dead, the reasoning lives in the test and in CLAUDE.md, and the test names what to read if it ever starts failing.
+
+  Marker *removal* is unaffected and now has its own assertion: `removeClientSideAdSlotMarkers` tests each line for the class independently of attribute order, so stripping works on real input. Only detection is dead.
+
 ### Added
 - **`tools/fixture-from-polls.js`** — builds a `tests/fixtures/*.json` from media playlists saved out of DevTools, either as raw `.m3u8` files in playlist order or straight from a HAR export. A fixture no longer depends on the in-page `twitchAdSolutions_capturePlaylists` flag working, which matters because when that flag captures nothing there is no fixture *and* no diagnosis — the state a field report has been stuck in since v68.5.36.
 
@@ -33,7 +42,7 @@ Three more found on re-review, two of them in the tool's own plumbing rather tha
 
 - The no-copied-rules guard fired on a comment again, this time on one containing the literal call it forbids. Reworded again rather than relaxed, and the comment now says why it cannot spell the call out.
 
-480 assertions, up from 464. Tool timings: 0.03s for 80 polls, 0.12s and 216MB peak for a 79MB HAR.
+482 assertions, up from 464. Tool timings: 0.03s for 80 polls, 0.12s and 216MB peak for a 79MB HAR.
 
 ## v68.5.40 (2026-12-02)
 
