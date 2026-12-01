@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.28
+// @version      68.5.29
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 114;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 115;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3457,28 +3457,66 @@
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        // Cheap necessary-condition pre-filter, so the exact check below does not pay for a
+        // new URL() parse on every main-thread fetch on the page. Any URL whose origin is
+        // https://gql.twitch.tv must contain that host substring, so this cannot cause a false
+        // negative — but it MUST be case-insensitive: new URL() lowercases the host, so
+        // 'https://GQL.TWITCH.TV/gql' has the matching origin while the raw string does not
+        // contain the lowercase literal. A plain .includes() here silently stops capturing.
+        const gqlHostHint = /gql\.twitch\.tv/i;
         window.fetch = maskAsNative(function(url, init) {
-            if (typeof url === 'string') {
-                if (url.includes('gql')) {
-                    let deviceId = init.headers['X-Device-Id'];
+            // Normalise every form fetch() accepts. Gating on `typeof url === 'string'` skipped
+            // fetch(new Request(...)) and fetch(new URL(...)) outright — no header capture, no
+            // playerType spoof, no CSAI tally — and Twitch may use either at any time.
+            const requestUrl = typeof url === 'string' ? url
+                : url instanceof URL ? url.href
+                : (typeof Request !== 'undefined' && url instanceof Request) ? url.url
+                : '';
+            let gqlUrl;
+            if (requestUrl && gqlHostHint.test(requestUrl)) {
+                try { gqlUrl = new URL(requestUrl, location.href); } catch {}
+            }
+            if (requestUrl) {
+                // Exact origin + path, not url.includes('gql'). That matched any URL carrying
+                // those three letters — /assets/gql-polyfill.js, ?ref=gql, another service's
+                // GraphQL endpoint — and on a match we capture Authorization / Client-Integrity
+                // and rewrite the body. A third-party request could therefore poison the
+                // credentials handed to the worker, whose token fetches would then fail and
+                // surface as "no backup found", nowhere near the cause. An embedded-credential
+                // URL (user:pass@) is rejected too: whatever that is, it is not Twitch's own
+                // request. Ported from xBandaku/TwitchAdSolutions.
+                if (gqlUrl && gqlUrl.origin === 'https://gql.twitch.tv' && gqlUrl.pathname === '/gql'
+                    && !gqlUrl.username && !gqlUrl.password) {
+                    // Read through the Headers API rather than indexing init.headers as a plain
+                    // object. init.headers may be a Headers instance, or the headers may live on
+                    // a Request, and ['X-Device-Id'] silently reads undefined there — we would
+                    // capture nothing and every backup token fetch would fail. It also tolerates
+                    // a missing init: `fetch(urlContaining_gql)` with no second argument used to
+                    // throw a TypeError out of this hook and kill the caller's own request.
+                    let gqlHeaders;
+                    try {
+                        gqlHeaders = new Headers(init?.headers
+                            ?? ((typeof Request !== 'undefined' && url instanceof Request) ? url.headers : undefined));
+                    } catch { gqlHeaders = new Headers(); }
+                    let deviceId = gqlHeaders.get('X-Device-Id');
                     if (typeof deviceId !== 'string') {
-                        deviceId = init.headers['Device-ID'];
+                        deviceId = gqlHeaders.get('Device-ID');
                     }
                     if (typeof deviceId === 'string' && GQLDeviceID != deviceId) {
                         GQLDeviceID = deviceId;
                         postTwitchWorkerMessage('UpdateDeviceId', GQLDeviceID);
                     }
-                    if (typeof init.headers['Client-Version'] === 'string' && init.headers['Client-Version'] !== ClientVersion) {
-                        postTwitchWorkerMessage('UpdateClientVersion', ClientVersion = init.headers['Client-Version']);
+                    if (typeof gqlHeaders.get('Client-Version') === 'string' && gqlHeaders.get('Client-Version') !== ClientVersion) {
+                        postTwitchWorkerMessage('UpdateClientVersion', ClientVersion = gqlHeaders.get('Client-Version'));
                     }
-                    if (typeof init.headers['Client-Session-Id'] === 'string' && init.headers['Client-Session-Id'] !== ClientSession) {
-                        postTwitchWorkerMessage('UpdateClientSession', ClientSession = init.headers['Client-Session-Id']);
+                    if (typeof gqlHeaders.get('Client-Session-Id') === 'string' && gqlHeaders.get('Client-Session-Id') !== ClientSession) {
+                        postTwitchWorkerMessage('UpdateClientSession', ClientSession = gqlHeaders.get('Client-Session-Id'));
                     }
-                    if (typeof init.headers['Client-Integrity'] === 'string' && init.headers['Client-Integrity'] !== ClientIntegrityHeader) {
-                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = init.headers['Client-Integrity']);
+                    if (typeof gqlHeaders.get('Client-Integrity') === 'string' && gqlHeaders.get('Client-Integrity') !== ClientIntegrityHeader) {
+                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = gqlHeaders.get('Client-Integrity'));
                     }
-                    if (typeof init.headers['Authorization'] === 'string' && init.headers['Authorization'] !== AuthorizationHeader) {
-                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = init.headers['Authorization']);
+                    if (typeof gqlHeaders.get('Authorization') === 'string' && gqlHeaders.get('Authorization') !== AuthorizationHeader) {
+                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = gqlHeaders.get('Authorization'));
                     }
                     if (!hasLoggedHeaders && GQLDeviceID && AuthorizationHeader) {
                         hasLoggedHeaders = true;
@@ -3488,7 +3526,12 @@
                     if (init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken') && init.body.includes('picture-by-picture')) {
                         init.body = '';
                     }
-                    if (ForceAccessTokenPlayerType && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
+                    // A Request's body does not live on init, and a Request's body cannot be
+                    // mutated in place — so a PlaybackAccessToken sent as fetch(new Request(...))
+                    // has its headers captured but its playerType left alone. Rebuilding the
+                    // Request to rewrite it would risk the body / duplex / stream semantics for a
+                    // form Twitch does not currently use, so this is documented, not handled.
+                    if (ForceAccessTokenPlayerType && init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
                         let replacedPlayerType = '';
                         const newBody = JSON.parse(init.body);
                         if (Array.isArray(newBody)) {
@@ -3510,14 +3553,14 @@
                         }
                     }
                 }
-                if (url.includes('edge.ads.twitch.tv')) {
-                    const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+                if (requestUrl.includes('edge.ads.twitch.tv')) {
+                    const csaiType = requestUrl.includes('bp=midroll') ? 'midroll' : requestUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     countCsaiRequest(csaiType, 'fetch');
                 }
             }
             // After the CSAI counter above on purpose: a replay page should still report its
             // CSAI tally, not just the block count.
-            if (shouldBlockVodAdRequest(typeof url === 'string' ? url : (url && url.url) || url, 'fetch')) {
+            if (shouldBlockVodAdRequest(requestUrl, 'fetch')) {
                 return Promise.reject(new TypeError('Failed to fetch'));
             }
             return realFetch.apply(this, arguments);

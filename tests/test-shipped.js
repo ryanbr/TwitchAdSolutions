@@ -13,7 +13,14 @@ let failed = 0;
 
 function check(message, fn) {
     try {
-        fn();
+        const r = fn();
+        // An async body would return a promise here and its assertion failures would be
+        // swallowed as unhandled rejections — every such test would pass unconditionally.
+        // This bit once already; fail loudly instead.
+        if (r && typeof r.then === 'function') {
+            throw new Error('test body returned a promise — check() is synchronous, so its '
+                + 'assertions could never fail; make the body synchronous');
+        }
         passed++;
     } catch (err) {
         failed++;
@@ -584,6 +591,135 @@ function postReloadResume() {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Window fetch hook (v68.5.29). The GQL match used to be url.includes('gql') with plain-object
+// header indexing, which (1) threw a TypeError out of our hook when init was absent, killing the
+// caller's request, (2) read nothing when headers were a Headers instance, (3) matched any URL
+// containing those three letters and captured its credentials, and (4) skipped Request/URL
+// arguments entirely. The hook is an assignment inside an IIFE, so the real text is sliced
+// between fixed anchors and evaluated with stubs — node provides Headers/Request/URL.
+function fetchHook(file) {
+    const src = read(file);
+    // Start at the pre-filter regex, not the assignment, so the slice carries the real
+    // gqlHostHint rather than a stand-in declared by this test.
+    const START = '        const gqlHostHint =';
+    const END = "        }, 'fetch');";
+    const a = src.indexOf(START);
+    const b = src.indexOf(END, a);
+    assert.ok(a > 0 && b > a, file + ': fetch hook anchors found');
+    const body = src.slice(a, b + END.length);
+
+    function build() {
+        const sent = [];
+        const csai = [];
+        const fn = new Function('maskAsNative', 'postTwitchWorkerMessage', 'countCsaiRequest',
+                                'shouldBlockVodAdRequest', 'realFetch', 'location', 'console', 'window',
+            // Both naming conventions: vaft uses GQLDeviceID / ForceAccessTokenPlayerType,
+            // video-swap-new uses gql_device_id / OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE. Declaring
+            // the superset keeps one test body working against both families.
+            'let GQLDeviceID = null, gql_device_id = null, AuthorizationHeader = null,'
+            + ' ClientVersion = null, ClientSession = null, ClientIntegrityHeader = null;\n'
+            + "const ForceAccessTokenPlayerType = 'popout';\n"
+            + "const OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = 'popout';\n"
+            + 'let hasLoggedHeaders = false;\n'
+            // video-swap-new logs CSAI inline through a once-per-type latch instead of
+            // countCsaiRequest(); vaft has no such variable, and declaring it is harmless.
+            + 'const loggedCsaiTypes = new Set();\n'
+            + body + '\nreturn window.fetch;');
+        const win = {};
+        const hook = fn((f) => f, (k, v) => sent.push([k, v]), (t, tr) => csai.push([t, tr]),
+                        () => false, () => Promise.resolve('real'),
+                        { href: 'https://www.twitch.tv/x' }, { log: () => {} }, win);
+        return { hook, sent, csai, got: (k) => (sent.find((e) => e[0] === k) || [])[1] };
+    }
+
+    const GQL = 'https://gql.twitch.tv/gql';
+    // video-swap-new posts UboUpdateDeviceId where vaft posts UpdateDeviceId.
+    const DEV_KEY = body.includes("'UboUpdateDeviceId'") ? 'UboUpdateDeviceId' : 'UpdateDeviceId';
+    // vaft routes CSAI through countCsaiRequest(); video-swap-new logs it inline via a
+    // once-per-type latch, so only vaft can assert the counter's arguments. Both can assert the
+    // thing that actually matters here: a URL object reaches the CSAI path without throwing.
+    const hasCsaiCounter = body.includes('countCsaiRequest(');
+    const hasCsai = body.includes('edge.ads.twitch.tv');
+
+    // 1. The ordinary case, headers as a plain object, must keep working.
+    check(file + ': captures GQL headers from a plain object', () => {
+        const t = build();
+        t.hook(GQL, { headers: { 'X-Device-Id': 'dev1', 'Authorization': 'OAuth tok' } });
+        assert.strictEqual(t.got(DEV_KEY), 'dev1');
+        assert.strictEqual(t.got('UpdateAuthorizationHeader'), 'OAuth tok');
+    });
+
+    // 2. Finding (2): a Headers instance read as a plain object yields undefined, so we would
+    //    capture nothing and every backup token fetch would fail.
+    check(file + ': captures GQL headers from a Headers instance', () => {
+        const t = build();
+        t.hook(GQL, { headers: new Headers({ 'X-Device-Id': 'dev2', 'Authorization': 'OAuth t2' }) });
+        assert.strictEqual(t.got(DEV_KEY), 'dev2');
+        assert.strictEqual(t.got('UpdateAuthorizationHeader'), 'OAuth t2');
+    });
+
+    // 3. Finding (1): no init at all. This threw out of our hook and killed the caller's request.
+    check(file + ': does not throw when init is absent', () => {
+        const t = build();
+        // Must not throw out of the hook: that would kill the caller's own request.
+        t.hook(GQL);
+        assert.strictEqual(t.got(DEV_KEY), undefined);
+    });
+
+    // 4. Finding (3): a third-party URL merely containing "gql" must not have its credentials
+    //    captured — that poisons what the worker sends to Twitch.
+    check(file + ': ignores a non-Twitch URL containing "gql"', () => {
+        const t = build();
+        t.hook('https://cdn.example.com/assets/gql-polyfill.js',
+                     { headers: { 'X-Device-Id': 'evil', 'Authorization': 'OAuth evil' } });
+        assert.strictEqual(t.got(DEV_KEY), undefined);
+        assert.strictEqual(t.got('UpdateAuthorizationHeader'), undefined);
+    });
+
+    // 4b. The pre-filter that keeps new URL() off every page fetch must be case-insensitive:
+    //     new URL() lowercases the host, so this URL's origin matches while the raw string does
+    //     not contain the lowercase literal. A plain .includes() pre-filter fails this.
+    check(file + ': captures from an uppercase-host GQL URL', () => {
+        const t = build();
+        t.hook('https://GQL.TWITCH.TV/gql', { headers: { 'X-Device-Id': 'devUP' } });
+        assert.strictEqual(t.got(DEV_KEY), 'devUP');
+    });
+
+    // 5. Embedded credentials: right origin, but not a request Twitch's own player would make.
+    check(file + ': ignores a GQL URL carrying embedded credentials', () => {
+        const t = build();
+        t.hook('https://user:pass@gql.twitch.tv/gql',
+                     { headers: { 'X-Device-Id': 'dev3' } });
+        assert.strictEqual(t.got(DEV_KEY), undefined);
+    });
+
+    // 6. Finding (4): a Request argument bypassed the hook completely.
+    check(file + ': captures GQL headers from a Request argument', () => {
+        const t = build();
+        t.hook(new Request(GQL, { headers: { 'X-Device-Id': 'dev4', 'Authorization': 'OAuth t4' } }));
+        assert.strictEqual(t.got(DEV_KEY), 'dev4');
+    });
+
+    // 7. The playerType spoof must still fire — it is the one capability that works even when
+    //    the worker hook never engages (e.g. native HLS on iOS).
+    check(file + ': still rewrites playerType in a PlaybackAccessToken body', () => {
+        const t = build();
+        const init = { headers: {}, body: JSON.stringify({ operationName: 'PlaybackAccessToken', variables: { playerType: 'site' } }) };
+        t.hook(GQL, init);
+        assert.strictEqual(JSON.parse(init.body).variables.playerType, 'popout');
+    });
+
+    // 8. A URL object is normalised too, so the CSAI tally sees it.
+    if (hasCsai) { check(file + ': handles a CSAI request given as a URL object', () => {
+        const t = build();
+        t.hook(new URL('https://edge.ads.twitch.tv/x?bp=midroll'));
+        if (hasCsaiCounter) {
+            assert.deepStrictEqual(t.csai[0], ['midroll', 'fetch']);
+        }
+    }); }
+}
+
 function tabFocusIntent() {
     // Release honours userPauseIntent as a final guard; testing deliberately clears it, licensed
     // by sawHidden (see the comment at that site), so the two are asserted separately.
@@ -1021,7 +1157,11 @@ function vodAdBlocking() {
     check('vod: the CSAI counter runs before the block in every file', () => {
         for (const f of VAFT) {
             const t = read(f);
-            assert.ok(t.indexOf("countCsaiRequest(csaiType, 'fetch')") < t.indexOf('shouldBlockVodAdRequest(typeof url'),
+            // The call takes the normalised requestUrl since v68.5.29; assert on the real text
+            // so a rewrite of this call fails loudly here rather than silently returning -1.
+            const blockAt = t.indexOf("shouldBlockVodAdRequest(requestUrl, 'fetch')");
+            assert.ok(blockAt > 0, f + ': fetch VOD-block call found');
+            assert.ok(t.indexOf("countCsaiRequest(csaiType, 'fetch')") < blockAt,
                 f + ': fetch block precedes the CSAI counter');
             assert.ok(t.indexOf("countCsaiRequest(csaiType, 'xhr')") < t.indexOf("shouldBlockVodAdRequest(url, 'xhr')"),
                 f + ': xhr block precedes the CSAI counter');
@@ -1349,6 +1489,7 @@ asyncChecks.then(() => {
     for (const f of VAFT.concat(VSN)) { tabFocusResume(f); }
     tabFocusIntent();
     postReloadResume();
+    for (const f of VAFT.concat(VSN)) { fetchHook(f); }
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

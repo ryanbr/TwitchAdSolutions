@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 629;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 630;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1295,22 +1295,60 @@ twitch-videoad.js text/javascript
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        // Cheap necessary-condition pre-filter, so the exact check below does not pay for a
+        // new URL() parse on every main-thread fetch on the page. Any URL whose origin is
+        // https://gql.twitch.tv must contain that host substring, so this cannot cause a false
+        // negative — but it MUST be case-insensitive: new URL() lowercases the host, so
+        // 'https://GQL.TWITCH.TV/gql' has the matching origin while the raw string does not
+        // contain the lowercase literal. A plain .includes() here silently stops capturing.
+        const gqlHostHint = /gql\.twitch\.tv/i;
         window.fetch = maskAsNative(function(url, init) {
-            if (typeof url === 'string') {
-                if (url.includes('gql')) {
-                    let deviceId = init.headers['X-Device-Id'];
+            // Normalise every form fetch() accepts. Gating on `typeof url === 'string'` skipped
+            // fetch(new Request(...)) and fetch(new URL(...)) outright — no header capture, no
+            // playerType spoof, no CSAI tally — and Twitch may use either at any time.
+            const requestUrl = typeof url === 'string' ? url
+                : url instanceof URL ? url.href
+                : (typeof Request !== 'undefined' && url instanceof Request) ? url.url
+                : '';
+            let gqlUrl;
+            if (requestUrl && gqlHostHint.test(requestUrl)) {
+                try { gqlUrl = new URL(requestUrl, location.href); } catch {}
+            }
+            if (requestUrl) {
+                // Exact origin + path, not url.includes('gql'). That matched any URL carrying
+                // those three letters — /assets/gql-polyfill.js, ?ref=gql, another service's
+                // GraphQL endpoint — and on a match we capture Authorization / Client-Integrity
+                // and rewrite the body. A third-party request could therefore poison the
+                // credentials handed to the worker, whose token fetches would then fail and
+                // surface as "no backup found", nowhere near the cause. An embedded-credential
+                // URL (user:pass@) is rejected too: whatever that is, it is not Twitch's own
+                // request. Ported from xBandaku/TwitchAdSolutions.
+                if (gqlUrl && gqlUrl.origin === 'https://gql.twitch.tv' && gqlUrl.pathname === '/gql'
+                    && !gqlUrl.username && !gqlUrl.password) {
+                    // Read through the Headers API rather than indexing init.headers as a plain
+                    // object. init.headers may be a Headers instance, or the headers may live on
+                    // a Request, and ['X-Device-Id'] silently reads undefined there — we would
+                    // capture nothing and every backup token fetch would fail. It also tolerates
+                    // a missing init: `fetch(urlContaining_gql)` with no second argument used to
+                    // throw a TypeError out of this hook and kill the caller's own request.
+                    let gqlHeaders;
+                    try {
+                        gqlHeaders = new Headers(init?.headers
+                            ?? ((typeof Request !== 'undefined' && url instanceof Request) ? url.headers : undefined));
+                    } catch { gqlHeaders = new Headers(); }
+                    let deviceId = gqlHeaders.get('X-Device-Id');
                     if (typeof deviceId !== 'string') {
-                        deviceId = init.headers['Device-ID'];
+                        deviceId = gqlHeaders.get('Device-ID');
                     }
                     if (typeof deviceId === 'string' && gql_device_id != deviceId) {
                         gql_device_id = deviceId;
                         postTwitchWorkerMessage('UboUpdateDeviceId', gql_device_id);
                     }
-                    if (typeof init.headers['Client-Integrity'] === 'string' && init.headers['Client-Integrity'] !== ClientIntegrityHeader) {
-                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = init.headers['Client-Integrity']);
+                    if (typeof gqlHeaders.get('Client-Integrity') === 'string' && gqlHeaders.get('Client-Integrity') !== ClientIntegrityHeader) {
+                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = gqlHeaders.get('Client-Integrity'));
                     }
-                    if (typeof init.headers['Authorization'] === 'string' && init.headers['Authorization'] !== AuthorizationHeader) {
-                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = init.headers['Authorization']);
+                    if (typeof gqlHeaders.get('Authorization') === 'string' && gqlHeaders.get('Authorization') !== AuthorizationHeader) {
+                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = gqlHeaders.get('Authorization'));
                     }
                     if (!hasLoggedHeaders && gql_device_id && AuthorizationHeader) {
                         hasLoggedHeaders = true;
@@ -1320,7 +1358,12 @@ twitch-videoad.js text/javascript
                     if (init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken') && init.body.includes('picture-by-picture')) {
                         init.body = '';
                     }
-                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
+                    // A Request's body does not live on init, and a Request's body cannot be
+                    // mutated in place — so a PlaybackAccessToken sent as fetch(new Request(...))
+                    // has its headers captured but its playerType left alone. Rebuilding the
+                    // Request to rewrite it would risk the body / duplex / stream semantics for a
+                    // form Twitch does not currently use, so this is documented, not handled.
+                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
                         let replacedPlayerType = '';
                         const newBody = JSON.parse(init.body);
                         if (Array.isArray(newBody)) {

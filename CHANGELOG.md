@@ -1,5 +1,27 @@
 ## Unreleased
 
+## v68.5.29 (2026-12-01)
+
+### Fixed
+- **Hardened the window `fetch` hook's GQL detection** — ported from xBandaku/TwitchAdSolutions, with two further bugs found while porting. Four defects in the hook everything else depends on:
+
+  - **It could throw into unrelated page code.** `init.headers['X-Device-Id']` was dereferenced without checking `init` existed, so any script calling `fetch(urlContaining_gql)` with no second argument got a `TypeError` thrown out of our replacement `fetch` — killing *their* request. The sibling body-rewrite line eleven lines below already had an `init &&` guard; the first dereference did not.
+  - **Header reads assumed a plain object.** `init.headers` may be a `Headers` instance, or the headers may live on a `Request`, where `['X-Device-Id']` silently reads `undefined`. It worked only because Twitch happens to pass object literals today; the day that changes, no DeviceId or Authorization is captured and every backup token fetch fails. Now read through the `Headers` API.
+  - **`url.includes('gql')` matched far too much.** Any URL carrying those three letters — `/assets/gql-polyfill.js`, `?ref=gql`, another service's GraphQL endpoint — and on a match we capture `Authorization` / `Client-Integrity` *and rewrite the body*. A third-party request could poison the credentials handed to the worker, whose token fetches would then fail and surface as "no backup found", nowhere near the cause. Now an exact `origin` + `pathname` match, rejecting embedded-credential URLs.
+  - **`Request` and `URL` arguments bypassed the hook entirely**, since it gated on `typeof url === 'string'` — no header capture, no playerType spoof, no CSAI tally. All three forms are normalised once now, which also fixes the CSAI counter for those forms.
+
+  Two of the four were found only because the tests are behavioural. The `init.body` crash was *pre-existing but unreachable* — the header read above it threw first, so fixing that exposed it. And the CSAI line exists in both the fetch and XHR hooks, so a blanket replacement would have broken XHR (which has no normalised URL in scope); it is anchored on the fetch hook's own guard instead.
+
+  Refined on re-review, before any of it was pushed:
+  - **The exact check cost a `new URL()` parse on every main-thread fetch**, where the old `url.includes('gql')` rejected most URLs with a cheap substring scan. A pre-filter regex restores that fast path without reintroducing looseness, since any URL whose origin is `https://gql.twitch.tv` must contain that host substring — a sound necessary condition. It is deliberately a **case-insensitive regex, not `.includes()`**: `new URL()` lowercases the host, so `https://GQL.TWITCH.TV/gql` has the matching origin while the raw string does not contain the lowercase literal, and a plain `.includes()` pre-filter would silently stop capturing headers. There is a test for exactly that, and it fails if the pre-filter is downgraded.
+  - A redundant second `if (requestUrl)` merged away.
+  - Documented that a `Request`'s body does not live on `init` and cannot be mutated in place, so `fetch(new Request(...))` carrying a PlaybackAccessToken has its headers captured but its playerType left alone. Rebuilding the Request would risk body/duplex/stream semantics for a form Twitch does not currently use.
+
+### Tests
+- **`check()` now rejects an async test body.** Eight new scenarios per script were written `async`, and `check()` calls `fn()` synchronously — so every assertion failure was swallowed as an unhandled rejection and **56 assertions passed unconditionally**. They only started failing once made synchronous, at which point they immediately caught the two bugs above. `check()` now throws if a body returns a promise, so this cannot recur silently.
+- Eight behavioural scenarios per script (56 total) drive the real sliced hook against stubs: plain-object headers, `Headers` instance, absent `init`, a non-Twitch URL containing "gql", embedded credentials, a `Request` argument, the playerType rewrite, and a `URL` object through the CSAI path. Mutation-checked — restoring any of the three original behaviours fails 4-5 assertions.
+- The v68.5.20 CSAI-before-block invariant test was anchored on the literal `shouldBlockVodAdRequest(typeof url`, so rewriting that call made its `indexOf` return -1 and the assertion vacuous. Re-anchored, and it now asserts the call is found at all.
+
 ### Field results
 - **`site-PS4` confirmed on a preroll (2026-12-01, v114).** The candidate shipped in v68.5.23 on one external measurement with no local support; it now has its first. On channel `pgl`, reached by surfing onto an unfollowed channel, a preroll was detected and `site-PS4` was probed first and won outright — `backup found in 753ms`, no contamination line, no reorder, no fallthrough — holding a **Source-tier** backup for the break's 52.7s. Every midroll in the same session needed ~2.4-4.0s of probing across four contaminated Source types and ended on autoplay at 360p, so on a preroll the candidate is worth both the quality and roughly 3s.
 

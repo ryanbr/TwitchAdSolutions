@@ -35,7 +35,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.28/114, video-swap-new 1.95/63, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 700.0.0/700, video-swap-new -/629.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.29/115, video-swap-new 1.96/64, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 701.0.0/701, video-swap-new -/630.
 
 ## localStorage Config
 
@@ -86,6 +86,12 @@ Replays bypass every ad mechanism in vaft: the playlist comes from usher `/vod/`
 - **IVS WASM error handling** — the worker can fire a `RuntimeError` from inside Amazon's compiled WASM. An `error` event is **not** fatal: field logs show the same worker blob (identical blob id across reloads) serving playlists afterwards, and a hard reload does **not** replace the worker. So the handler records the error and **watches for 5s** rather than reloading (v68.5.19, mirrors TTV-AB 28.0.2). Any one of three signals means leave the stream alone: `lastWorkerPollAt` advanced, the playhead advanced, or something else reloaded meanwhile. Only a worker quiet on all three gets a hard reload. `playerBufferState.ivsCrashTimes` caps real instability at 3 in 60s; the per-worker `crashed` latch only collapses one crash's burst of events and **re-arms on every outcome**, without which a long-lived worker would contribute at most one entry to that window and the cap could never engage. Note this path calls `doTwitchPlayerTask` directly, so the worker-side reload cooldown does not apply (the comment claiming it did was wrong, corrected v68.5.16).
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (51 fields vaft, 34 fields video-swap-new). Serialized into worker blob.
+
+## GQL Request Matching
+
+The window `fetch` hook must identify Twitch's GQL endpoint by **exact `origin` + `pathname`**, never `url.includes('gql')`: on a match it captures `Authorization` / `Client-Integrity` and rewrites the request body, so a loose match lets a third-party request poison the credentials the worker sends to Twitch (surfacing as "no backup found", far from the cause). Reject embedded-credential URLs too. Normalise the argument first — `fetch()` accepts a string, a `URL` or a `Request`, and gating on `typeof url === 'string'` silently skipped the latter two. Read headers through the `Headers` API, not plain-object indexing, since `init.headers` may be a `Headers` instance or live on the `Request`. Guard every `init.*` dereference: a missing `init` used to throw a `TypeError` out of our hook and kill the caller's own request (v68.5.29).
+
+The CSAI line `const csaiType = ...` exists in **both** the fetch and XHR hooks. Only the fetch hook has the normalised `requestUrl`, so a blanket replacement breaks XHR — anchor on the fetch hook's own `requestUrl.includes('edge.ads.twitch.tv')` guard.
 
 ## Debug Logging
 
