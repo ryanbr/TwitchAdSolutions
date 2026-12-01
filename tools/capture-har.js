@@ -9,7 +9,16 @@
 //   google-chrome --headless=new --no-sandbox --disable-gpu --mute-audio \
 //     --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 \
 //     --user-data-dir=/tmp/tas-capture about:blank &
-//   node tools/capture-har.js <channel> [seconds] [out.har]
+//   node tools/capture-har.js <channel> [seconds] [out.har] [--port 9222]
+//
+// TO WATCH SEVERAL CHANNELS, run one browser and one capture PER CHANNEL, on its own port and
+// profile. Do NOT open several tabs in one browser: focus is exclusive, so only one tab stays
+// active and every other one stops polling within seconds. Measured -- two tabs flatlined at 2
+// and 3 playlists over three minutes, while the focused tab ran at 1.5 playlists/sec. That is
+// the same hidden-page behaviour this repo works around in the buffer monitor (see CLAUDE.md,
+// 'Hidden pages decode no video'): a hidden MSE page stops decoding and Twitch stops polling.
+// One channel per browser also means one channel per HAR, which keeps a capture's master and
+// its polls unambiguously paired.
 //
 // Then: node tools/fixture-from-polls.js --break --har out.har > tests/fixtures/<name>.json
 //
@@ -32,19 +41,25 @@
 const fs = require('fs');
 const http = require('http');
 
-const CHANNEL = process.argv[2];
-const SECONDS = Number(process.argv[3] || 900);
-const OUT = process.argv[4] || 'capture.har';
+const argv = process.argv.slice(2);
+const portAt = argv.indexOf('--port');
+const PORT = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
+const rest = portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2));
+const CHANNEL = rest[0];
+const SECONDS = Number(rest[1] || 900);
+const OUT = rest[2] || 'capture.har';
 
 if (!CHANNEL) {
-    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har]\n'
-                       + '       (start Chrome with --remote-debugging-port=9222 first)\n');
+    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har] [--port 9222]\n'
+                       + '       (start Chrome with --remote-debugging-port=<port> first)\n'
+                       + '       several channels: one browser and one capture each, on separate\n'
+                       + '       ports -- tabs in one browser do not work, see the header\n');
     process.exitCode = 1;
     process.exit(1);
 }
 
 const get = (path) => new Promise((res, rej) => {
-    http.get({ host: '127.0.0.1', port: 9222, path }, (r) => {
+    http.get({ host: '127.0.0.1', port: PORT, path }, (r) => {
         let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
     }).on('error', rej);
 });
@@ -84,6 +99,14 @@ function decode(entry) {
             await send('Target.setAutoAttach',
                 { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
             await send('Runtime.runIfWaitingForDebugger', {}, s);
+            if (m.params.targetInfo.type === 'page') {
+                // Without this the tab behaves as a background tab and stops polling after a
+                // handful of playlists: measured flat at 2-3 playlists over three minutes,
+                // against 1.5/sec once focused. Harmless for a single tab, and essential if
+                // anything else ever takes focus in this browser.
+                await send('Emulation.setFocusEmulationEnabled', { enabled: true }, s);
+                await send('Page.setWebLifecycleState', { state: 'active' }, s);
+            }
         }
         if (m.method === 'Network.responseReceived' && m.params.response) {
             const r = m.params.response;

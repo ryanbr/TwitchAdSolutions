@@ -148,6 +148,35 @@ It uses a throwaway profile, so the session is logged out and no credentials are
 also means ad treatment differs from a signed-in viewer. Only `m3u8` responses are saved, never
 video, which is what keeps the HAR to tens of megabytes.
 
+#### Watching several channels at once
+
+A midroll fires when the streamer runs one, so the cheapest way to catch one is to watch several
+channels. Use **one browser and one capture per channel**, each on its own port and profile:
+
+```
+for i in 0 1 2; do
+  ch=$(echo "aspen pgl someone" | cut -d' ' -f$((i+1)))
+  google-chrome --headless=new --no-sandbox --disable-gpu --mute-audio \
+    --autoplay-policy=no-user-gesture-required \
+    --remote-debugging-port=$((9222+i)) --user-data-dir=/tmp/tas-cap-$i about:blank &
+  sleep 5
+  node tools/capture-har.js $ch 1800 cap-$ch.har --port $((9222+i)) &
+done
+wait
+```
+
+**Do not use several tabs in one browser.** Focus is exclusive, so only one tab stays active and
+every other stops polling within seconds. Measured: two tabs flatlined at **2 and 3 playlists over
+three minutes**, while the focused tab ran at 1.5/sec. Forcing `Emulation.setFocusEmulationEnabled`
+rescues one tab — not two. This is the same hidden-page behaviour the buffer monitor works around
+(CLAUDE.md, *Hidden pages decode no video*): a hidden MSE page stops decoding and Twitch stops
+polling. The capture script sets focus emulation on its own tab for that reason, which also lifted
+a single capture from ~1.1 to ~2.2 playlists/sec.
+
+One channel per browser also means **one channel per HAR**, which is what keeps a capture's master
+and its polls unambiguously paired — mixing channels into one HAR would let the master auto-pick
+cross streams.
+
 Two things in that script are not obvious, and each cost a run to find: Twitch fetches playlists
 inside a **Web Worker**, which is its own CDP target, so enabling `Network` on the page session
 alone returns **zero** playlists; and Chrome returns those bodies **base64-encoded**, so testing
