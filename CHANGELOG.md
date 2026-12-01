@@ -1,5 +1,19 @@
 ## Unreleased
 
+### Added
+- **`tools/fixture-from-polls.js`** — builds a `tests/fixtures/*.json` from media playlists saved out of DevTools, either as raw `.m3u8` files in playlist order or straight from a HAR export. A fixture no longer depends on the in-page `twitchAdSolutions_capturePlaylists` flag working, which matters because when that flag captures nothing there is no fixture *and* no diagnosis — the state a field report has been stuck in since v68.5.36.
+
+  It runs the **shipped** worker functions (`redactPlaylistForCapture`, `stripAdSegments`, `capturePostPoll`, `hasAdTags`, `getMatchedAdSignifiers`, `removeClientSideAdSlotMarkers`) pulled out of `vaft.user.js` by `tests/extract.js` with `postMessage` stubbed, exactly as `test-shipped.js` does. Redaction, leak counting and the `expect` block are therefore identical to the in-page path by construction rather than by reimplementation. A second copy of the redaction rules is the one thing this tool must never contain — a capture exists to be pasted into a public issue — and a test fails on `REDACTED`, `USER-IP` or a copied signifier appearing in its source.
+
+  Verified by rebuilding `preroll-stitched-ad-2026-11-08.json` from its own playlists: same `expect` block, and byte-identical `mediaPolls`, so redaction is idempotent on an already-redacted capture.
+
+  Two limits, both stated rather than papered over: it reconstructs the **strip** path, so a break served from a committed backup will not look as it did live; and raw files carry no timestamps, so `maxPollGapMs` is `null` — unknown, not `0`. A HAR carries them and gets a real figure.
+
+### Tests
+- Six checks over the tool: the fixture rebuild, idempotent redaction, `null` rather than `0` for an unmeasured gap, HAR parsing (base64 bodies, timestamp ordering, master playlists and segments excluded), media-playlist detection, and the no-copied-rules guard. Mutation-confirmed on three: adding redaction text to the tool, reporting `0` for an unknown gap, and accepting master playlists as polls each fail the suite.
+
+470 assertions, up from 464.
+
 ## v68.5.40 (2026-12-02)
 
 ### Fixed

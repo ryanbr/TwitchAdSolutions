@@ -122,7 +122,41 @@ When reporting an issue, include:
 ## Capturing a Playlist for a Test Fixture
 
 The strongest strip-path tests run against a **real** captured ad break rather than hand-written
-playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are renewable:
+playlists (`tests/fixtures/preroll-stitched-ad-2026-11-08.json`). Captures are renewable, two ways.
+
+### From DevTools, with `tools/fixture-from-polls.js`
+
+This needs nothing working in the page, so it is the route to use when the in-page flag captures
+nothing. In Firefox: `F12` → **Network**, filter `m3u8`, enable **Persist Logs**, and let a break
+happen. The media playlist is re-requested every ~2s; you want the ad-laden polls plus two or three
+clean ones either side, not all of them.
+
+Then either save each response (**Response** tab → copy) as `poll1.m3u8`, `poll2.m3u8`, … in order:
+
+```
+node tools/fixture-from-polls.js poll1.m3u8 poll2.m3u8 ... > tests/fixtures/<name>.json
+```
+
+or export the whole log (right-click → **Save All As HAR**) and let the tool pick the media
+playlists out of it, in timestamp order, skipping the master and the segments:
+
+```
+node tools/fixture-from-polls.js --har capture.har > tests/fixtures/<name>.json
+```
+
+**A HAR contains your cookies and `Authorization` header. Never attach one to an issue** — it is
+safe only as local input to this tool, whose output carries neither. The same goes for the raw
+`.m3u8` files: until the tool has redacted them they hold your `X-TV-TWITCH-SESSIONID`, `USER-IP`
+and signed segment URLs, so redact before pasting anything anywhere.
+
+The tool runs the **shipped** worker functions, pulled out of `vaft.user.js` by `tests/extract.js`
+with `postMessage` stubbed, so redaction, leak counting and the `expect` block are identical to the
+in-page path by construction. A test rebuilds the committed fixture from its own playlists and
+requires the same `expect`. Two limits: it reconstructs the **strip** path, so a break served from
+a committed backup will not look the same as it did live; and raw files carry no timestamps, so
+`maxPollGapMs` is `null` rather than `0` — unknown, not contiguous. A HAR does carry them.
+
+### From the page, with the capture flag
 
 1. On a Twitch page, in the console:
    ```js

@@ -1770,6 +1770,89 @@ function streamInfoFieldCounts() {
     });
 }
 
+// ---------------------------------------------------------------------------
+// tools/fixture-from-polls.js builds a fixture from playlists captured by hand in DevTools, so a
+// fixture no longer depends on the in-page capture flag working. The property that matters is
+// that it reuses the SHIPPED worker functions: a second copy of the redaction rules is the one
+// thing it must never contain, because a capture exists to be pasted into a public issue.
+function fixtureTool() {
+    console.log('--- fixture tool: tools/fixture-from-polls.js ---');
+    const tool = require('../tools/fixture-from-polls.js');
+    const fx = require('./fixtures/preroll-stitched-ad-2026-11-08.json');
+
+    // The strongest check available: rebuild the committed fixture from its own playlists and
+    // require the same `expect`. That is the end-to-end question -- would the player fetch real
+    // ad media -- so agreement means the offline path reproduces the in-page one on a real break.
+    check('tool: rebuilding the real fixture reproduces its expect block', () => {
+        const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
+        assert.deepStrictEqual(built.expect, fx.expect);
+        assert.strictEqual(built.polls, fx.mediaPolls.length);
+        assert.strictEqual(built.pollsWithAds, fx.mediaPolls.length);
+        assert.strictEqual(built.trigger, 'ssai');
+    });
+
+    // Redaction has to be idempotent, or re-running the tool on an already-redacted capture would
+    // mangle it -- and the committed fixtures are all already redacted.
+    check('tool: redaction is idempotent on an already-redacted capture', () => {
+        const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
+        assert.deepStrictEqual(built.mediaPolls, fx.mediaPolls);
+    });
+
+    check('tool: an unknown poll gap is null, not zero', () => {
+        const built = tool.build(fx.mediaPolls.map((t) => ({ text: t, at: null, url: '' })));
+        // Raw files carry no timestamps. Reporting 0 would assert contiguity that was never
+        // measured, which is the defect v68.5.40 fixed in the in-page builder.
+        assert.strictEqual(built.maxPollGapMs, null);
+    });
+
+    check('tool: a HAR gives real gaps, in time order, media playlists only', () => {
+        const os = require('os');
+        const fs = require('fs');
+        const path = require('path');
+        const ad = (seq) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n'
+            + '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",START-DATE="2026-12-02T10:00:00.000Z",DURATION=30.0\n'
+            + '#EXTINF:2.000,\nhttps://h.example.net/ad' + seq + '.ts\n';
+        const har = { log: { entries: [
+            // Out of order on purpose, and the second one base64 as Firefox may encode it.
+            { startedDateTime: '2026-12-02T10:00:06.000Z', request: { url: 'https://x/p.m3u8' },
+              response: { content: { text: ad(2) } } },
+            { startedDateTime: '2026-12-02T10:00:00.000Z', request: { url: 'https://x/p.m3u8' },
+              response: { content: { text: Buffer.from(ad(1)).toString('base64'), encoding: 'base64' } } },
+            // A master playlist and a segment: neither is a poll.
+            { startedDateTime: '2026-12-02T10:00:01.000Z', request: { url: 'https://x/master.m3u8' },
+              response: { content: { text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/v.m3u8\n' } } },
+            { startedDateTime: '2026-12-02T10:00:02.000Z', request: { url: 'https://x/seg.ts' },
+              response: { content: { text: 'not a playlist' } } }
+        ] } };
+        const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tas-har-')), 'c.har');
+        fs.writeFileSync(f, JSON.stringify(har));
+        try {
+            const polls = tool.readHar(f);
+            assert.strictEqual(polls.length, 2, 'expected 2 media playlists, got ' + polls.length);
+            assert.ok(polls[0].text.includes('MEDIA-SEQUENCE:1'), 'polls not sorted into time order');
+            assert.ok(polls[1].text.includes('MEDIA-SEQUENCE:2'), 'base64 entry not decoded or misordered');
+            assert.strictEqual(tool.build(polls).maxPollGapMs, 6000, 'gap not taken from the HAR times');
+        } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
+    });
+
+    check('tool: a master playlist passed as a file is rejected', () => {
+        assert.strictEqual(tool.isMediaPlaylist(undefined), false);
+        assert.strictEqual(tool.isMediaPlaylist('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n'), false);
+        assert.strictEqual(tool.isMediaPlaylist('#EXTM3U\n#EXTINF:2.0,\nx.ts\n'), true);
+    });
+
+    // No copied constants and no second redaction implementation: it must pull the real thing.
+    check('tool: it extracts the shipped functions rather than copying them', () => {
+        const src = read('tools/fixture-from-polls.js');
+        assert.ok(src.includes("extractFunction"), 'the tool must extract from the shipped script');
+        assert.ok(src.includes("'redactPlaylistForCapture'") || src.includes('redactPlaylistForCapture'),
+            'the tool must use the shipped redaction');
+        assert.ok(!/REDACTED/.test(src), 'the tool must not carry its own redaction rules');
+        assert.ok(!/USER-IP/.test(src), 'the tool must not carry its own redaction rules');
+        assert.ok(!/twitch-stitched-ad/.test(src), 'the tool must not copy ad signifiers');
+    });
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -2438,6 +2521,7 @@ asyncChecks.then(() => {
     workerBlobVariables();
     streamInfoFieldCounts();
     benchmarkGuard();
+    fixtureTool();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
