@@ -2387,6 +2387,61 @@ function realMidroll() {
     });
 }
 
+// ---------------------------------------------------------------------------
+// The mirror of the no-outer-scope rule: worker code must not reach for `window`. CLAUDE.md warns
+// at length about main-scope identifiers inside serialized functions, and nothing checked the
+// other direction -- so the CapturePlaylist handler sat inside the blob's own message listener for
+// eleven versions, where the worker's postMessage could never reach it and `window` does not
+// exist. The worker posted 80 polls a session and every one was dropped: tasCaptureFixture()
+// returned null, the 'armed' line never printed, and nothing threw, because the send succeeded
+// and only the receipt was missing. Two sessions of diagnosis went into the sender.
+function workerBlobNoWindow() {
+    console.log('--- worker blob: no main-scope globals ---');
+    const blobBody = (src) => {
+        const i = src.indexOf('const newBlobStr = `');
+        if (i === -1) { return ''; }
+        const m = /^[ \t]*`;?[ \t]*$/m.exec(src.slice(i));
+        return m ? src.slice(i, i + m.index) : '';
+    };
+    for (const f of VAFT.concat(VSN)) {
+        check(f + ': the worker blob never references window or document', () => {
+            const body = blobBody(f === VSN[0] || VSN.includes(f) ? read(f) : read(f));
+            assert.ok(body.length > 500, f + ': blob body not found');
+            const offenders = [];
+            body.split('\n').forEach((line, n) => {
+                const code = line.replace(/\/\/.*$/, '');
+                if (/\bwindow\s*[.[]/.test(code) || /\bdocument\s*[.[]/.test(code)) {
+                    offenders.push((n + 1) + ': ' + line.trim().slice(0, 90));
+                }
+            });
+            assert.deepStrictEqual(offenders, [],
+                f + ': the blob runs in a Worker, where window and document do not exist. A '
+                  + 'handler placed here also cannot receive the worker\'s own postMessage, which '
+                  + 'is how the playlist capture silently dropped every poll: ' + offenders.join(' | '));
+        });
+    }
+
+    for (const f of VAFT) {
+        check(f + ': the capture handler is on the main thread, not in the blob', () => {
+            const src = read(f);
+            const body = blobBody(src);
+            const branch = "e.data.key == 'CapturePlaylist'";
+            assert.ok(src.includes(branch), f + ': the capture handler is missing entirely');
+            assert.ok(!body.includes(branch),
+                f + ': the capture handler is inside the worker blob, where the worker\'s own '
+                  + 'postMessage cannot reach it');
+            // It must sit beside the other worker->main handlers, which are outside the blob.
+            const at = src.indexOf(branch);
+            assert.ok(at > src.indexOf(body) + body.length,
+                f + ': the capture handler must come after the blob literal');
+            // And the worker must still be the sender.
+            assert.ok(body.includes("postMessage({ key: 'CapturePlaylist'")
+                   || src.includes("postMessage({ key: 'CapturePlaylist'"),
+                f + ': nothing posts the capture');
+        });
+    }
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -3055,6 +3110,7 @@ asyncChecks.then(() => {
     workerBlobVariables();
     streamInfoFieldCounts();
     benchmarkGuard();
+    workerBlobNoWindow();
     realMidroll();
     fixtureTool();
     driftGuard();

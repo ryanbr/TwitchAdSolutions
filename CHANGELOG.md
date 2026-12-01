@@ -1,5 +1,21 @@
 ## Unreleased
 
+## v68.5.43 (2026-12-02)
+
+### Fixed
+- **The playlist capture never delivered anything, because its handler was in the wrong thread.** The `CapturePlaylist` branch sat *inside* the worker blob's own `self.addEventListener('message')` — the **main→worker inbox** — and referenced `window.__tasCapture`, which does not exist in a Worker. The worker's `postMessage` goes to the main thread, whose two handlers had no such branch, so every poll was silently dropped.
+
+  That is the whole mystery: `tasCaptureFixture()` returned `null` on every version, the `Playlist capture armed` line never appeared, and no failure was ever reported — because the send succeeded and only the receipt was missing. A field log settled it by showing `Playlist capture ENABLED` **and** `Playlist capture hit its 80-poll cap` with no `armed` line between them: the worker side had been working perfectly all along, posting 80 polls a session into nothing. Broken since the feature shipped in v68.5.32, through v68.5.37's failure reporting (which could not fire), v68.5.38's CSAI arm (which armed captures that still went nowhere) and v68.5.40's gap measurement.
+
+  Moved to the main-thread handler beside `ReloadPlayer`.
+
+### Tests
+- **A test now fails on any `window.` or `document.` inside the blob literal.** CLAUDE.md warns at length about main-scope identifiers inside serialized functions and said nothing about the reverse, which is why this survived: the blob-closure check looks at function calls, the variable check looks at top-level `const`/`let`, and `workerBlobEvaluates` would only catch `window` if the line ran at eval time. None of them look for main-scope **globals** in blob code.
+- Separately asserts the capture handler sits *after* the blob literal, that the worker is still the sender, and the diagnosis in both failure messages. Both mutation-confirmed by reinstating the original bug.
+
+508 assertions, up from 497.
+
+
 ## v68.5.42 (2026-12-02)
 
 ### Fixed

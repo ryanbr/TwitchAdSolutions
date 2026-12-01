@@ -8,6 +8,10 @@ Functions serialized via `.toString()` into the Web Worker blob CANNOT reference
 
 `absolutizePlaylistUris` has to wrap **every** place a foreign playlist's text reaches the player. vaft has one such site (the backup variant fetch); video-swap-new has **three** — the backup variant fetch, the cached-backup shortcut, and the served backup **master**, which vaft never does. The backup master's base is `streamInfo.BackupEncodingsUrl`, stored beside `BackupEncodings`. The primary's own master is deliberately not rewritten: the player resolves it against that very request, so a rewrite could only introduce a difference.
 
+**The rule runs both ways: worker code must not reach for `window` or `document` either.** This file warns at length about main-scope identifiers inside serialized functions and said nothing about the other direction, so the `CapturePlaylist` handler sat *inside* the blob's own `self.addEventListener('message')` — the **main→worker inbox** — from v68.5.32 to v68.5.43. The worker's `postMessage` goes to the main thread, which had no such branch, so all 80 polls a session were silently dropped: `tasCaptureFixture()` returned `null`, the `armed` line never printed, and nothing threw, because the send succeeded and only the receipt was missing. Two sessions of diagnosis went into the sender — flag, injection order, blob list, message keys — while the receiver was in the wrong thread the whole time. A test now fails on any `window.`/`document.` inside the blob literal, and separately asserts the capture handler sits after it.
+
+  When adding a worker→main message, check which `addEventListener('message')` the branch lands in: there are three, and only the two **outside** the blob literal receive from the worker.
+
 A function called from the blob's **inline body** — the injected assignments, the `self.addEventListener('message')` handler, the trailing `eval` — needs serializing just as much as one called from a serialized function. The closure test seeded only from the `${fn.toString()}` list until v68.5.38, so that whole surface was unguarded; it now scans the inline body too.
 
 **Adding a function to this list is not optional and not cosmetic.** v68.5.34 called `getDeclaredAdWindow` from `processM3U8` without adding it to the blob's `${fn.toString()}` list: the first ad-laden poll threw `ReferenceError` inside the worker, the player got no playlist, and users saw a loading screen then Twitch error **#2000**. The IVS `RuntimeError` traps that followed were caused by our broken fetch hook, and were misread as Amazon-side instability for three rounds of analysis. `acorn` cannot see this — the identifier is valid JavaScript — and a comment saying "serialized into the worker blob" does not serialize anything. `tests/test-shipped.js` now guards all three ways this can fail: the blob's transitive closure (a serialized function calling an unserialized one), the blob evaluating as a unit with every name resolving, and no serialized function reading a top-level `const`/`let`.
@@ -41,7 +45,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.42/128, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 714.0.0/714, video-swap-new -/631.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.43/129, video-swap-new 1.97/65, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 715.0.0/715, video-swap-new -/631.
 
 ## localStorage Config
 

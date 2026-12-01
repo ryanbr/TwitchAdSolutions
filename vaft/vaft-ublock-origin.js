@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 128;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 129;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -495,12 +495,6 @@ twitch-videoad.js text/javascript
                         } else if (e.data.key == 'SimulateAds') {
                             SimulatedAdsDepth = e.data.value;
                             console.log('SimulatedAdsDepth: ' + SimulatedAdsDepth);
-                        } else if (e.data.key == 'CapturePlaylist') {
-                            const cap = window.__tasCapture || (window.__tasCapture = []);
-                            cap.push(e.data.value);
-                            if (cap.length === 1) {
-                                console.log('[AD DEBUG] Playlist capture armed — polls are accumulating in window.__tasCapture; dump with copy(JSON.stringify(window.tasCaptureFixture()))');
-                            }
                         } else if (e.data.key == 'AllSegmentsAreAdSegments') {
                             AllSegmentsAreAdSegments = !AllSegmentsAreAdSegments;
                             console.log('AllSegmentsAreAdSegments: ' + AllSegmentsAreAdSegments);
@@ -552,6 +546,19 @@ twitch-videoad.js text/javascript
                         doTwitchPlayerTask(true, false);
                     } else if (e.data.key == 'ReloadPlayer') {
                         doTwitchPlayerTask(false, true, e.data.kind);
+                    } else if (e.data.key == 'CapturePlaylist') {
+                        // MAIN thread, not the worker. This branch spent eleven versions inside
+                        // the blob's own self.addEventListener('message') -- the main->worker
+                        // inbox -- where the worker's postMessage could never reach it and
+                        // `window` does not exist anyway. The worker sent 80 polls a session and
+                        // every one was silently dropped: tasCaptureFixture() returned null, the
+                        // 'armed' line never appeared, and nothing threw, because the send
+                        // succeeded and only the receipt was missing. Broken since v68.5.32.
+                        const cap = window.__tasCapture || (window.__tasCapture = []);
+                        cap.push(e.data.value);
+                        if (cap.length === 1) {
+                            console.log('[AD DEBUG] Playlist capture armed — polls are accumulating in window.__tasCapture; dump with copy(JSON.stringify(window.tasCaptureFixture()))');
+                        }
                     }
                 });
                 this.addEventListener('message', async event => {
