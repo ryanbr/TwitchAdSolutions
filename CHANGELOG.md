@@ -1,5 +1,12 @@
 ## Unreleased
 
+## v68.5.22 (2026-12-01)
+
+### Fixed
+- **Relative URIs in a backup playlist are resolved against the backup's own base** — promoted from the testing scripts (v693) after a day on them. A backup playlist belongs to a different session, and its text is handed to the player as the response to the player's *own* media-playlist request, so any relative URI in it resolves against that original request's base: wrong host, wrong path, segments 404 with no error that names the cause. Twitch serves absolute segment URLs today, which is why this has never been seen, but `#EXT-X-MAP` on fragmented-MP4 renditions is exactly where a relative URI would appear.
+
+  Promoted first of the four twizen-derived changes because it is the only one that cannot alter behaviour until Twitch changes theirs: a URI that already carries a scheme is returned as the **same string**, never re-parsed. That guard is the point — `new URL(absolute).href` normalises percent-encoding and Twitch's signed segment URLs are full of `%2F`, `%3D` and `%2A`, so re-encoding a working URL would be the one way this could break playback. The behaviour tests now run against all four vaft files, and a new assertion requires the helper to be byte-identical across them, since the guard is the whole safety argument.
+
 ## v68.5.21 / video-swap-new 1.91 (2026-12-01)
 
 ### Fixed

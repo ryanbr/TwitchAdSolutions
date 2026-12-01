@@ -847,13 +847,19 @@ function candidatePlatform() {
 // working signed URL.
 function playlistUris() {
     console.log('--- backup playlist URI absolutization (testing only) ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
-    for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-        check('uris: ' + f + ' is untouched by the experiment', () =>
-            assert.ok(!read(f).includes('absolutizePlaylistUris'), 'leaked into release'));
-    }
+    // Promoted to release in v68.5.22, so every vaft file must now carry it — and carry the
+    // SAME text, since the scheme guard is the whole safety argument.
+    const ALL = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
+                 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    check('uris: the helper is identical in all four vaft files', () => {
+        const first = extractFunction(ALL[0], 'absolutizePlaylistUris');
+        assert.ok(/return uri;/.test(first), 'scheme guard missing from the shipped helper');
+        for (const f of ALL) {
+            assert.strictEqual(extractFunction(f, 'absolutizePlaylistUris'), first, f + ' differs');
+        }
+    });
     const BASE = 'https://video-weaver.lhr03.hls.ttvnw.net/v1/playlist/CsYFabc123.m3u8';
-    for (const f of TESTING) {
+    for (const f of ALL) {
         const { absolutizePlaylistUris: abs } = load([extractFunction(f, 'absolutizePlaylistUris')],
             ['absolutizePlaylistUris'], 'const console = { log: () => {} };');
         check('uris: ' + f + ' serializes the helper into the worker blob', () =>

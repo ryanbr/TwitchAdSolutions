@@ -4,7 +4,7 @@ Fork of pixeltris/TwitchAdSolutions (archived). Remote `origin` = pixeltris, rem
 
 ## Worker Blob Serialization (CRITICAL)
 
-Functions serialized via `.toString()` into the Web Worker blob CANNOT reference outer-scope variables. This includes: `processM3U8`, `stripAdSegments`, `hookWorkerFetch`, `getAccessToken`, `gqlRequest`, `hasAdTags`, `getMatchedAdSignifiers`, `notifyAdComplete`, `getStreamUrlForResolution`, `parseAttributes`, `getServerTimeFromM3u8`, `replaceServerTimeInM3u8`, `pruneStreamInfos`, `createStreamInfo`, `getWasmWorkerJs`, `videoCodecFamily`, `removeClientSideAdSlotMarkers`, `fetchWithTimeout`.
+Functions serialized via `.toString()` into the Web Worker blob CANNOT reference outer-scope variables. This includes: `processM3U8`, `stripAdSegments`, `hookWorkerFetch`, `getAccessToken`, `gqlRequest`, `hasAdTags`, `getMatchedAdSignifiers`, `notifyAdComplete`, `getStreamUrlForResolution`, `parseAttributes`, `getServerTimeFromM3u8`, `replaceServerTimeInM3u8`, `pruneStreamInfos`, `createStreamInfo`, `getWasmWorkerJs`, `videoCodecFamily`, `removeClientSideAdSlotMarkers`, `fetchWithTimeout`, `absolutizePlaylistUris`.
 
 - Declare variables in `declareOptions()` (also serialized) or in the inline blob template literal
 - To pass window-scope values to the worker, inject after `declareOptions(self)`: e.g. `ReloadPlayerAfterAd = ${ReloadPlayerAfterAd};`
@@ -33,7 +33,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.21/107, video-swap-new 1.91/59, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 695.0.0/695, video-swap-new -/625.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.22/108, video-swap-new 1.91/59, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 695.0.0/695, video-swap-new -/625.
 
 ## localStorage Config
 
@@ -111,7 +111,7 @@ Byte-identical parity is **not** an invariant for pre-existing functions: the uB
 
 Testing files include experimental features (ad completion spoofing, lower thresholds, removed pruneStreamInfos). Don't apply to main scripts without explicit request.
 
-Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `parseBackupCandidate` (v692), `absolutizePlaylistUris` (v693).
+Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `parseBackupCandidate` (v692). `absolutizePlaylistUris` was promoted to the release pair in v68.5.22.
 
 `parseAttributes` normalizes a leading `#TAG:` itself, so callers may pass a whole playlist line or just the attribute section. Keep it that way: two callers pass whole `#EXT-X-STREAM-INF` lines, and a copy without that normalization silently drops each line's **first** attribute (the mangled key simply never matches a lookup). `tests/test-shipped.js` asserts all four files carry identical text. Testing-script-only changes commit directly to master; PRs are for release scripts.
 
