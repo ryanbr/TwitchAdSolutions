@@ -1,5 +1,14 @@
 ## Unreleased
 
+## v68.5.19 (2026-12-01)
+
+### Fixed
+- **An IVS WASM error no longer interrupts a stream that is still playing** — reworks v68.5.18 after re-reading the field log that prompted it. Two things in that log contradict what the handler assumed. The `Worker intercepted` line (which is not deduped) appears exactly **once** per page load, and every worker-origin log line carries the same blob id before and after both hard reloads — so a hard reload does **not** re-spawn the worker, and the recovery's stated premise was false. And the same worker blob logs a playlist rewrite *after* the crash line, so the `error` event did not kill it: the worker threw and carried on. Reloading on the event therefore interrupted a working stream, which is exactly what TTV-AB fixed in 28.0.2 (*"keep the stream playing when Twitch's player reports an error but keeps working"*) — an entry I had read during the comparison and failed to connect to this handler.
+- The handler now records the error and **watches for 5s** instead of reloading. Any one of three signals means the stream is left alone: the worker is still polling m3u8s (`lastWorkerPollAt`, the liveness signal added for the offline guard in v68.5.11), the playhead is still advancing, or something else issued a reload meanwhile. Only a worker quiet on all three is reloaded. The v68.5.18 "suppress if a reload fired <5s ago" rule is gone, subsumed by the activity check.
+- **The 3-in-60s cap was close to inert, and the self-healing was fiction** — found by a test, not by reading. The per-worker `crashed` latch was only cleared on a benign outcome, so once the handler acted it stayed set for the life of the worker. Since the worker is **not** replaced by a reload, that meant one worker could contribute at most one entry to the 60s window: the cap could never reach 3, and a paused recovery could never resume. The latch now re-arms on every outcome — it only has to outlive one crash's burst of `error` events, and the 5s watch does that comfortably.
+
+Verified against the shipped handler text with a controlled clock, now in the suite: a polling worker is left alone, an advancing playhead with no polls is left alone, an external reload counts as handled, a worker quiet on every signal is reloaded, one crash's burst yields exactly one watch, the latch re-arms so a later real failure is still caught, and three errors in 60s pause auto-recovery.
+
 ## v68.5.18 (2026-12-01)
 
 ### Fixed

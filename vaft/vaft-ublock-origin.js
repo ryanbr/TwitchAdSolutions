@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 104;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 105;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -495,21 +495,22 @@ twitch-videoad.js text/javascript
                         });
                     }
                 });
-                // Worker crash recovery — the Amazon IVS WASM worker can fire a
-                // RuntimeError (e.g. "indirect call signature mismatch", "index out of
-                // bounds") and die. Not vaft-caused (it is inside Amazon's compiled
-                // WASM), but recoverable: a hard reload makes Twitch re-spawn the worker
-                // in a fresh player instance. One crash fires multiple error events —
-                // the per-worker `crashed` flag dedupes those.
-                // Circuit breaker: that flag does NOT survive the reload (new worker =
-                // fresh flag) and this path calls doTwitchPlayerTask directly, bypassing
-                // the worker-side reload cooldown — so a persistently-crashing WASM (bad
-                // codec/stream state) would otherwise become a tight, uncooled
-                // crash->reload->crash loop, worse than the crash itself.
-                // playerBufferState survives reloads; track crash times in a 60s rolling
-                // window and stop auto-reloading at 3+ (reloading clearly is not fixing
-                // it — leave the player for the user to act on). Self-healing: the window
-                // empties after a quiet period, so an isolated later crash still recovers.
+                // IVS WASM error handling — the worker can fire a RuntimeError (e.g. "indirect
+                // call signature mismatch", "index out of bounds") from inside Amazon's compiled
+                // WASM. An `error` event is NOT a death certificate: field logs show the same
+                // worker blob continuing to serve playlists afterwards, and reloading on the event
+                // interrupts a stream that was still playing (the bug TTV-AB fixed in 28.0.2).
+                // One crash also fires several error events — the per-worker `crashed` flag
+                // collapses the burst, and is cleared again if the worker turns out to be fine, so
+                // a single benign error cannot disable detection for the rest of the page load.
+                //
+                // So: record it, then WATCH. Two independent liveness signals, either of which
+                // means "leave the stream alone": the worker is still polling m3u8s
+                // (lastWorkerPollAt, maintained from its banner messages), or the playhead is
+                // still advancing. A reload fired by anything else in the meantime also counts —
+                // something already acted. Only a worker that has gone quiet on every signal gets
+                // a hard reload. playerBufferState survives reloads, so ivsCrashTimes still caps
+                // real instability at 3 in 60s regardless of what each watch decides.
                 let crashed = false;
                 this.addEventListener('error', (e) => {
                     if (crashed) return;
@@ -518,34 +519,48 @@ twitch-videoad.js text/javascript
                     const crashTimes = (playerBufferState.ivsCrashTimes = (playerBufferState.ivsCrashTimes || []).filter(t => now - t < 60000));
                     crashTimes.push(now);
                     const msg = (e && e.message) || 'unknown error';
-                    // Time since OUR last reload, on every crash line. A crash landing within a
-                    // second of a player rebuild points at the MediaSource teardown; one landing
-                    // far from any reload points at Amazon's WASM. Field logs could not tell the
-                    // two apart, and they call for different fixes.
+                    // Time since our own last reload, on every line: a crash seconds after a
+                    // player rebuild implicates the MediaSource teardown, one far from any reload
+                    // implicates Amazon's WASM, and the two call for different fixes.
                     const sinceReload = playerBufferState.lastReloadAt ? now - playerBufferState.lastReloadAt : Infinity;
                     const when = Number.isFinite(sinceReload)
                         ? ' — ' + (sinceReload / 1000).toFixed(1) + 's after a reload'
                         : ' — no reload yet this session';
                     if (crashTimes.length >= 3) {
-                        console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — ' + crashTimes.length + ' crashes in 60s; auto-recovery paused (Amazon IVS-side instability — reloading is not helping)');
+                        // Re-arm even here, or the window can never expire for this worker and
+                        // recovery would stay paused for the rest of the page load.
+                        crashed = false;
+                        console.log('[AD DEBUG] IVS WASM worker error: ' + msg + when + ' — ' + crashTimes.length + ' in 60s; auto-recovery paused (Amazon IVS-side instability — reloading is not helping)');
                         return;
                     }
-                    // Don't stack a teardown on a rebuild that is still in flight. Twitch re-spawns
-                    // the worker as part of the new player instance, so a reload already running IS
-                    // the recovery — a second hard reload is redundant at best, and at worst repeats
-                    // whatever killed the WASM. Same idiom as the post-break wedge and loading-circle
-                    // reload sites, which were the only two that had it. The crash is counted above
-                    // regardless, so a rebuild that keeps crashing still trips the 3-in-60s cap and
-                    // the loop ends there; if the rebuild somehow does not restore playback, the
-                    // buffer monitor's own stall paths remain the backstop.
-                    if (sinceReload < 5000) {
-                        console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — recovery reload SUPPRESSED, relying on the in-flight rebuild (' + crashTimes.length + '/3 in 60s)');
-                        return;
-                    }
-                    console.log('[AD DEBUG] IVS WASM worker crashed: ' + msg + when + ' — triggering hard reload to recover (' + crashTimes.length + '/3 in 60s)');
-                    try { doTwitchPlayerTask(false, true, 'early'); } catch (err) {
-                        console.log('[AD DEBUG] Worker crash recovery failed: ' + err.message);
-                    }
+                    const pollAtError = playerBufferState.lastWorkerPollAt || 0;
+                    let posAtError = -1;
+                    try { const v = getPlayerVideoElement(); if (v) { posAtError = v.currentTime; } } catch {}
+                    console.log('[AD DEBUG] IVS WASM worker error: ' + msg + when + ' — watching 5s before deciding; an error is not necessarily fatal (' + crashTimes.length + '/3 in 60s)');
+                    setTimeout(() => {
+                        try {
+                            const polled = (playerBufferState.lastWorkerPollAt || 0) > pollAtError;
+                            let advanced = false;
+                            try { const v = getPlayerVideoElement(); advanced = !!(v && posAtError >= 0 && v.currentTime > posAtError + 0.5); } catch {}
+                            const reloadedSince = !!(playerBufferState.lastReloadAt && playerBufferState.lastReloadAt > now);
+                            if (polled || advanced || reloadedSince) {
+                                console.log('[AD DEBUG] IVS WASM worker error — no reload needed ('
+                                    + (polled ? 'playlists still arriving' : advanced ? 'playhead still advancing' : 'a reload already fired')
+                                    + '); the worker kept working');
+                                return;
+                            }
+                            console.log('[AD DEBUG] IVS WASM worker error — no playlist or playback activity for 5s; triggering hard reload to recover');
+                            doTwitchPlayerTask(false, true, 'early');
+                        } catch (err) {
+                            console.log('[AD DEBUG] Worker crash recovery failed: ' + err.message);
+                        } finally {
+                            // Re-arm on every outcome. The latch only has to outlive one crash's
+                            // burst of error events, and 5s does that comfortably; keeping it set
+                            // would mean a single worker contributes at most one crash to the
+                            // 60s window, which is what the cap counts.
+                            crashed = false;
+                        }
+                    }, 5000);
                 });
             }
         };

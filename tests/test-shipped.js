@@ -575,57 +575,106 @@ function inAdGapSeek() {
 }
 
 // ============================================================
-// IVS crash handler behaviour (v68.5.18)
+// IVS WASM error handling (v68.5.19)
 // ============================================================
-// The handler is an inline arrow inside the Worker override, so it cannot be extracted by name;
-// slice its body and run it with stubs instead. Worth real coverage rather than a source check:
-// the ordering (count, then cap, then suppress) is what stops suppression hiding a crash loop.
-function crashHandlerBehaviour() {
-    console.log('--- IVS crash handler behaviour ---');
+// An `error` event is not a death certificate: field logs show the same worker blob serving
+// playlists afterwards, so the handler watches for 5s and only reloads if every liveness signal
+// has gone quiet. The handler is an inline arrow inside the Worker override, so its body is
+// sliced out and driven with stubs — including setTimeout, so the watch resolves deterministically.
+function ivsErrorHandling() {
+    console.log('--- IVS WASM error handling ---');
     const src = read(VAFT[0]);
-    const a = src.indexOf('                    const now = Date.now();');
-    const b = src.indexOf('                });', a);
-    const body = src.slice(a, b);
-    check('crash handler: extracted the shipped body', () => {
-        assert.ok(a !== -1 && b > a, 'handler body not found');
-        assert.ok(/sinceReload < 5000/.test(body), 'extraction missed the suppression guard');
+    const a = src.indexOf('                let crashed = false;');
+    const z = src.indexOf('}, 5000);', a);
+    const b = src.indexOf('                });', z) + '                });'.length;
+    const body = src.slice(a, b).replace('this.addEventListener', '__self.addEventListener');
+    check('ivs error: extracted the shipped handler', () => {
+        assert.ok(a !== -1 && z > a, 'handler body not found');
+        assert.ok(/watching 5s before deciding/.test(body), 'extraction missed the watch');
     });
-    const run = (msSinceReload, times) => {
+    const harness = () => {
         const logs = [];
         let reloads = 0;
-        const state = { lastReloadAt: msSinceReload === null ? 0 : Date.now() - msSinceReload, ivsCrashTimes: [] };
-        const fn = new Function('e', 'playerBufferState', 'doTwitchPlayerTask', 'console',
-            'let crashed = false;\n' + body);
-        for (let i = 0; i < (times || 1); i++) {
-            if (msSinceReload !== null) { state.lastReloadAt = Date.now() - msSinceReload; }
-            fn({ message: 'RuntimeError: index out of bounds' }, state, () => { reloads++; }, { log: (m) => logs.push(m) });
-        }
-        return { logs, reloads, crashes: state.ivsCrashTimes.length };
+        let pending = null;
+        let video = null;
+        const state = { lastReloadAt: 0, lastWorkerPollAt: 0, ivsCrashTimes: [] };
+        const ctl = {};
+        new Function('playerBufferState', 'doTwitchPlayerTask', 'console', 'setTimeout', 'getPlayerVideoElement', '__ctl',
+            'let __listener = null; const __self = { addEventListener: (t, fn) => { __listener = fn; } };\n'
+            + body + '\n__ctl.fire = (e) => __listener(e);'
+        )(state, () => { reloads++; }, { log: (m) => logs.push(m) }, (cb) => { pending = cb; }, () => video, ctl);
+        return {
+            state, logs, ctl,
+            get reloads() { return reloads; },
+            setVideo(v) { video = v; },
+            tick() { const cb = pending; pending = null; if (cb) cb(); return !!cb; },
+            get scheduled() { return pending !== null; },
+        };
     };
-    check('crash handler: a crash just after a reload is suppressed but still counted', () => {
-        const r = run(400);
-        assert.strictEqual(r.reloads, 0, 'stacked a reload on the in-flight rebuild');
-        assert.strictEqual(r.crashes, 1, 'crash was not counted');
-        assert.match(r.logs[0], /SUPPRESSED/);
-        assert.match(r.logs[0], /0\.4s after a reload/);
+    const E = { message: 'RuntimeError: index out of bounds' };
+
+    check('ivs error: a worker that keeps polling is left alone', () => {
+        const h = harness();
+        h.state.lastWorkerPollAt = 1000;
+        h.ctl.fire(E);
+        assert.ok(h.scheduled, 'no watch scheduled');
+        assert.strictEqual(h.reloads, 0, 'reloaded before watching');
+        h.state.lastWorkerPollAt = 3000;
+        h.tick();
+        assert.strictEqual(h.reloads, 0, 'interrupted a working stream');
+        assert.match(h.logs[1], /no reload needed \(playlists still arriving\)/);
     });
-    check('crash handler: a crash far from any reload still recovers', () => {
-        const r = run(30000);
-        assert.strictEqual(r.reloads, 1, 'did not recover');
-        assert.match(r.logs[0], /triggering hard reload/);
+    check('ivs error: an advancing playhead with no polls is left alone', () => {
+        const h = harness();
+        h.setVideo({ currentTime: 10, dataset: {} });
+        h.ctl.fire(E);
+        h.setVideo({ currentTime: 12, dataset: {} });
+        h.tick();
+        assert.strictEqual(h.reloads, 0);
+        assert.match(h.logs[1], /playhead still advancing/);
     });
-    check('crash handler: with no reload this session it recovers and says so', () => {
-        const r = run(null);
-        assert.strictEqual(r.reloads, 1);
-        assert.match(r.logs[0], /no reload yet this session/);
+    check('ivs error: a reload fired by anything else counts as handled', () => {
+        const h = harness();
+        h.ctl.fire(E);
+        h.state.lastReloadAt = Date.now() + 10;
+        h.tick();
+        assert.strictEqual(h.reloads, 0);
+        assert.match(h.logs[1], /a reload already fired/);
     });
-    check('crash handler: suppression does not defeat the 3-in-60s cap', () => {
-        // The failure this guards against: suppressing without counting would let a rebuild that
-        // crashes every time loop silently instead of pausing auto-recovery.
-        const r = run(400, 3);
-        assert.strictEqual(r.crashes, 3, 'suppressed crashes were not counted');
-        assert.strictEqual(r.reloads, 0);
-        assert.match(r.logs[2], /auto-recovery paused/);
+    check('ivs error: a worker quiet on every signal is reloaded', () => {
+        const h = harness();
+        h.ctl.fire(E);
+        h.tick();
+        assert.strictEqual(h.reloads, 1, 'a dead worker was not recovered');
+        assert.match(h.logs[1], /no playlist or playback activity for 5s/);
+    });
+    check('ivs error: one crash\'s burst of events yields one watch', () => {
+        const h = harness();
+        h.ctl.fire(E); h.ctl.fire(E); h.ctl.fire(E);
+        assert.strictEqual(h.state.ivsCrashTimes.length, 1, 'burst counted more than once');
+        h.tick();
+        assert.strictEqual(h.reloads, 1);
+        assert.strictEqual(h.tick(), false, 'more than one watch was scheduled');
+    });
+    check('ivs error: the latch re-arms, so a later real failure is still caught', () => {
+        // Without this the latch would stick for the life of the worker — and the hard reload does
+        // NOT replace the worker (same blob id across reloads in field logs), so one benign error
+        // would disable detection for the whole page load and cap the 60s window at one entry.
+        const h = harness();
+        h.state.lastWorkerPollAt = 1000;
+        h.ctl.fire(E);
+        h.state.lastWorkerPollAt = 3000;
+        h.tick();
+        h.ctl.fire(E);
+        assert.ok(h.scheduled, 'the second error was swallowed by the latch');
+        h.tick();
+        assert.strictEqual(h.reloads, 1, 'did not recover after re-arming');
+    });
+    check('ivs error: three in 60s pauses auto-recovery', () => {
+        const h = harness();
+        for (let i = 0; i < 3; i++) { h.ctl.fire(E); if (h.scheduled) h.tick(); }
+        assert.strictEqual(h.state.ivsCrashTimes.length, 3, 'crashes were not all counted');
+        assert.ok(h.logs.some((m) => /auto-recovery paused/.test(m)), 'the cap never engaged');
     });
 }
 
@@ -646,7 +695,7 @@ asyncChecks.then(() => {
     spoofAndGqlGuards();
     crashBreaker();
     inAdGapSeek();
-    crashHandlerBehaviour();
+    ivsErrorHandling();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
