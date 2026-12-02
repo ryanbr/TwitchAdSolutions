@@ -172,6 +172,21 @@ This produced `midroll-fulltail-2026-12-02.json` — 168 contiguous polls, 0 re-
 fixture with trailing context, hence the only **positive** tail measurement in the set (+31.0s,
 about one playlist window).
 
+**Budget for this: breaks are rare and most of them are one ad.** A retry run of 5 rounds × 12
+minutes × 3 channels (`hiimsky`, `ludwig`, `pikabooirl`, fresh profile each round) — 180
+channel-minutes of 2s polling — caught **2 breaks**, both on `hiimsky`, both `POD-LENGTH="1"`.
+`ludwig` and `pikabooirl` each saw zero ad-laden polls in a full hour, ~345 polls per round. So a
+capture spanning **positions 0…1 on one contiguous variant is still unmeasured**: the method is
+sound (0 re-learns on both hits) and the pod simply has to cooperate. The passive scans that did
+see pods of 2–6 declared those lengths on their *first* ad and were cut off by the URL rotation,
+which is the hole this tool exists to fill.
+
+Those two hits did add one thing: `POD-LENGTH="1"` with `FILLED-DURATION="30"` and
+`DURATION=30.241`, against the committed long-marker fixture's `1`/`15`/`15.241`. A one-ad pod is
+therefore 15s **or** 30s, so `FILLED-DURATION` is read, never derived — confirming v68.5.42 on a
+second channel-day rather than on the single capture it shipped with. Both also ran ~60s of
+ad-laden polls for a 30.2s ad, the growing-window behaviour again.
+
 #### Watching several channels at once
 
 A midroll fires when the streamer runs one, so the cheapest way to catch one is to watch several
