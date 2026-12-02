@@ -2490,7 +2490,8 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             [['c', '900', 'out.har'],                                          'out.har', 900, 9222, false],
             [['c', 'out.har'],                                                 'out.har', 900, 9222, false],
             [['c'],                                                            'capture.har', 900, 9222, false],
-            [['c', '--port', '9240', '--time=90s', 'x.har'],                   'x.har', 90, 9240, false]
+            [['c', '--port', '9240', '--time=90s', 'x.har'],                   'x.har', 90, 9240, false],
+            [['c', '--inject=vaft/vaft.user.js', '--time=30m', 'y.har'],       'y.har', 1800, 9222, false]
         ];
         for (const [argv, out, secs, port, all] of cases) {
             const r = parseCli(argv);
@@ -2500,7 +2501,24 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             assert.strictEqual(r.port, port, label + ': wrong port');
             assert.strictEqual(r.allBreaks, all, label + ': wrong --all-breaks');
             assert.strictEqual(r.channel, 'c', label + ': wrong channel');
+            assert.strictEqual(r.inject, argv.includes('--inject=vaft/vaft.user.js') ? 'vaft/vaft.user.js' : null,
+                label + ': wrong --inject');
         }
+    });
+
+    // --inject must hand the page JavaScript. A uBlock resource's first line is its resource
+    // header, which does not parse, so it is dropped; a userscript's header is comments and stays.
+    check('tool: --inject accepts both the userscript and the uBlock resource', () => {
+        const src = read('tools/capture-har.js');
+        const i = src.indexOf('function injectSource(file) {');
+        assert.ok(i > 0, 'injectSource not found');
+        const injectSource = new Function('fs', src.slice(i, src.indexOf('\n}\n', i) + 3) + '\nreturn injectSource;')(require('fs'));
+        const root = require('./extract.js').ROOT;
+        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+            const code = injectSource(require('path').join(root, f));
+            assert.doesNotThrow(() => new Function(code), f + ': the injected source does not parse');
+        }
+        assert.ok(injectSource(require('path').join(root, 'vaft/vaft.user.js')).startsWith('// ==UserScript=='));
     });
 
     check('tool: --time parses units, and a bare value means minutes', () => {

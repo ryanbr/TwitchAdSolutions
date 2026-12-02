@@ -71,8 +71,9 @@ function parseCli(argv) {
     const port = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
     const allBreaks = argv.includes('--all-breaks');
     const timeArg = argv.find((a) => a.startsWith('--time='));
+    const injectArg = argv.find((a) => a.startsWith('--inject='));
     const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
-        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time='));
+        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time=') && !a.startsWith('--inject='));
     const positionals = rest.slice(1);
     // The legacy positional window is SECONDS and only counts when it is bare digits; --time
     // defaults to MINUTES. The two units differ, which is why the resolved window is echoed.
@@ -84,7 +85,8 @@ function parseCli(argv) {
         out: (legacy ? positionals[1] : positionals[0]) || 'capture.har',
         port: port,
         allBreaks: allBreaks,
-        timeArg: timeArg
+        timeArg: timeArg,
+        inject: injectArg ? injectArg.slice('--inject='.length) : null
     };
 }
 
@@ -97,6 +99,16 @@ const rest = [cli.channel];
 const CHANNEL = cli.channel;
 const SECONDS = cli.seconds;
 const OUT = cli.out;
+// --inject=vaft/vaft.user.js runs a script in the page before Twitch loads, the way a userscript
+// manager would, and saves its console output beside the HAR as <out>.console.log. That turns a
+// capture of what Twitch serves into a capture of what the script DID with it. A uBlock
+// resource's first line is a resource header, not JavaScript, so it is dropped.
+function injectSource(file) {
+    let src = fs.readFileSync(file, 'utf8');
+    const nl = src.indexOf('\n');
+    if (nl > 0 && / text\/javascript$/.test(src.slice(0, nl).trim())) { src = src.slice(nl + 1); }
+    return src;
+}
 
 // At module scope, not inside the argument-check block: the capture below is a SEPARATE
 // `if (isCli)` block, and while this sat in the first one every run died at once with
@@ -122,6 +134,7 @@ if (isCli) {
     }
     if (!CHANNEL) {
         process.stderr.write('usage: capture-har.js <channel> [--time=40m] [out.har] [--port 9222] [--all-breaks]\n'
+                           + '       [--inject=vaft/vaft.user.js]  run a script in the page, log its console\n'
                            + '       (a bare --time=40 means minutes; a POSITIONAL window is seconds)\n'
                            + '       (start Chrome with --remote-debugging-port=<port> first)\n'
                            + '       several channels: one browser and one capture each, on separate\n'
@@ -145,6 +158,12 @@ if (isCli) {
         });
         const entries = [];
         const meta = new Map();
+        const INJECT = cli.inject ? injectSource(cli.inject) : null;
+        const consoleLines = [];
+        const startedAtMs = Date.now();
+        const note = (kind, text) => {
+            consoleLines.push(((Date.now() - startedAtMs) / 1000).toFixed(1).padStart(7) + 's ' + kind + ' ' + text);
+        };
         let pageSession = null;
 
         await new Promise((r) => ws.addEventListener('open', r));
@@ -156,6 +175,15 @@ if (isCli) {
                 const s = m.params.sessionId;
                 if (m.params.targetInfo.type === 'page') { pageSession = s; }
                 await send('Network.enable', {}, s);
+                if (INJECT) {
+                    // Workers too: vaft's ad detection runs inside the player's worker, so its
+                    // most useful lines are only ever logged there.
+                    await send('Runtime.enable', {}, s);
+                    if (m.params.targetInfo.type === 'page') {
+                        await send('Page.enable', {}, s);
+                        await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s);
+                    }
+                }
                 // Re-arm on every target: a worker attaches from the page's session, not the browser's.
                 await send('Target.setAutoAttach',
                     { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
@@ -168,6 +196,14 @@ if (isCli) {
                     await send('Emulation.setFocusEmulationEnabled', { enabled: true }, s);
                     await send('Page.setWebLifecycleState', { state: 'active' }, s);
                 }
+            }
+            if (INJECT && m.method === 'Runtime.consoleAPICalled') {
+                const text = (m.params.args || []).map((a) => (a.value !== undefined ? String(a.value) : (a.description || ''))).join(' ');
+                if (text.includes('[AD DEBUG]') || text.includes('TwitchAdSolutions')) { note('log', text); }
+            }
+            if (INJECT && m.method === 'Runtime.exceptionThrown') {
+                const d = m.params.exceptionDetails || {};
+                note('EXCEPTION', ((d.exception && d.exception.description) || d.text || '').split('\n')[0]);
             }
             if (m.method === 'Network.responseReceived' && m.params.response) {
                 const r = m.params.response;
@@ -193,7 +229,8 @@ if (isCli) {
         await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
         await send('Target.createTarget', { url: 'https://www.twitch.tv/' + CHANNEL });
         process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's ('
-            + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks ? ', every break' : '') + '\n');
+            + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks ? ', every break' : '')
+            + (INJECT ? ', injecting ' + cli.inject : '') + '\n');
 
         const adCount = () => entries.filter((e) => decode(e).includes('twitch-stitched-ad')).length;
         const deadline = Date.now() + SECONDS * 1000;
@@ -243,6 +280,14 @@ if (isCli) {
             }
         }
         fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
+        if (INJECT) {
+            fs.writeFileSync(OUT + '.console.log', consoleLines.join('\n') + '\n');
+            process.stderr.write('saved ' + consoleLines.length + ' console lines to ' + OUT + '.console.log\n');
+            if (!consoleLines.some((l) => l.includes('loading'))) {
+                process.stderr.write('WARNING: the injected script never logged its loading line, so it'
+                    + ' probably did not run before Twitch started.\n');
+            }
+        }
         process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
             + ' (' + adCount() + ' carrying stitched-ad)\n');
         // Not `=== 0`: the observed failure captured THREE playlists and then went silent for
@@ -261,4 +306,4 @@ if (isCli) {
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
 }
 
-module.exports = { parseWindow, parseCli };
+module.exports = { parseWindow, parseCli, injectSource };
