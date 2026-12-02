@@ -1293,8 +1293,8 @@ function declaredAdDuration() {
             assert.ok(src.includes('reload follows (backup was committed)'),
                 f + ': a committed backup must not be announced as no player action');
             // The conditional has to sit on the same statement, not in a later branch.
-            const i = src.indexOf("CSAI-only ad break (stripped 0) — clearing backup");
-            assert.ok(i > 0, f + ': CSAI-only log not found');
+            const i = src.indexOf("+ ' — clearing backup'");
+            assert.ok(i > 0, f + ': no-strip break log not found');
             const stmt = src.slice(i, i + 400);
             assert.ok(stmt.includes('streamInfo.LastCommittedBackupPlayerType ?'),
                 f + ': the wording must branch on whether a backup was committed');
@@ -3507,7 +3507,7 @@ function restoreOriginalMaster() {
     console.log('--- end of a no-strip break restores the original master ---');
     function branch(file) {
         const lines = read(file).split('\n');
-        const logAt = lines.findIndex((l) => l.includes("CSAI-only ad break (stripped 0)"));
+        const logAt = lines.findIndex((l) => l.includes("+ ' — clearing backup'"));
         assert.ok(logAt > 0, 'no-strip branch log not found');
         let start = logAt;
         while (start > 0 && lines[start].trim() !== 'if (!hadStrippedSegments) {') { start--; }
@@ -3540,6 +3540,45 @@ function restoreOriginalMaster() {
             const r = branch(file)({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: null });
             assert.deepStrictEqual(r.posted, []);
             assert.ok(r.logged.some((l) => l.includes('without player action')));
+        });
+        // v68.5.58. The line said "CSAI-only" for every no-strip break, and with BackupSwapFirst
+        // (the default) an SSAI break served from a backup strips nothing, so a field log of a
+        // stitched 6s ad read as client-side. The wording now follows what the playlist carried.
+        check(file + ': a no-strip break is named by what the playlist carried, not by the strip count', () => {
+            const run = (seen, committed) => branch(file)({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: committed, AdSegmentsSeenThisBreak: seen });
+            const first = (r) => r.logged.find((l) => l.includes('— clearing backup')) || '';
+            // The field log that prompted this: a stitched 6s ad, autoplay committed.
+            const ssai = first(run(true, 'autoplay'));
+            assert.ok(ssai.startsWith('[AD DEBUG] Ad break with ad segments in the playlist (stripped 0; served from backup)'), ssai);
+            assert.ok(!/CSAI|client-side/.test(ssai), 'an SSAI break is still called client-side: ' + ssai);
+            // The CSAI fast path: all segments live, nothing committed.
+            const csai = first(run(false, null));
+            assert.ok(csai.startsWith('[AD DEBUG] Ad break with no ad segments in the playlist (stripped 0; any ad was client-side)'), csai);
+            // Each half of the line rests on its own evidence: ad segments do not imply a backup.
+            assert.ok(!first(run(true, null)).includes('served from backup'), 'a backup claimed with none committed: ' + first(run(true, null)));
+            assert.ok(first(run(false, 'popout')).includes('; served from backup; any ad was client-side)'), first(run(false, 'popout')));
+            assert.ok(!read(file).includes('CSAI-only ad break'), 'the old label is back');
+        });
+        // The flag the wording reads, driven by the shipped per-poll block over real polls.
+        check(file + ': the per-break ad-segment flag is set by ad media, not by markers alone', () => {
+            const src = read(file);
+            const a = src.indexOf('if (!streamInfo.AdSegmentsSeenThisBreak) {');
+            const endMark = 'streamInfo.AdSegmentsSeenThisBreak = true;\n                            break;\n                        }\n                    }\n                }';
+            const b = src.indexOf(endMark, a);
+            assert.ok(a > 0 && b > a, 'per-poll flag block not found');
+            const run = new Function('streamInfo', 'textStr', src.slice(a, b + endMark.length));
+            const fx = require('./fixtures/midroll-complete30-2026-12-02.json');
+            const si = { AdSegmentsSeenThisBreak: false };
+            const firstAd = fx.mediaPolls.findIndex((t) => t.includes('twitch-stitched-ad'));
+            // The marker poll carries the ad only as prefetch hints: markers, no ad media yet.
+            run(si, fx.mediaPolls[firstAd]);
+            assert.strictEqual(si.AdSegmentsSeenThisBreak, false, 'set by the marker poll, which has no ad segment');
+            for (const t of fx.mediaPolls) { run(si, t); }
+            assert.strictEqual(si.AdSegmentsSeenThisBreak, true, 'a stitched break never set the flag');
+            // Reset where a break is detected, or every later break inherits the first one's answer.
+            const det = src.indexOf('streamInfo.AdPodEndAt = declared.podEndMs;');
+            assert.ok(det > 0 && src.slice(det, det + 300).includes('streamInfo.AdSegmentsSeenThisBreak = false;'),
+                'the flag is not reset at break detection');
         });
     }
 }

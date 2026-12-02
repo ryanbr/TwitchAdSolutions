@@ -50,7 +50,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.57/143, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.3. Testing: vaft 715.0.14/729, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.58/144, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.3. Testing: vaft 715.0.15/730, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -138,7 +138,7 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
 
 - **SSAI** (Server-Side Ad Insertion) — ads embedded in m3u8 segments. Blockable by stripping.
 - **CSAI** (Client-Side Ad Insertion) — ads delivered via `edge.ads.twitch.tv`, outside m3u8. Not blockable at m3u8 level. Detected via fetch/XHR hooks for logging only.
-- When `hadStrippedSegments === false` (CSAI-only), skip reload entirely to prevent cascade.
+- When `hadStrippedSegments === false`, skip reload entirely to prevent cascade (unless a backup was committed or the master was swapped). **That is not the same as CSAI**: with `BackupSwapFirst` (the default) an SSAI break served from a backup also strips nothing. Since v68.5.58 the end-of-break line says which it was, from `AdSegmentsSeenThisBreak` (did a non-`live` segment ever reach the playlist), not from the strip count.
 
 ## Key Architecture (vaft)
 
@@ -162,7 +162,7 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
 - **Minimal requests after a reload** — within `PlayerReloadMinimalRequestsTime` (1.5s) of a reload the backup search takes the first answer instead of cycling. It used to start at a fixed index 2, which was `autoplay` when the list was shorter. That index was applied *after* the pinned, fast-autoplay and contamination reorders, so it skipped whatever they had put first and committed an arbitrary type, ad-laden or not. Since v68.5.51 the loop starts at 0, and `LastCommittedBackupPlayerType` is moved to the front unless it is in `LoggedBackupAdsByType`. The test slices the ordering block out of `processM3U8` by its own boundaries and runs it with the shipped `declareOptions`, because `processM3U8` still has no harness. Found in `rrro0orrr` `41827be`.
 - **Break teardown order** — the teardown resets the per-break counters and then, further down the same block, decides whether to reload. A decision that reads a counter after its reset reads 0. `cycleRescuedCleanly` did exactly that with `TotalAllStrippedPolls` until v68.5.52, so its "freeze of ≤2 polls" test was always true, and a cycle-rescued break with no early reload skipped the drift-flushing reload however long it had frozen. Capture any value the decision needs beside `hadStrippedSegments` at the top of the block, as `totalAllStrippedPolls` is. `teardownReadAfterReset` fails on any field set to `0`/`false`/`null`/`''` in that block and read on a later line. It also fails if it can no longer see the `TotalAllStrippedPolls` reset, so it cannot pass by going blind. Found in `rrro0orrr` `a06533c`.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
-- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (59 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
+- **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (60 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
 
 ## Never Build a RegExp From Playlist Data
 

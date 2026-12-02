@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.57
+// @version      68.5.58
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 143;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 144;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -242,6 +242,7 @@
             AdPodEndAt: 0,// Pod start + X-TV-TWITCH-AD-POD-FILLED-DURATION: the whole pod's declared end
             AdLiveResumeAt: 0,// When the primary playlist marked itself live again after the stitched ads (playlist time)
             AdPollsAfterLiveResume: 0,// Ad-marked polls seen after that marker, i.e. still treated as the break
+            AdSegmentsSeenThisBreak: false,// The playlist carried a non-live (ad) segment this break: SSAI, whether stripped or served from a backup
         };
     }
     function maskAsNative(fn, name) {
@@ -1941,6 +1942,7 @@
                 streamInfo.AdPodEndAt = declared.podEndMs;
                 streamInfo.AdLiveResumeAt = 0;
                 streamInfo.AdPollsAfterLiveResume = 0;
+                streamInfo.AdSegmentsSeenThisBreak = false;
                 // Qualify on ANY mismatch, not just when fewer are marked than the pod declares.
                 // A media-playlist window can still carry the previous break's stitched-ad
                 // DATERANGE — likely on back-to-back breaks — and summing that into an
@@ -1988,6 +1990,18 @@
                 }
                 if (declaredNow.podEndMs > (streamInfo.AdPodEndAt || 0)) {
                     streamInfo.AdPodEndAt = declaredNow.podEndMs;
+                }
+                // Whether ad MEDIA ever reached this playlist, which is what separates a server-side
+                // (SSAI) break from a client-side one. Nothing stripped does not mean CSAI: with
+                // BackupSwapFirst, the default, an SSAI break served from a backup strips nothing.
+                if (!streamInfo.AdSegmentsSeenThisBreak) {
+                    const adLines = textStr.split('\n');
+                    for (let li = 0; li < adLines.length; li++) {
+                        if (adLines[li].startsWith('#EXTINF') && !adLines[li].includes(',live')) {
+                            streamInfo.AdSegmentsSeenThisBreak = true;
+                            break;
+                        }
+                    }
                 }
                 // Measurement only: how long the break ran on after the playlist went live again.
                 // A new marker restarts the count; a window whose latest ad comes after every
@@ -2679,7 +2693,7 @@
                 streamInfo.HasLoggedUnknownSignifiers = false;
                 streamInfo.LoggedFastAutoplayThisBreak = false;
                 streamInfo.LoggedFastAutoplayReprobeThisBreak = false;
-                // CSAI-only ad break: no segments were stripped — skip reload entirely.
+                // No segments were stripped: an SSAI break served from a backup, or a client-side-only one.
                 if (!hadStrippedSegments) {
                     // Only say "no player action" when that is true. A committed backup falls
                     // through to the hard reload below, and this line used to announce the
@@ -2688,7 +2702,15 @@
                     // Captured before the flag is cleared: the HEVC/AV1 swap at ad detection reloaded the
                     // player onto ModifiedM3U8, and only another reload fetches the original master again.
                     const wasUsingModifiedM3U8 = streamInfo.IsUsingModifiedM3U8;
-                    console.log('[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup'
+                    // Named by what the playlist carried, not by the strip count: an SSAI break served
+                    // from a backup strips nothing, and calling it CSAI-only sent field-log readers
+                    // looking for client-side ads that were never there.
+                    // "Served from backup" rests on the committed type, which only detection clears,
+                    // not on the ad segments: each is evidence for its own half of the line.
+                    console.log('[AD DEBUG] Ad break with ' + (streamInfo.AdSegmentsSeenThisBreak ? '' : 'no ') + 'ad segments in the playlist (stripped 0'
+                        + (streamInfo.LastCommittedBackupPlayerType ? '; served from backup' : '')
+                        + (streamInfo.AdSegmentsSeenThisBreak ? '' : '; any ad was client-side') + ')'
+                        + ' — clearing backup'
                         + (streamInfo.LastCommittedBackupPlayerType ? ', reload follows (backup was committed)'
                             : (wasUsingModifiedM3U8 ? ', reload follows (restoring the original master)' : ' without player action')));
                     streamInfo.IsUsingModifiedM3U8 = false;
