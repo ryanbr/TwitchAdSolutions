@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.46
+// @version      68.5.47
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 132;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 133;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1484,7 +1484,19 @@
                     }
                     return all;
                 })
-            .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|X-TV-TWITCH-AD-RADS-TOKEN|X-TV-TWITCH-AD-AD-SESSION-ID|X-TV-TWITCH-AD-CLICK-BEACON-ID)="[^"]*"/g, '$1="REDACTED"')
+            // Keyed on the attribute's SUFFIX, not its namespace. The first version listed
+            // X-TV-TWITCH-AD-RADS-TOKEN, X-TV-TWITCH-AD-AD-SESSION-ID and
+            // X-TV-TWITCH-AD-CLICK-BEACON-ID literally, and a 2026-12-02 capture carrying a real
+            // twitch-maf-ad DATERANGE leaked X-TTV-MAF-AD-RADS-TOKEN in full -- a JWT whose
+            // payload holds `session` (32 hex) and `video_session_id` (19 digits) -- plus
+            // X-TTV-MAF-AD-AD-SESSION-ID. Twitch had introduced a second namespace, X-TTV-MAF-AD-,
+            // and every rule naming the first matched nothing. That is the same failure as the
+            // master moving to #EXT-X-SESSION-DATA, so this rule now follows the token rather
+            // than the prefix: the character class excludes , and ", so it cannot run past the
+            // attribute it is matching. COMMERCIAL-ID, DECISION, PRIMARY-POD and
+            // FALLBACK-FORMATS are deliberately kept -- campaign metadata, and what makes a
+            // captured maf-ad diagnosable at all.
+            .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|[A-Z0-9-]*(?:RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID))="[^"]*"/g, '$1="REDACTED"')
             // Backstop for the next format change: any remaining dotted quad is an address,
             // never a codec string (mp4a.40.2 has three parts) or a timestamp (two). Twitch
             // has now moved this field once, so a rule that does not depend on the shape of
