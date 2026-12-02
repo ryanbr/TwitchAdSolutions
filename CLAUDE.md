@@ -50,7 +50,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.57/143, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.2. Testing: vaft 715.0.14/729, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.57/143, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.3. Testing: vaft 715.0.14/729, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 

@@ -529,6 +529,7 @@ const asyncChecks = (async () => {
             assert.deepStrictEqual(unhandled.map((e) => String(e && e.message || e)), []);
         });
     })();
+    await braveFixRetryHeaders();
     return logs;
 })();
 
@@ -3775,6 +3776,59 @@ function stripFetchHook() {
     });
 }
 
+// twitch-brave-fix 1.3.3: which requests the Brave helper intercepts is decided by exact host +
+// path, and the userscript's GM retry names the request's own Host. Until then 'gql.twitch.tv/gql'
+// anywhere in the URL matched (a query string, a look-alike host), and every retry sent
+// Host: gql.twitch.tv, including passport.twitch.tv/integrity retries.
+function braveFixMatching() {
+    console.log('--- twitch-brave-fix: exact endpoint match and per-request Host ---');
+    const FILES = ['vaft/twitch-brave-fix.user.js', 'vaft/twitch-brave-fix-ublock-origin.js'];
+    const yes = ['https://gql.twitch.tv/gql', 'https://GQL.TWITCH.TV/gql', 'https://gql.twitch.tv/integrity',
+                 'https://passport.twitch.tv/integrity', 'https://gql.twitch.tv/gql?x=1'];
+    const no = ['https://example.com/?r=gql.twitch.tv/gql', 'https://gql.twitch.tv.example.com/gql',
+                'https://user:pass@gql.twitch.tv/gql', 'http://gql.twitch.tv/gql', 'https://gql.twitch.tv/gqlx',
+                'https://passport.twitch.tv/login', 'https://www.twitch.tv/gql', '', null, 42];
+    for (const file of FILES) {
+        const isInterceptable = () => load([read(file).split('\n').filter((l) => /const InterceptableHint =/.test(l)).join('\n'),
+                                            extractFunction(file, 'isInterceptable')], ['isInterceptable'],
+                                           'const location = { href: "https://www.twitch.tv/x" };').isInterceptable;
+        check(file + ': intercepts exactly the three Twitch endpoints', () => {
+            const f = isInterceptable();
+            for (const u of yes) { assert.strictEqual(f(u), true, u); }
+            for (const u of no) { assert.strictEqual(f(u), false, String(u)); }
+        });
+        check(file + ': a URL object is normalised before the match', () => {
+            assert.ok(read(file).includes("input instanceof URL ? input.href"), 'URL input not normalised');
+        });
+    }
+}
+
+// The userscript's GM retry headers, awaited inside asyncChecks.
+async function braveFixRetryHeaders() {
+    const UFILE = 'vaft/twitch-brave-fix.user.js';
+    const retryHeaders = async (url) => {
+        let sent;
+        const gmRetry = load([extractFunction(UFILE, 'gmRetry')], ['gmRetry'],
+            'const getSpoofedSecChUa = async () => "x";\n'
+            + 'const SPOOF = { mobile: "?0", platform: "\\"Windows\\"", firefoxUA: "ua" };\n'
+            + 'const gmXhr = (o) => { globalThis.__sent = o.headers; o.onload({ status: 200 }); };').gmRetry;
+        await gmRetry(url, 'POST', '{}', {});
+        sent = globalThis.__sent; delete globalThis.__sent;
+        return sent;
+    };
+    {
+        const gql = await retryHeaders('https://gql.twitch.tv/gql');
+        const pass = await retryHeaders('https://passport.twitch.tv/integrity');
+        check(UFILE + ': a GM retry names the request\'s own Host', () => {
+            assert.strictEqual(gql.Host, 'gql.twitch.tv');
+            assert.strictEqual(pass.Host, 'passport.twitch.tv');
+        });
+        check(UFILE + ': the spoofed Origin has no trailing slash', () => {
+            assert.strictEqual(gql.Origin, 'https://www.twitch.tv');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4933,6 +4987,7 @@ asyncChecks.then(() => {
     liveResumeMarker();
     workerInjectionQuoting();
     stripFetchHook();
+    braveFixMatching();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

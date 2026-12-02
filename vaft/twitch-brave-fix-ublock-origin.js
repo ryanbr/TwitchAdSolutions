@@ -20,8 +20,8 @@ twitch-brave-fix.js text/javascript
         if (_clipHost === 'clips.twitch.tv' || /^\/[^/]+\/clip\/[^/]+/.test(_clipPath)) return;
     }
     'use strict';
-    const ourVersion = 5;
-    console.log('[TwitchBraveFix-uBO] v1.3.1 loading');
+    const ourVersion = 6;
+    console.log('[TwitchBraveFix-uBO] v1.3.3 loading');
     // Shared version flag with the .user.js variant — whichever has the higher version wins,
     // so a user running both ends up with one active instance instead of duplicate hooks.
     if (typeof window.twitchBraveFixVersion !== 'undefined' && window.twitchBraveFixVersion >= ourVersion) {
@@ -79,11 +79,19 @@ twitch-brave-fix.js text/javascript
     // and the userscript variant (with GM xhr header retry) is needed. Logs once per page
     // load to avoid spam.
     const realFetch = window.fetch;
+    // Exact host + path, not a substring: 'gql.twitch.tv/gql' anywhere in the URL matched a
+    // query string (?r=gql.twitch.tv/gql) or a look-alike host (gql.twitch.tv.example.com),
+    // and the userscript would then retry that request with spoofed headers.
+    const InterceptableHint = /(gql|passport)\.twitch\.tv/i;
     function isInterceptable(url) {
-        if (typeof url !== 'string') return false;
-        return url.indexOf('gql.twitch.tv/gql') !== -1
-            || url.indexOf('gql.twitch.tv/integrity') !== -1
-            || url.indexOf('passport.twitch.tv/integrity') !== -1;
+        if (typeof url !== 'string' || !InterceptableHint.test(url)) return false;
+        let u;
+        try { u = new URL(url, location.href); } catch (_e) { return false; }
+        if (u.protocol !== 'https:' || u.username || u.password) return false;
+        const key = u.hostname + u.pathname;
+        return key === 'gql.twitch.tv/gql'
+            || key === 'gql.twitch.tv/integrity'
+            || key === 'passport.twitch.tv/integrity';
     }
     let _errorReported = false;
     async function _checkForErrors(url, response) {
@@ -106,7 +114,7 @@ twitch-brave-fix.js text/javascript
     }
     window.fetch = function _braveFixFetchUbo(input, init) {
         try {
-            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input && input.url) || '';
             if (!isInterceptable(url)) return realFetch.call(this, input, init);
             return realFetch.call(this, input, init).then(resp => _checkForErrors(url, resp));
         } catch (e) {
