@@ -1,4 +1,6 @@
-## Unreleased
+## v68.5.57 (2026-12-03)
+
+Versions: vaft 68.5.57 (internal 143), vaft testing 715.0.14 (729); video-swap-new 1.103 (71), video-swap-new uBlock testing 636; strip 1.13 (30); twitch-brave-fix 1.3.3. Covers everything since v68.5.43.
 
 ### Fixed
 - **Tools — `tools/capture-har.js` ran again.** Its `get()` helper was declared inside the argument-check `if (isCli)` block and used in the separate capture block, so every run died at once with `get is not defined`. The suite only `require`s the module, which reaches neither block, so nothing caught it until a live scan. `get()` is now at module scope, and a new test runs the CLI against a port with nothing listening and requires it to get as far as `ECONNREFUSED`. That test fails on the old code with the original error.
