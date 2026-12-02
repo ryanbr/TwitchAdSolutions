@@ -2907,6 +2907,115 @@ function allFixtures() {
 // The only fixture with trailing context, and so the only one that can exercise the post-break
 // tail with a POSITIVE value. Every other capture stops at or before the break's end, which is
 // why all of their tails are negative and why the tail measurement had never been validated.
+// The four-phase anatomy of an SSAI break, pinned against the two fixtures complete enough to
+// show it. The point is phase 2: ad segments arrive incrementally at about one per poll and peak
+// at ceil(DURATION / segment duration), so the ad-segment count measures how much of the ad the
+// capture SAW, not how much Twitch stitched. Every 30.2s fixture in the set tops out well short
+// of its 16, which is the same truncation that once read as "Twitch marks one ad per pod".
+function breakAnatomy() {
+    console.log('--- SSAI break anatomy: how ad and live segments move ---');
+    const fs = require('fs');
+    const path = require('path');
+    const dir = path.join(__dirname, 'fixtures');
+
+    // Segment census for one playlist: live vs ad by the ,live EXTINF title the strip path uses.
+    function census(text) {
+        let live = 0, ad = 0, segSec = 0;
+        for (const line of text.split('\n')) {
+            if (!line.startsWith('#EXTINF:')) { continue; }
+            if (line.includes(',live')) { live++; } else { ad++; }
+            segSec = parseFloat(line.match(/#EXTINF:([0-9.]+)/)[1]);
+        }
+        return { live, ad, segSec };
+    }
+    function declaredDuration(text) {
+        const m = text.match(/CLASS="twitch-stitched-ad"[^\n]*?,DURATION=([0-9.]+)/);
+        return m ? parseFloat(m[1]) : 0;
+    }
+
+    // Both fixtures that span a whole ad carry a 15.241s one, which is 8 segments at 2.0s.
+    for (const name of ['midroll-fulltail-2026-12-02.json', 'midroll-longmarker-2026-12-01.json']) {
+        const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        const rows = fx.mediaPolls.map(census);
+        const dur = fx.mediaPolls.map(declaredDuration).find((d) => d > 0);
+        const peakAd = Math.max(...rows.map((r) => r.ad));
+        const expected = Math.ceil(dur / rows[0].segSec);
+
+        check(name + ': ad segments peak at ceil(DURATION / segment)', () => {
+            assert.ok(dur > 0, 'no declared DURATION in this fixture');
+            assert.strictEqual(peakAd, expected,
+                'a ' + dur + 's ad at ' + rows[0].segSec + 's segments should reach ' + expected
+              + ' ad segments; this fixture peaks at ' + peakAd + '. Fewer means the capture ended '
+              + 'mid-ad; more means Twitch changed how it stitches.');
+        });
+
+        check(name + ': the ad lands incrementally, not all at once', () => {
+            const firstAdPoll = rows.find((r) => r.ad > 0);
+            assert.ok(firstAdPoll.ad < peakAd,
+                'the first ad-laden poll already carried the whole ad (' + firstAdPoll.ad + ' of '
+              + peakAd + '), so segments are front-loaded rather than fed one per poll');
+        });
+
+        check(name + ': live segments drain but never run out on a short ad', () => {
+            const steady = Math.max(...rows.filter((r) => r.ad === 0).map((r) => r.live));
+            assert.ok(steady >= 12, 'steady-state window looks wrong: ' + steady + ' live segments');
+            const floor = Math.min(...rows.filter((r) => r.ad > 0).map((r) => r.live));
+            assert.ok(floor > 0,
+                'live hit 0 on a ' + dur + 's ad. The drain is ~1 segment per poll from ' + steady
+              + ', so only an ad long enough to displace the whole window should empty it -- if a '
+              + 'short ad now does, the all-stripped path engages far more often than assumed.');
+            assert.ok(floor < steady,
+                'live never drained (floor ' + floor + ' vs steady ' + steady + ')');
+        });
+    }
+
+    // The marker leads the first ad segment by a poll, which is the lead time BackupSwapFirst
+    // gets. Only a capture with no sequence gap at break onset can show it: midroll-fulltail
+    // jumps MEDIA-SEQUENCE by 3 into its first ad-laden poll, so two polls are missing there and
+    // its first tagged poll already carries 4 ad segments. Require at least one fixture to
+    // demonstrate the lead, rather than asserting it of every one and reading a gap as a change
+    // in Twitch's behaviour.
+    check('the stitched-ad marker arrives before any ad segment', () => {
+        const fs2 = require('fs');
+        const names = fs2.readdirSync(dir).filter((f) => f.endsWith('.json'));
+        const seq = (t) => { const m = t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/); return m ? +m[1] : null; };
+        let demonstrated = [], gapped = [];
+        for (const name of names) {
+            const polls = JSON.parse(fs2.readFileSync(path.join(dir, name), 'utf8')).mediaPolls;
+            const first = polls.findIndex((t) => t.includes('twitch-stitched-ad'));
+            if (first < 1) { continue; }       // no clean lead-in, so nothing to compare against
+            const step = seq(polls[first]) - seq(polls[first - 1]);
+            if (step !== 1) { gapped.push(name + ' (+' + step + ')'); continue; }
+            (census(polls[first]).ad === 0 ? demonstrated : gapped).push(name);
+        }
+        assert.ok(demonstrated.length >= 1,
+            'no fixture shows the marker landing a poll before the first ad segment. Either every '
+          + 'contiguous capture lost that poll, or Twitch now stitches ad media in the same poll '
+          + 'it marks -- which would remove the swap lead time, so read it before relaxing this. '
+          + 'Contiguous-at-onset fixtures that failed to show it: ' + JSON.stringify(gapped));
+    });
+
+    // The truncation, stated as an assertion so a complete long-ad capture breaks it loudly.
+    check('every 30.2s fixture is truncated mid-ad, and that is the known shape', () => {
+        const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+        let checked = 0;
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const dur = fx.mediaPolls.map(declaredDuration).find((d) => d > 0);
+            if (!dur || dur < 25) { continue; }
+            const rows = fx.mediaPolls.map(census);
+            const peakAd = Math.max(...rows.map((r) => r.ad));
+            const expected = Math.ceil(dur / rows[0].segSec);
+            checked++;
+            assert.ok(peakAd < expected,
+                name + ' now spans its whole ' + dur + 's ad (' + peakAd + ' of ' + expected
+              + ' segments). That is the complete capture the set has always lacked -- widen this '
+              + 'assertion and use it to validate the pod-end arithmetic, do not revert it.');
+        }
+        assert.ok(checked >= 5, 'expected the long-ad fixtures, checked ' + checked);
+    });
+}
+
 function realFullTail() {
     console.log('--- real captured break with a clean tail (2026-12-02) ---');
     const fx = require('./fixtures/midroll-fulltail-2026-12-02.json');
@@ -3626,6 +3735,7 @@ asyncChecks.then(() => {
     benchmarkGuard();
     realLongMarker();
     realFullTail();
+    breakAnatomy();
     allFixtures();
     workerBlobNoWindow();
     realMidroll();

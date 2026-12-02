@@ -165,7 +165,11 @@ node tools/fixture-from-polls.js --break --har pod.har > tests/fixtures/<name>.j
 ```
 
 It reports a **re-learn count**; anything above 0 means the signed URL expired mid-run and the
-sequence has a discontinuity, so do not commit it as contiguous. It captures only the variant, so
+sequence has a discontinuity, so do not commit it as contiguous. In practice it rarely does:
+across fifteen 12-minute captures the poller stayed on **one** variant URL every time, 0 re-learns,
+including straight through both ad breaks it caught. So "rotates at the break" above means the
+*player* abandons that URL, not that the URL stops being served — which is precisely why polling
+it yourself spans the pod. It captures only the variant, so
 the fixture has no `master` and cannot exercise variant selection.
 
 This produced `midroll-fulltail-2026-12-02.json` — 168 contiguous polls, 0 re-learns, and the only
