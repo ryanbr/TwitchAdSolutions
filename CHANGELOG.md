@@ -17,7 +17,12 @@ Captured `hiimsky`, `summit1g`, `pikabooirl`, `shroud` and `ludwig` in parallel 
 - Six checks over the new fixture, including that only one ad is ever marked across 31 polls, that the marker span tracks the window length rather than the ad duration, and that the window grows while `MEDIA-SEQUENCE` stalls.
 - **A fixture must not assume `MEDIA-SEQUENCE` advances once per poll.** The first version of these tests asserted exactly that and failed on real data; time contiguity (`maxPollGapMs`) is the property that matters for a committed sequence.
 
-515 assertions, up from 508.
+### Added (fixtures)
+- The other four scan captures are committed too: `midroll-summit1g`, `midroll-pikabooirl`, `midroll-shroud` and `midroll-ludwig`, all 2026-12-01, pods of 4/2/5/5 declaring 120/60/150/150 seconds. Seven fixtures now. They are the evidence for the one-ad-per-pod finding, so committing them makes it reproducible rather than asserted in a changelog.
+- **A generic sweep replaces per-fixture tests.** Every `tests/fixtures/*.json` is now checked for: nothing sensitive (no address but `0.0.0.0`, no signed query, and `USER-IP`/`SERVING-ID`/`VIDEO-SESSION-ID`/`C`/`E` redacted in any master); a filled-in description; time contiguity; **exactly one ad marked across the whole break, at `POD-POSITION=0`**; `podSeconds` matching the declared attribute; and the strip path leaking nothing. A new capture lands without anyone writing a test for it, and if Twitch ever discloses a pod past position 0 the sweep says so.
+- One cross-fixture check that no multiplier maps pod length to pod seconds — the sharpest form being that **pod length 1 appears with both 15s and 30s**. The first version keyed a `Map` on pod length and silently dropped one of those two, so it reported the opposite; it now collects pairs. Mutation-confirmed on three: an un-redacted `USER-IP`, an un-redacted `SERVING-ID`, and a second marked ad.
+
+551 assertions, up from 508.
 
 
 ## v68.5.43 (2026-12-02)

@@ -2561,6 +2561,140 @@ function realLongMarker() {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Every fixture, swept. New captures land here without anyone writing a new test, and the
+// invariants that matter are checked on all of them: nothing sensitive, a contiguous sequence,
+// and -- the finding this sweep makes executable -- exactly ONE ad marked per pod, whatever the
+// pod declares. Six channels, pods of 1/1/2/4/5/5, not one of them discloses position 1.
+function allFixtures() {
+    console.log('--- every fixture in tests/fixtures/ ---');
+    const fs = require('fs');
+    const path = require('path');
+    const dir = path.join(__dirname, 'fixtures');
+    const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    assert.ok(names.length >= 7, 'expected the fixture set, found ' + names.length);
+
+    const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                     ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+
+    for (const name of names) {
+        const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+
+        check(name + ': carries nothing sensitive', () => {
+            const blob = JSON.stringify(fx);
+            const ips = [...new Set(blob.match(/\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b/g) || [])];
+            assert.deepStrictEqual(ips.filter((ip) => ip !== '0.0.0.0'), [],
+                'an address survived redaction in a committed fixture');
+            for (const probe of ['?sig=', '&sig=', 'token=']) {
+                assert.ok(!blob.includes(probe), 'a signed query survived: ' + probe);
+            }
+            // The new SESSION-DATA master form, for any fixture carrying one.
+            if (fx.master) {
+                for (const id of ['USER-IP', 'SERVING-ID', 'VIDEO-SESSION-ID', 'C', 'E']) {
+                    const m = fx.master.match(new RegExp('DATA-ID="' + id + '",VALUE="([^"]*)"'));
+                    if (!m) { continue; }
+                    assert.ok(m[1] === 'REDACTED' || m[1] === '0.0.0.0',
+                        id + ' is not redacted in the master: ' + m[1].slice(0, 24));
+                }
+            }
+        });
+
+        check(name + ': is a usable fixture', () => {
+            assert.ok(Array.isArray(fx.mediaPolls) && fx.mediaPolls.length > 0, 'no mediaPolls');
+            assert.ok(fx.expect && typeof fx.expect.leakedAdSegments === 'number', 'no expect block');
+            assert.ok(typeof fx.description === 'string' && !/REPLACE ME/.test(fx.description),
+                'the description placeholder was never filled in');
+            // Only on fixtures built by the tool; the 2026-11-08 preroll was shaped by hand.
+            if (typeof fx.maxPollGapMs === 'number') {
+                assert.ok(fx.maxPollGapMs < 2500,
+                    'a committed fixture must be contiguous, got ' + fx.maxPollGapMs + 'ms');
+            }
+        });
+
+        const ads = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'));
+        if (!ads.length) { continue; }
+
+        // THE finding. If this ever fails, Twitch started disclosing a pod past position 0 and the
+        // per-poll declared-end refresh finally has work to do -- read the Ad Signifiers and pod
+        // notes in CLAUDE.md before treating it as a broken test.
+        check(name + ': exactly one ad is marked across the whole break', () => {
+            const starts = new Set();
+            for (const poll of ads) {
+                const d = win(poll);
+                assert.strictEqual(d.ads, 1, 'a poll marked ' + d.ads + ' ads');
+                for (const st of d.starts) { starts.add(st); }
+            }
+            assert.strictEqual(starts.size, 1,
+                'more than one ad disclosed over the break, which no capture has shown');
+            // And it is always position 0, which is what makes the pod end derivable.
+            assert.ok(/X-TV-TWITCH-AD-POD-POSITION="0"/.test(ads[0]), 'expected POD-POSITION 0');
+        });
+
+        check(name + ': the pod length is read, not computed', () => {
+            const d = win(ads[0]);
+            const declared = Number((ads[0].match(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/) || [])[1]);
+            if (!Number.isFinite(declared)) { return; }
+            assert.strictEqual(d.podSeconds, declared, 'podSeconds disagrees with the attribute');
+            const podLength = Number((ads[0].match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/) || [])[1]);
+            assert.ok(d.podEndMs > 0, 'no pod end derived from a position-0 marker');
+            // Across the set, no single multiplier fits: 1 -> 15s here, 5 -> 150s elsewhere.
+            assert.ok(podLength > 0, 'no pod length');
+        });
+
+        check(name + ': the strip path leaks no ad media', () => {
+            const w = workerScope(VAFT[0]);
+            const si = w.streamInfo();
+            let leaked = 0;
+            for (const poll of fx.mediaPolls) {
+                const out = w.stripAdSegments(poll, false, si);
+                const lines = out.split('\n');
+                for (let i = 0; i < lines.length - 1; i++) {
+                    if (!lines[i].startsWith('#EXTINF')) { continue; }
+                    const next = lines[i + 1];
+                    if ((!lines[i].includes(',live') || w.urlPatterns.some((pt) => next.includes(pt)))
+                        && !w.cache.has(next)) { leaked++; }
+                }
+            }
+            assert.strictEqual(leaked, fx.expect.leakedAdSegments, 'leak count disagrees: ' + leaked);
+        });
+    }
+
+    // No single multiplier maps pod length to pod seconds, which is why the attribute is read.
+    check('fixtures: pod seconds cannot be derived from pod length', () => {
+        // Collect PAIRS, not a map keyed on length: the sharpest evidence is that pod length 1
+        // appears with both 15s and 30s, and a Map would quietly drop one of them -- which is
+        // exactly what the first version of this check did.
+        const pairs = new Set();
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            for (const poll of fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'))) {
+                const len = (poll.match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/) || [])[1];
+                const sec = (poll.match(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/) || [])[1];
+                if (len && sec) { pairs.add(len + ':' + sec); }
+            }
+        }
+        assert.ok(pairs.size >= 3, 'expected several pod shapes, got ' + [...pairs]);
+        const ratios = new Set([...pairs].map((kv) => {
+            const [len, sec] = kv.split(':');
+            return (Number(sec) / Number(len)).toFixed(3);
+        }));
+        assert.ok(ratios.size > 1,
+            'every captured pod shares a seconds-per-ad ratio (' + [...ratios] + '), so this set '
+          + 'can no longer show that POD-FILLED-DURATION must be read rather than computed. '
+          + 'pairs: ' + [...pairs].join(' '));
+        // Same pod length, different declared seconds: no multiplier can be right.
+        const byLen = new Map();
+        for (const kv of pairs) {
+            const [len, sec] = kv.split(':');
+            byLen.set(len, (byLen.get(len) || new Set()).add(sec));
+        }
+        const ambiguous = [...byLen].filter(([, secs]) => secs.size > 1);
+        assert.ok(ambiguous.length > 0,
+            'no pod length in this set appears with two different declared durations, which is '
+          + 'the clearest form of the evidence; pairs: ' + [...pairs].join(' '));
+    });
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -3230,6 +3364,7 @@ asyncChecks.then(() => {
     streamInfoFieldCounts();
     benchmarkGuard();
     realLongMarker();
+    allFixtures();
     workerBlobNoWindow();
     realMidroll();
     fixtureTool();
