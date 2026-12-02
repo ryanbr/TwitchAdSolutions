@@ -3260,6 +3260,64 @@ function lowResLineScan() {
     }
 }
 
+// The backup search's ordering, sliced out of processM3U8 by its own boundaries and run with the
+// shipped declareOptions values -- processM3U8 itself has no harness yet, and a copy of the block
+// here would pass against a regressed original. From 'let isDoingMinimalRequests' to the search loop.
+function minimalRequestsOrder() {
+    console.log('--- backup search order right after a reload ---');
+    function orderer(file) {
+        const src = read(file);
+        const a = src.indexOf('            let isDoingMinimalRequests = false;');
+        const b = src.indexOf('            for (let playerTypeIndex = ');
+        assert.ok(a > 0 && b > a, file + ': could not bound the ordering block');
+        const block = src.slice(a, b);
+        assert.ok(block.includes('const playerTypesToTry'), file + ': ordering block lost playerTypesToTry');
+        const opts = {};
+        load([extractFunction(file, 'declareOptions')], ['declareOptions'], QUIET).declareOptions(opts);
+        const run = new Function('streamInfo', 'PlayerReloadMinimalRequestsTime', 'PreferLowQualityBackup',
+            'BackupPlayerTypes', 'PrerollOnlyBackupPlayerTypes', 'FastAutoplayFirstTry',
+            QUIET + '\n' + block + '\nreturn { order: playerTypesToTry.slice(), minimal: isDoingMinimalRequests };');
+        return (si, over) => {
+            const o = Object.assign({}, opts, over || {});
+            return run(Object.assign({ LastPlayerReload: 0, IsMidroll: true }, si), o.PlayerReloadMinimalRequestsTime,
+                o.PreferLowQualityBackup, o.BackupPlayerTypes, o.PrerollOnlyBackupPlayerTypes, o.FastAutoplayFirstTry);
+        };
+    }
+    for (const file of VAFT) {
+        check(file + ': the search loop starts at 0 -- no fixed start offset survives', () => {
+            const src = read(file);
+            assert.ok(src.includes('for (let playerTypeIndex = 0; '), 'search loop does not start at 0');
+            assert.ok(!/startIndex|PlayerReloadMinimalRequestsPlayerIndex/.test(src), 'a start offset is back');
+        });
+        check(file + ': right after a reload the committed type leads, the pinned/fast-autoplay head otherwise', () => {
+            const order = orderer(file);
+            const now = Date.now();
+            // Mid-break early reload: the committed backup is what the player was on.
+            let r = order({ LastPlayerReload: now, LastCommittedBackupPlayerType: 'mobile_web', PinnedBackupPlayerType: 'site' });
+            assert.ok(r.minimal, 'expected the minimal-requests window');
+            assert.strictEqual(r.order[0], 'mobile_web', 'committed type not first: ' + r.order.join(','));
+            // Nothing committed yet (the reload at ad detection): the pinned type keeps the head,
+            // which the old fixed index 2 skipped.
+            r = order({ LastPlayerReload: now, PinnedBackupPlayerType: 'embed' });
+            assert.strictEqual(r.order[0], 'embed', 'pinned type lost the head: ' + r.order.join(','));
+            // Fast-autoplay head is kept too.
+            r = order({ LastPlayerReload: now, LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0 });
+            assert.strictEqual(r.order[0], 'autoplay', 'fast-autoplay head lost: ' + r.order.join(','));
+            // A committed type known to carry ads this break is not promoted over clean ones.
+            r = order({ LastPlayerReload: now, LastCommittedBackupPlayerType: 'popout',
+                        LoggedBackupAdsByType: new Set(['popout']) });
+            assert.notStrictEqual(r.order[0], 'popout', 'ad-laden committed type promoted: ' + r.order.join(','));
+            assert.strictEqual(r.order[r.order.length - 1], 'popout', 'contamination reorder undone');
+        });
+        check(file + ': outside the reload window the order is untouched by the committed type', () => {
+            const r = orderer(file)({ LastPlayerReload: 0, LastCommittedBackupPlayerType: 'mobile_web', PinnedBackupPlayerType: 'site' });
+            assert.ok(!r.minimal);
+            assert.strictEqual(r.order[0], 'site', 'pinned type should lead outside the window');
+            assert.ok(r.order.indexOf('mobile_web') > 0, 'committed type promoted outside the window');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4411,6 +4469,7 @@ asyncChecks.then(() => {
     fixtureTool();
     uboResourceParse();
     realComplete30();
+    minimalRequestsOrder();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

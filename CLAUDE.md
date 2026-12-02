@@ -47,7 +47,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.50/136, video-swap-new 1.101/69, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.7/722, video-swap-new -/634. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.51/137, video-swap-new 1.101/69, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.8/723, video-swap-new -/634. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -154,6 +154,7 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
   **Gating a check on visibility is only half of it — invalidate its baseline too.** Any per-tick comparison whose baseline keeps moving while hidden will fire exactly once on return, comparing the whole hidden span against a threshold sized for one tick: the false positive moves rather than disappears. The wedge check resets `wedgeLastTime`/`wedgeLastFrames`; the position detector sets `positionBaselineStale` and skips one comparison, since its baseline cannot simply be zeroed (the stall detector compares against `playerBufferState.position` too). This was missed in the first cut of v68.5.31 even though the same reasoning had just been applied one function above.
 
   Note this does **not** make the script reload-free while hidden: the stall path reaches `doTwitchPlayerTask` independently and has no visibility gate. It cannot false-fire when hidden (`positionFrozen` needs both `state.position` and `currentTime` unchanged, and both keep advancing), so a hidden reload from there means a genuine stall.
+- **Minimal requests after a reload** — within `PlayerReloadMinimalRequestsTime` (1.5s) of a reload the backup search takes the first answer instead of cycling. It used to start at a fixed index 2, which was `autoplay` when the list was shorter. That index was applied *after* the pinned, fast-autoplay and contamination reorders, so it skipped whatever they had put first and committed an arbitrary type, ad-laden or not. Since v68.5.51 the loop starts at 0, and `LastCommittedBackupPlayerType` is moved to the front unless it is in `LoggedBackupAdsByType`. The test slices the ordering block out of `processM3U8` by its own boundaries and runs it with the shipped `declareOptions`, because `processM3U8` still has no harness. Found in `rrro0orrr` `41827be`.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (57 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
 
