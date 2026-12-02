@@ -3476,6 +3476,73 @@ function realFullTail() {
     });
 }
 
+// ============================================================
+// uBlock Origin resource parsing — every *-ublock-origin*.js file
+// ============================================================
+// uBO stores a user resource by the rules below, and a blank line ENDS the resource: everything
+// after the first one is silently dropped, so the scriptlet that runs is a fragment that does
+// not even parse. acorn cannot see this (it is handed the whole file), which is how
+// twitch-brave-fix-ublock-origin.js shipped with seven blank lines and vaft's uBlock file needed
+// PR #276. This mirrors resourcesFromString's legacy-header path from uBO's redirect-engine.js,
+// including removeTopCommentBlock (anchored to the start of the text, no `m` flag) and the
+// skipping of lines that start with `#` or `// ` at column 0.
+function uboStoredResources(text) {
+    const lines = (text.replace(/^\/\*[\S\s]+?\*\/\s*/g, '') + '\n\n').split(/\r?\n/);
+    const validMimes = new Set(['text/javascript', 'application/javascript']);
+    const out = [];
+    let fields;
+    for (const line of lines) {
+        if (line.startsWith('#') || line.startsWith('// ')) { continue; }
+        if (fields === undefined) {
+            if (line === '') { continue; }
+            const head = line.trim().split(/\s+/);
+            if (head.length !== 2 || head[0] === 'none') { continue; }
+            const pos = head[1].indexOf(';');
+            if (!validMimes.has(head[1].slice(0, pos === -1 ? head[1].length : pos))) { continue; }
+            fields = head;
+            continue;
+        }
+        if (/\S/.test(line)) { fields.push(line); continue; }
+        out.push({ name: fields[0], mime: fields[1], data: fields.slice(2).join('\n') });
+        fields = undefined;
+    }
+    return out;
+}
+
+function uboResourceParse() {
+    console.log('\n--- uBlock Origin resource parsing ---');
+    // Listed inside check(): a throw here must fail one test, not kill the run.
+    let files = [];
+    check('ublock parse: every uBlock file is found (5 at the time of writing)', () => {
+        const fs = require('fs'), path = require('path'), { ROOT } = require('./extract.js');
+        files = ['vaft', 'video-swap-new']
+            .flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((f) => d + '/' + f))
+            .filter((f) => /ublock-origin.*\.js$/.test(f)).sort();
+        assert.strictEqual(files.length, 5, files.join(', '));
+    });
+    for (const f of files) {
+        check('ublock parse: ' + f + ' is stored whole, as one resource, and compiles', () => {
+            const text = read(f);
+            const lines = text.split('\n');
+            const res = uboStoredResources(text);
+            assert.strictEqual(res.length, 1, 'uBO would store ' + res.length + ' resources: '
+                + res.map((r) => r.name).join(', ') + ' (a blank line ends one)');
+            assert.strictEqual(res[0].name + ' ' + res[0].mime, lines[0].trim(), 'resource header');
+            // Only column-0 `// ` comment lines may be dropped; anything else uBO skips is code.
+            const expected = lines.slice(1).filter((l) => !l.startsWith('// ')).join('\n').replace(/\s+$/, '');
+            const stored = res[0].data.replace(/\s+$/, '');
+            if (stored !== expected) {
+                const a = stored.split('\n'), b = expected.split('\n');
+                let i = 0;
+                while (i < a.length && a[i] === b[i]) { i++; }
+                assert.fail('uBO stores ' + a.length + ' of ' + b.length + ' code lines; first difference at stored line '
+                    + (i + 1) + ': ' + JSON.stringify((b[i] || '').slice(0, 80)));
+            }
+            new Function(res[0].data);
+        });
+    }
+}
+
 function driftGuard() {
     console.log('--- drift guard: test.js copies vs shipped ---');
     const shipped = read(VAFT[0]).match(/scope\.AdSignifiers = (\[[^\]]*\])/);
@@ -4161,6 +4228,7 @@ asyncChecks.then(() => {
     workerBlobNoWindow();
     realMidroll();
     fixtureTool();
+    uboResourceParse();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
