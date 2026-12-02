@@ -3600,6 +3600,103 @@ function removedSoftReloadOption() {
 // the last stitched ad, yet the playlist keeps the ad markers for many more polls while the ad
 // block is held. v68.5.56 logs that gap; it is a measurement, not a control input. The counts
 // below are read from the committed fixtures, which is the evidence the log line exists for.
+// v68.5.59. LiveMarkerBreakEnd (opt-in): once Twitch's live marker proves the stitched ads are over
+// and live content follows the held ad block, the leftover markers count as clean, so the usual
+// 3-clean-poll rule ends the break ~15 polls sooner -- and the same test stops those leftovers
+// opening a second break. The decision block is sliced out of processM3U8 by its own boundaries and
+// replayed over real captures through a model of the start/end rule, flag on and off.
+function liveMarkerBreakEnd() {
+    console.log('--- opt-in: a break ends on the live marker, not when the held ad markers age out ---');
+    for (const file of VAFT) {
+        check(file + ': LiveMarkerBreakEnd is off by default, exact-string opt-in, and reaches the worker', () => {
+            const src = read(file);
+            assert.ok(src.includes('scope.LiveMarkerBreakEnd = false;'), 'default must be off');
+            assert.ok(src.includes('LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};'), 'not injected into the worker');
+            assert.ok(src.includes("if (lsLiveMarkerBreakEnd === 'true') {"), 'must enable on the exact string only');
+            assert.ok(src.includes("} else if (lsLiveMarkerBreakEnd !== null) {"), 'an unexpected value must be reported');
+            assert.ok(src.includes('${getLiveMarkerAdOver.toString()}'), 'helper not serialized into the blob');
+            // The recovery snapshot must never be a playlist that still holds ad segments.
+            assert.ok(src.includes("if (!rawAdTags && !streamInfo.IsShowingAd && textStr.indexOf('#EXTINF') !== -1) {"),
+                'the clean-native snapshot must key on the raw marker test');
+        });
+    }
+    const fns = load([extractFunction(VAFT[0], 'getDeclaredAdWindow'), extractFunction(VAFT[0], 'getLiveMarkerAdOver')],
+                     ['getDeclaredAdWindow', 'getLiveMarkerAdOver'], QUIET);
+    const over = fns.getLiveMarkerAdOver;
+    const ad = (start, dur) => '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="'
+        + start + '",DURATION=' + dur + ',X-TV-TWITCH-AD-POD-POSITION="0"';
+    const live = (start) => '#EXT-X-DATERANGE:ID="source-1",CLASS="twitch-stream-source",START-DATE="'
+        + start + '",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="live"';
+    const segs = (kind, n) => Array.from({ length: n }, (_, i) => '#EXTINF:2.000,' + kind + '\nhttps://x.invalid/' + kind + i + '.ts');
+    const AD0 = ad('2030-01-01T00:10:00.000Z', 6.241), LIVE = live('2030-01-01T00:10:06.241Z');
+    check('helper: needs 4 live segments behind the held ads, not 3', () => {
+        assert.strictEqual(over([AD0, LIVE].concat(segs('Amazon', 4), segs('live', 3)).join('\n'), 4).over, false);
+        assert.strictEqual(over([AD0, LIVE].concat(segs('Amazon', 4), segs('live', 4)).join('\n'), 4).over, true);
+    });
+    check('helper: an ad segment at the edge is never over, however much live precedes it', () => {
+        assert.strictEqual(over([AD0, LIVE].concat(segs('live', 10), segs('Amazon', 1)).join('\n'), 4).over, false);
+    });
+    check('helper: no live marker after the ad, never over', () => {
+        assert.strictEqual(over([AD0].concat(segs('Amazon', 4), segs('live', 10)).join('\n'), 4).over, false);
+    });
+    check('helper: a later ad announced after the live marker reopens the break', () => {
+        const t = [AD0, LIVE, ad('2030-01-01T00:10:20.000Z', 15.241)].concat(segs('Amazon', 4), segs('live', 8)).join('\n');
+        assert.strictEqual(over(t, 4).over, false);
+    });
+    const decide = (src) => {
+        const start = src.indexOf('const rawAdTags = hasAdTags(textStr) || SimulatedAdsDepth > 0;');
+        const endMark = '        } else if (haveAdTags) {\n            streamInfo.LiveMarkerCleanPolls = 0;\n        }';
+        const end = src.indexOf(endMark, start);
+        assert.ok(start > 0 && end > start, 'decision block not found in processM3U8');
+        return new Function('textStr', 'streamInfo', 'LiveMarkerBreakEnd', 'hasAdTags', 'SimulatedAdsDepth',
+            'getLiveMarkerAdOver', 'AdSegmentCache', 'console', src.slice(start, end + endMark.length) + '\nreturn haveAdTags;');
+    };
+    // hasAdTags fires on exactly the polls containing twitch-stitched-ad (CLAUDE.md, 4,664 polls).
+    // The model: a break starts on an ad-tagged poll and ends on the 3rd consecutive clean one.
+    const simulate = (file, polls, flag) => {
+        const run = decide(read(file));
+        const cache = new Map(), logs = [], si = { LiveMarkerCleanPolls: 0 };
+        let showing = false, clean = 0, starts = 0, endAt = -1, firstCountedClean = -1;
+        polls.forEach((t, i) => {
+            const raw = t.includes('twitch-stitched-ad');
+            const h = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, cache, { log: (m) => logs.push(String(m)) });
+            if (raw && !h && firstCountedClean < 0) { firstCountedClean = i; }
+            if (h) { clean = 0; if (!showing) { showing = true; starts++; } }
+            else if (showing && ++clean >= 3) { showing = false; clean = 0; endAt = i; }
+        });
+        return { starts, endAt, cache, logs, firstCountedClean };
+    };
+    // fixture -> [break-end poll without the flag, with it]
+    const cases = {
+        'midroll-complete30-2026-12-02.json': [38, 25],
+        'midroll-fulltail-2026-12-02.json': [24, 15],
+        'midroll-longmarker-2026-12-01.json': [-1, 20],// the capture ends before the markers age out
+    };
+    for (const [name, [offEnd, onEnd]] of Object.entries(cases)) {
+        const polls = require('./fixtures/' + name).mediaPolls;
+        for (const file of VAFT) {
+            check(file + ': ' + name + ' ends at poll ' + onEnd + ' with the flag, ' + offEnd + ' without, and opens one break', () => {
+                const off = simulate(file, polls, false);
+                const on = simulate(file, polls, true);
+                assert.strictEqual(off.starts, 1);
+                assert.strictEqual(off.endAt, offEnd);
+                assert.strictEqual(off.firstCountedClean, -1, 'flag off must never override the markers');
+                assert.strictEqual(on.starts, 1, 'leftover markers opened a second break');
+                assert.strictEqual(on.endAt, onEnd);
+                // Nothing counted clean before the live marker and 4 live segments behind the ads.
+                const w = over(polls[on.firstCountedClean], 4);
+                assert.ok(w.liveResumeMs > 0 && w.trailingLive >= 4, JSON.stringify(w));
+                assert.ok(!polls.slice(0, on.firstCountedClean).some((t) => t.includes('twitch-stitched-ad') && over(t, 4).over));
+                // Every held ad segment the player could now be handed is blanked by the fetch hook.
+                const lines = polls[on.firstCountedClean].split('\n');
+                const held = lines.filter((l, i) => i > 0 && lines[i - 1].startsWith('#EXTINF') && !lines[i - 1].includes(',live'));
+                assert.ok(held.length > 0 && held.every((u) => on.cache.has(u.trim())), 'held ad segments not cached');
+                assert.strictEqual(on.logs.filter((l) => l.includes('counting its leftover ad markers as clean')).length, 1, on.logs.join('\n'));
+            });
+        }
+    }
+}
+
 function liveResumeMarker() {
     console.log('--- playlist marked live before the break ended ---');
     const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
@@ -5056,6 +5153,7 @@ asyncChecks.then(() => {
     restoreOriginalMaster();
     removedSoftReloadOption();
     liveResumeMarker();
+    liveMarkerBreakEnd();
     workerInjectionQuoting();
     stripFetchHook();
     braveFixMatching();
