@@ -1,6 +1,8 @@
 ## Unreleased
 
 ### Fixed
+- **Tests — the first complete 30s ad as a fixture.** `tests/fixtures/midroll-complete30-2026-12-02.json` spans a whole 30.241s SSAI ad, contiguously on one variant: detection one poll ahead of the media, 16 of 16 ad segments, the all-ads window, the frozen `MEDIA-SEQUENCE`, and the +17 release. Every earlier 30.2s fixture stopped at 5-9 segments. New `realComplete30` checks pin that anatomy and run every poll through the shipped strip path (0 leaked). The truncation assertion in `breakAnatomy` now names this fixture as the one complete exception. The capture's `twitch-assignment` IDs, which the shipped redaction does not cover, were removed by hand, and a test fails if any identifier comes back.
+
 - **twitch-brave-fix (uBlock variant) — the scriptlet was cut off after 24 lines and never ran.** uBlock Origin ends a user resource at the first blank line, and `twitch-brave-fix-ublock-origin.js` had seven. uBO stored only the first fragment, which does not parse, so none of the Brave defenses applied for uBO users. The blank lines are removed. This is the same bug PR #276 fixed in vaft's uBlock files.
 
   A new `test-shipped.js` check runs every uBlock file through a mirror of uBO's own resource parser (`resourcesFromString`, legacy-header path). It requires exactly one resource with the file's header, stored whole apart from column-0 `// ` comments, which uBO drops harmlessly, and that the stored text compiles. acorn could never catch this, because it is handed the whole file. The check fails on the old brave file (24 of 117 lines stored), on a blank line, and on a column-0 `#` line, which uBO also drops silently.
