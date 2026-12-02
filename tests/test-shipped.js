@@ -3318,6 +3318,52 @@ function minimalRequestsOrder() {
     }
 }
 
+// v68.5.52. The break teardown resets the per-break counters and then, further down the same
+// block, decides whether to reload -- so a decision that reads a counter after its reset reads 0.
+// cycleRescuedCleanly did exactly that with TotalAllStrippedPolls, making its "freeze of <=2 polls"
+// test always true (rrro0orrr/TwitchAdSolutions a06533c). Rather than pin that one field, this
+// checks the whole class: within the teardown block, no field set to 0/false/null/'' is read on
+// any later line. Capture the value beside hadStrippedSegments instead, as totalAllStrippedPolls is.
+function teardownReadAfterReset() {
+    console.log('--- break teardown: no counter is read after it is reset ---');
+    for (const file of VAFT) {
+        check(file + ': the break teardown reads no field after resetting it', () => {
+            const lines = read(file).split('\n');
+            const start = lines.findIndex((l) => l.includes('const hadStrippedSegments = streamInfo.NumStrippedAdSegments > 0;'));
+            assert.ok(start > 0, 'teardown anchor (hadStrippedSegments) not found');
+            let depth = 0, end = -1;
+            for (let i = start; i < lines.length; i++) {
+                const code = lines[i].replace(/\/\/.*$/, '').replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '');
+                for (const c of code) { if (c === '{') { depth++; } else if (c === '}') { depth--; } }
+                if (depth < 0) { end = i; break; }
+            }
+            assert.ok(end > start, 'could not find the end of the teardown block');
+            const resetAt = new Map(), bad = [];
+            for (let i = start; i <= end; i++) {
+                const code = lines[i].replace(/\/\/.*$/, '');
+                const m = code.match(/^\s*streamInfo\.([A-Za-z]+) = (?:0|false|null|'')\s*;\s*$/);
+                if (m) { if (!resetAt.has(m[1])) { resetAt.set(m[1], i); } continue; }
+                for (const [field, at] of resetAt) {
+                    if (new RegExp('streamInfo\\.' + field + '\\b(?!\\s*=[^=])').test(code)) {
+                        bad.push(field + ' reset at line ' + (at + 1) + ', read at line ' + (i + 1));
+                    }
+                }
+            }
+            assert.ok(resetAt.size >= 15, 'expected the teardown resets, found ' + resetAt.size);
+            assert.ok(resetAt.has('TotalAllStrippedPolls'), 'TotalAllStrippedPolls is no longer reset here');
+            assert.deepStrictEqual(bad, [], 'read after reset reads 0 -- capture it beside hadStrippedSegments');
+        });
+        check(file + ': cycleRescuedCleanly measures the freeze from the captured count', () => {
+            const src = read(file);
+            const cap = src.indexOf('const totalAllStrippedPolls = streamInfo.TotalAllStrippedPolls');
+            const reset = src.indexOf('streamInfo.TotalAllStrippedPolls = 0;');
+            assert.ok(cap > 0 && reset > cap, 'the count must be captured before the teardown zeroes it');
+            assert.ok(/const cycleRescuedCleanly = [^;]*totalAllStrippedPolls <= 2/.test(src),
+                'cycleRescuedCleanly no longer reads the captured count');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4470,6 +4516,7 @@ asyncChecks.then(() => {
     uboResourceParse();
     realComplete30();
     minimalRequestsOrder();
+    teardownReadAfterReset();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
