@@ -1332,6 +1332,54 @@ function playlistCapture() {
         assert.ok(out.includes('ID="maf-ad-1"'), 'the rule swallowed a preceding attribute');
     });
 
+    // v68.5.48. ADVERIFICATIONS is base64 JSON whose URLs carry signed bx= tokens and
+    // per-impression bid IDs. The query-string rule strips signatures from every URL it can
+    // see, and base64 is exactly what it cannot see, so the whole blob survived -- 74 times
+    // across seven committed fixtures, and up to 60% of a fixture's size. Built from a real
+    // decoded shape and encoded here, so the input is unredacted by construction.
+    check('redact: ADVERIFICATIONS is removed in both namespaces, its neighbours kept', () => {
+        const inner = JSON.stringify({ Verification: [{ vendor: 'amazon.com-omid',
+            JavaScriptResource: [{ URI: 'https://example.invalid/x/px/PATHTOKEN?t=1&bx=v1_SIGNEDSECRET' }],
+            VerificationParameters: '{"bidRequestId":"FAKEBIDREQUEST","bidId":"FAKEBIDID"}' }] });
+        const b64 = Buffer.from(inner).toString('base64');
+        assert.ok(!b64.includes('http'), 'test premise: the URL must be hidden from the query rule');
+        for (const ns of ['X-TV-TWITCH-AD-', 'X-TTV-MAF-AD-']) {
+            const line = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"'
+                       + ',' + ns + 'COMMERCIAL-ID="c0ffee00"'
+                       + ',' + ns + 'ADVERIFICATIONS="' + b64 + '"'
+                       + ',' + ns + 'POD-FILLED-DURATION="15"';
+            const out = redact(line);
+            assert.ok(!out.includes(b64), ns + 'ADVERIFICATIONS survived redaction whole');
+            assert.ok(out.includes(ns + 'ADVERIFICATIONS="REDACTED"'), ns + ': not replaced in place');
+            for (const keep of [ns + 'COMMERCIAL-ID="c0ffee00"', ns + 'POD-FILLED-DURATION="15"',
+                                'CLASS="twitch-stitched-ad"']) {
+                assert.ok(out.includes(keep), ns + ': redaction removed a neighbour: ' + keep);
+            }
+        }
+    });
+
+    // Every committed fixture must already be what the shipped rules produce. The idempotence
+    // check further down ran on the preroll alone, which carries neither ADVERIFICATIONS nor a
+    // maf-ad DATERANGE, so it could not notice that midroll-fulltail had been committed with
+    // X-TTV-MAF-AD-RADS-TOKEN and AD-SESSION-ID in full: captured before v68.5.47's rule and
+    // never re-run through it. Running the shipped function over all of them closes that, and
+    // fails the day a rule is added without re-redacting what is already in the repo.
+    check('redact: every committed fixture is a fixed point of the shipped rules', () => {
+        const fs = require('fs'), path = require('path');
+        const dir = path.join(__dirname, 'fixtures');
+        const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+        assert.ok(names.length >= 8, 'expected the committed fixtures, found ' + names.length);
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const texts = fx.mediaPolls.concat(typeof fx.master === 'string' ? [fx.master] : []);
+            texts.forEach((t, i) => {
+                assert.strictEqual(redact(t), t, name + ': text ' + i + ' changes under the shipped '
+                    + 'redaction, so it holds a value the rules strip. Re-run it through '
+                    + 'redactPlaylistForCapture before committing.');
+            });
+        }
+    });
+
     check('redact: strips USER-IP, session ids and ad tokens', () => {
         const input = [
             '#EXT-X-DATERANGE:ID="x",USER-IP="203.0.113.47",X-TV-TWITCH-SESSIONID="deadbeefcafe1234"',

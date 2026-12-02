@@ -1,6 +1,12 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.48 — the playlist capture no longer emits `ADVERIFICATIONS`, and a committed fixture that leaked a maf-ad token is re-redacted.** `X-TV-TWITCH-AD-ADVERIFICATIONS` is base64 JSON whose URLs carry signed `bx=` tokens and per-impression bid IDs. Every other URL in a capture has its query string stripped; base64 hid these from that rule, so they survived whole, in 74 places across seven committed fixtures. Now redacted by suffix, in both namespaces. Nothing reads it, and it was up to 60% of a fixture.
+
+  Re-running the shipped redaction over the committed fixtures also found that `midroll-fulltail-2026-12-02.json` still carried `X-TTV-MAF-AD-RADS-TOKEN` and `X-TTV-MAF-AD-AD-SESSION-ID` in full: it was captured before v68.5.47 and never re-run through the new rule. The token came from the anonymous headless capture session (`viewer` empty). Both values are now redacted at HEAD; they remain in git history from `0f78277`.
+
+  A test now requires every committed fixture to be a fixed point of the shipped rules, which is what would have caught that; the old idempotence check covered the preroll alone. `benchmark.js` restores an 8640-char filler where `ADVERIFICATIONS` was, because production parses the real value and the re-redacted poll would otherwise measure about a fifth cheaper.
+
 - **vaft 68.5.47 — SECURITY: the playlist capture leaked a session token from the maf-ad namespace.** A capture on 2026-12-02 carried the first real `twitch-maf-ad` DATERANGE with its own attributes, and those use a **second** namespace: `X-TTV-MAF-AD-`, not `X-TV-TWITCH-AD-`. Every redaction rule named the first, so **`X-TTV-MAF-AD-RADS-TOKEN` was emitted whole** — a JWT whose payload holds `session` (32 hex) and `video_session_id` (19 digits) — along with `X-TTV-MAF-AD-AD-SESSION-ID`. `viewer` was empty on that anonymous session, which is the only thing that kept it from being worse.
 
   A capture exists to be pasted into a public issue, so this is the failure that matters most in that feature. The rule now keys on the attribute's **suffix** (`RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID`) rather than on one of Twitch's prefixes, so a third namespace cannot repeat it. `COMMERCIAL-ID`, `DECISION`, `PRIMARY-POD` and `FALLBACK-FORMATS` are kept — campaign metadata is what makes a captured maf-ad diagnosable at all.
