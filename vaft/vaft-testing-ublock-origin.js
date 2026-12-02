@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 716;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 717;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1973,7 +1973,20 @@ twitch-videoad.js text/javascript
                         playerTypesToTry.unshift('autoplay');
                         if (!streamInfo.LoggedFastAutoplayThisBreak) {
                             streamInfo.LoggedFastAutoplayThisBreak = true;
-                            console.log('[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing autoplay first');
+                            // LastBreakUsedEscapeHatch is set at the autoplay commit and read at
+                            // the next backup-search entry, which on a long break is the SAME
+                            // break — a field log (channel warn, v129, 76.6s CSAI-only break)
+                            // shows this line directly after 'Autoplay backup committed ... after
+                            // 4 Source type(s) ad-laden'. Reordering is right either way; saying
+                            // "prior break" when it was this one is the log stating more than it
+                            // knows. LoggedBackupAdsByType is cleared at break teardown, so a
+                            // non-empty set of 4 means the exhaustion happened this break.
+                            const exhaustedThisBreak = (streamInfo.LoggedBackupAdsByType?.size || 0) >= 4;
+                            console.log('[AD DEBUG] Fast-autoplay first-try — '
+                                + (exhaustedThisBreak
+                                    ? 'Source-tier already exhausted this break'
+                                    : 'prior break exhausted Source-tier')
+                                + '; probing autoplay first');
                         }
                     }
                 }
