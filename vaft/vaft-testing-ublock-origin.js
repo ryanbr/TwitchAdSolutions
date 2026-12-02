@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 727;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 728;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -215,6 +215,8 @@ twitch-videoad.js text/javascript
             AdDetectEdgeAt: 0,// The playlist's leading edge when the break was detected, same time base
             AdDeclaredStarts: new Set(),// Distinct stitched-ad START-DATEs disclosed this break. Cleared at break end.
             AdPodEndAt: 0,// Pod start + X-TV-TWITCH-AD-POD-FILLED-DURATION: the whole pod's declared end
+            AdLiveResumeAt: 0,// When the primary playlist marked itself live again after the stitched ads (playlist time)
+            AdPollsAfterLiveResume: 0,// Ad-marked polls seen after that marker, i.e. still treated as the break
         };
     }
     // CSAI ad-request counters, keyed by type and split on whether a detected ad break was in
@@ -937,10 +939,24 @@ twitch-videoad.js text/javascript
         let podEndMs = 0;
         let podSeconds = 0;
         const starts = [];
+        let lastAdStartMs = 0;
+        const liveStarts = [];
         if (typeof textStr !== 'string') {
-            return { seconds: 0, ads: 0, endMs: 0, starts: [], podEndMs: 0, podSeconds: 0 };
+            return { seconds: 0, ads: 0, endMs: 0, starts: [], podEndMs: 0, podSeconds: 0, liveResumeMs: 0 };
         }
         for (const line of textStr.split('\n')) {
+            // Twitch marks every content switch with a twitch-stream-source DATERANGE: the ad's
+            // own source when it starts, and STREAM-SOURCE="live" at the exact millisecond the
+            // last ad ends (equal to START-DATE + DURATION on every committed fixture that runs
+            // that far). Collected here and resolved against the ads below.
+            if (line.indexOf('CLASS="twitch-stream-source"') !== -1) {
+                if (line.indexOf('STREAM-SOURCE="live"') !== -1) {
+                    const lm = line.match(/START-DATE="([^"]+)"/);
+                    const lms = lm ? Date.parse(lm[1]) : NaN;
+                    if (Number.isFinite(lms)) { liveStarts.push(lms); }
+                }
+                continue;
+            }
             if (line.indexOf('CLASS="twitch-stitched-ad"') === -1) { continue; }
             const dm = line.match(/[,:]DURATION=([0-9.]+)/);
             if (!dm) { continue; }
@@ -952,6 +968,7 @@ twitch-videoad.js text/javascript
             if (sm) {
                 const startMs = Date.parse(sm[1]);
                 if (Number.isFinite(startMs)) {
+                    lastAdStartMs = Math.max(lastAdStartMs, startMs);
                     endMs = Math.max(endMs, startMs + dv * 1000);
                     // START-DATE identifies the ad — distinct ads start at distinct times.
                     // The caller unions these across the whole break, because `ads` above
@@ -981,8 +998,19 @@ twitch-videoad.js text/javascript
                 }
             }
         }
+        // The playlist's return to live: the earliest "live" source that starts after the LAST
+        // ad does. Strictly after, so the session's own "live" source from before the break
+        // never counts, and a later ad in the same window supersedes an earlier return. This
+        // says the playlist is live again, not that the break is over: a pod can continue
+        // client-side after its stitched ads.
+        let liveResumeMs = 0;
+        for (const ls of liveStarts) {
+            if (lastAdStartMs > 0 && ls > lastAdStartMs && (liveResumeMs === 0 || ls < liveResumeMs)) {
+                liveResumeMs = ls;
+            }
+        }
         return { seconds: seconds, ads: ads, endMs: endMs, starts: starts,
-                 podEndMs: podEndMs, podSeconds: podSeconds };
+                 podEndMs: podEndMs, podSeconds: podSeconds, liveResumeMs: liveResumeMs };
     }
     // The playlist's leading edge in the same time base as START-DATE: the last
     // #EXT-X-PROGRAM-DATE-TIME, which advances one segment per poll. Deliberately NOT the
@@ -1783,6 +1811,8 @@ twitch-videoad.js text/javascript
                 streamInfo.AdDeclaredEndAt = declared.endMs;
                 streamInfo.AdDetectEdgeAt = getPlaylistEdgeMs(textStr);
                 streamInfo.AdPodEndAt = declared.podEndMs;
+                streamInfo.AdLiveResumeAt = 0;
+                streamInfo.AdPollsAfterLiveResume = 0;
                 // Qualify on ANY mismatch, not just when fewer are marked than the pod declares.
                 // A media-playlist window can still carry the previous break's stitched-ad
                 // DATERANGE — likely on back-to-back breaks — and summing that into an
@@ -1831,6 +1861,19 @@ twitch-videoad.js text/javascript
                 }
                 if (declaredNow.podEndMs > (streamInfo.AdPodEndAt || 0)) {
                     streamInfo.AdPodEndAt = declaredNow.podEndMs;
+                }
+                // Measurement only: how long the break ran on after the playlist went live again.
+                // A new marker restarts the count; a window whose latest ad comes after every
+                // "live" marker (a later ad disclosed) clears it.
+                const liveResume = declaredNow.liveResumeMs || 0;
+                if (liveResume > 0 && liveResume === streamInfo.AdLiveResumeAt) {
+                    streamInfo.AdPollsAfterLiveResume++;
+                } else if (liveResume > 0) {
+                    streamInfo.AdLiveResumeAt = liveResume;
+                    streamInfo.AdPollsAfterLiveResume = 1;
+                } else if (streamInfo.AdLiveResumeAt > 0) {
+                    streamInfo.AdLiveResumeAt = 0;
+                    streamInfo.AdPollsAfterLiveResume = 0;
                 }
             }
             if (!DisableAdSpoofing) {
@@ -2372,6 +2415,16 @@ twitch-videoad.js text/javascript
                                  + ' not all of it');
                     }
                     if (parts.length) { tailNote += ' (' + parts.join('; ') + ')'; }
+                }
+                // Reported, not acted on: whether ending the break on this marker is safe is
+                // what the measurement is for. Sign phrased, never printed.
+                if (streamInfo.AdLiveResumeAt > 0 && endEdge > 0) {
+                    const sinceLiveSec = (endEdge - streamInfo.AdLiveResumeAt) / 1000;
+                    tailNote += ', playlist marked live '
+                        + (sinceLiveSec >= 0
+                            ? sinceLiveSec.toFixed(1) + 's before break end'
+                            : (-sinceLiveSec).toFixed(1) + 's after break end')
+                        + ' (' + streamInfo.AdPollsAfterLiveResume + ' ad-marked polls after it)';
                 }
                 console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote + ' (IsUsingModifiedM3U8: ' + streamInfo.IsUsingModifiedM3U8 + ')');
                 if (streamInfo.TotalAllStrippedPolls > 0) {
