@@ -2627,7 +2627,8 @@ function realLongMarker() {
     check('long-marker fixture: contiguous in time, as a committed sequence must be', () => {
         // Time contiguity is what makes a sequence committable. MEDIA-SEQUENCE is NOT a proxy for
         // it: see the next check.
-        assert.ok(fx.maxPollGapMs < 2500,
+        assert.ok(fx.maxPollGapMs < 3500,// 3500: ~2s cadence plus round-trip jitter (2620ms seen); a MISSING poll shows ~4000ms
+            
             'a committed fixture must be a contiguous run, got ' + fx.maxPollGapMs + 'ms');
         const seqs = fx.mediaPolls.map((t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]));
         for (let i = 1; i < seqs.length; i++) {
@@ -2701,7 +2702,8 @@ function allFixtures() {
                 'the description placeholder was never filled in');
             // Only on fixtures built by the tool; the 2026-11-08 preroll was shaped by hand.
             if (typeof fx.maxPollGapMs === 'number') {
-                assert.ok(fx.maxPollGapMs < 2500,
+                assert.ok(fx.maxPollGapMs < 3500,// 3500: ~2s cadence plus round-trip jitter (2620ms seen); a MISSING poll shows ~4000ms
+            
                     'a committed fixture must be contiguous, got ' + fx.maxPollGapMs + 'ms');
             }
         });
@@ -2898,6 +2900,59 @@ function allFixtures() {
         assert.ok(ambiguous.length > 0,
             'no pod length in this set appears with two different declared durations, which is '
           + 'the clearest form of the evidence; pairs: ' + [...pairs].join(' '));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The only fixture with trailing context, and so the only one that can exercise the post-break
+// tail with a POSITIVE value. Every other capture stops at or before the break's end, which is
+// why all of their tails are negative and why the tail measurement had never been validated.
+function realFullTail() {
+    console.log('--- real captured break with a clean tail (2026-12-02) ---');
+    const fx = require('./fixtures/midroll-fulltail-2026-12-02.json');
+    const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                     ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+    const edge = load([extractFunction(VAFT[0], 'getPlaylistEdgeMs')],
+                      ['getPlaylistEdgeMs'], QUIET).getPlaylistEdgeMs;
+
+    check('full-tail fixture: has clean polls after the break, unlike every other', () => {
+        const idx = fx.mediaPolls.map((t, i) => (t.includes('twitch-stitched-ad') ? i : -1))
+                                 .filter((i) => i >= 0);
+        assert.ok(idx.length >= 15, 'expected a long ad run, got ' + idx.length);
+        const trailing = fx.mediaPolls.length - 1 - idx[idx.length - 1];
+        assert.ok(trailing >= 10,
+            'the point of this fixture is trailing context; got ' + trailing + ' clean polls after '
+          + 'the break. Without them the tail can only ever be negative.');
+    });
+
+    // The tail, measured where the shipped code measures it: three clean polls past the last
+    // ad-laden one, which is the break-end rule.
+    check('full-tail fixture: the tail is positive, and is about one playlist window', () => {
+        const polls = fx.mediaPolls;
+        const idx = polls.map((t, i) => (t.includes('twitch-stitched-ad') ? i : -1)).filter((i) => i >= 0);
+        let podEnd = 0;
+        for (const i of idx) { const d = win(polls[i]); if (d.podEndMs > podEnd) { podEnd = d.podEndMs; } }
+        assert.ok(podEnd > 0, 'no pod end derived');
+        const endEdge = edge(polls[Math.min(polls.length - 1, idx[idx.length - 1] + 3)]);
+        const tailSec = (endEdge - podEnd) / 1000;
+        assert.ok(tailSec > 0,
+            'this is the one fixture that should yield a POSITIVE tail, got ' + tailSec.toFixed(1) + 's');
+        // ~31s, which is one window of segments -- the evidence that the tail measures the
+        // playlist window rather than an overrun on our side.
+        const last = polls[idx[idx.length - 1]];
+        const windowSec = last.split('\n').filter((l) => l.startsWith('#EXTINF'))
+            .reduce((a, l) => a + parseFloat(l.match(/#EXTINF:([0-9.]+)/)[1]), 0);
+        assert.ok(Math.abs(tailSec - windowSec) < 15,
+            'the tail should track the window length: tail ' + tailSec.toFixed(1)
+          + 's vs window ' + windowSec.toFixed(1) + 's');
+    });
+
+    check('full-tail fixture: one variant throughout, so the sequence is real', () => {
+        // Actively polled, so there is no variant rotation mid-break and no stitching.
+        assert.ok(/single variant|SINGLE variant/.test(fx.description),
+            'the description should record how this was captured');
+        assert.ok(fx.maxPollGapMs < 3500, 'gap ' + fx.maxPollGapMs + 'ms');
+        assert.ok(!fx.master, 'this capture polls only the variant, so it carries no master');
     });
 }
 
@@ -3570,6 +3625,7 @@ asyncChecks.then(() => {
     streamInfoFieldCounts();
     benchmarkGuard();
     realLongMarker();
+    realFullTail();
     allFixtures();
     workerBlobNoWindow();
     realMidroll();

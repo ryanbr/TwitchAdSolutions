@@ -148,6 +148,30 @@ It uses a throwaway profile, so the session is logged out and no credentials are
 also means ad treatment differs from a signed-in viewer. Only `m3u8` responses are saved, never
 video, which is what keeps the HAR to tens of megabytes.
 
+#### Capturing a whole pod on one variant, with `tools/capture-pod.js`
+
+`capture-har.js` watches the player, and Twitch's **signed variant URL rotates at the break** — so
+the player's own requests can never span a pod on a single URL. That is why every passively
+captured fixture is truncated, and that truncation was briefly mistaken for Twitch never
+disclosing a pod's later ads.
+
+`capture-pod.js` learns a variant URL from the player, then polls **that one URL** every 2s via
+`fetch()` from inside the page (same origin and cookies as player traffic), straight through the
+break, stopping only after 45 clean polls (~90s) past the last ad-laden one:
+
+```
+node tools/capture-pod.js hiimsky 9251 25 pod.har
+node tools/fixture-from-polls.js --break --har pod.har > tests/fixtures/<name>.json
+```
+
+It reports a **re-learn count**; anything above 0 means the signed URL expired mid-run and the
+sequence has a discontinuity, so do not commit it as contiguous. It captures only the variant, so
+the fixture has no `master` and cannot exercise variant selection.
+
+This produced `midroll-fulltail-2026-12-02.json` — 168 contiguous polls, 0 re-learns, and the only
+fixture with trailing context, hence the only **positive** tail measurement in the set (+31.0s,
+about one playlist window).
+
 #### Watching several channels at once
 
 A midroll fires when the streamer runs one, so the cheapest way to catch one is to watch several

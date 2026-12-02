@@ -1,5 +1,25 @@
 ## Unreleased
 
+### Added
+- **`tools/capture-pod.js`** — captures a complete break on a **single** variant. `capture-har.js` watches the player, and Twitch's signed variant URL rotates at the break, so the player's own requests can never span a pod on one URL. Every passively captured fixture is truncated for that reason, and that truncation is what was briefly mistaken for Twitch never disclosing a pod's later ads.
+
+  It learns a variant URL from the player, then polls **that one URL** every 2s via `fetch()` from inside the page — same origin and cookies as player traffic — straight through the break, stopping only after 45 clean polls (~90s) past the last ad-laden one. Continuity becomes ours to control rather than the player's to break. It reports a re-learn count: anything above 0 means the signed URL expired mid-run and the sequence has a hole, so it must not be committed as contiguous.
+
+- **`tests/fixtures/midroll-fulltail-2026-12-02.json`** — the first capture of a whole break on one variant: 168 contiguous polls, **0 re-learns**, trimmed to 1 clean lead-in + 19 ad-laden + 14 clean trailing.
+
+  It is the only fixture with trailing context, and therefore **the only one that can exercise the post-break tail with a positive value**: **+31.0s** past the declared pod end, measured where the shipped code measures it (three clean polls past the last ad-laden one). That is about one playlist window, which is direct evidence that the tail measures window length rather than an overrun — previously an inference from three field breaks all reading 34.0s.
+
+  The pod was `POD-LENGTH=1`, so it still does not answer whether a capture spanning a multi-ad pod sees positions 0..N. The method now exists; it needs a run that happens to catch a bigger pod.
+
+### Changed
+- The fixture contiguity threshold moves from 2500ms to 3500ms. An actively polled variant has round-trip jitter (2620ms observed) on its ~2s cadence, while a genuinely missing poll shows ~4000ms — so this still catches a hole without rejecting a late arrival.
+
+### Tests
+- The new fixture is asserted to have trailing context at all (stripping it fails), to yield a **positive** tail, and for that tail to track the window length. Mutation-confirmed on two: removing the trailing polls, and a 4s hole in the sequence.
+
+567 assertions.
+
+
 ### Corrected
 - **"Twitch marks exactly ONE ad per pod and never discloses the rest" was wrong.** A 40-minute capture of `pikabooirl` shows a 3-ad pod disclosing positions 0 **and** 1, with timestamps that chain exactly — `pos=0` starts 00:51:45.371 with `DURATION=30.235`, and `pos=1` starts 00:52:15.606. Twitch discloses each ad **as it starts**, which is what the original comment said and what this changelog then "corrected" into a falsehood.
 
