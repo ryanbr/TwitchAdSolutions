@@ -428,6 +428,107 @@ const asyncChecks = (async () => {
             ? process.getActiveResourcesInfo().filter((h) => h === 'Timeout').length : 0;
         assert.strictEqual(timers, 0, timers + ' timers still active');
     });
+
+    // processAfter's promise used to be dropped: a throw in playlist processing was an unhandled
+    // rejection and the player's request never settled -- v68.5.34's ReferenceError became a hang,
+    // a loading screen, then #2000. Every playlist site now serves the untouched response instead.
+    // Driven through each file's shipped hookWorkerFetch with its processing stubbed to throw. An
+    // unhandled rejection is recorded rather than allowed to kill the suite, since that is exactly
+    // what a regression here produces.
+    await (async () => {
+        const unhandled = [];
+        const onUnhandled = (e) => unhandled.push(e);
+        process.on('unhandledRejection', onUnhandled);
+        const settle = (p) => new Promise((resolve) => {
+            const t = setTimeout(() => resolve('HANG'), 500);
+            p.then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); resolve({ rejected: e }); });
+        });
+        function hooked(file, env) {
+            const names = Object.keys(env);
+            const body = 'let fetch = __realFetch;\n' + extractFunction(file, 'hookWorkerFetch') + '\nhookWorkerFetch();\nreturn fetch;';
+            return new Function(...names, body)(...names.map((n) => env[n]));
+        }
+        const RAW = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2.000,live\nhttps://x/s.ts\n';
+        const env = (logs, over) => Object.assign({
+            __realFetch: async () => new Response(RAW), AdSegmentCache: new Map(), CapturePlaylists: false,
+            console: { log: (m) => logs.push(String(m)), error() {} },
+            processM3U8: async () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
+            removeClientSideAdSlotMarkers: (t) => t,
+            M3U8Whitelist: new Set(['https://x/v/a.m3u8']),
+            stripAdSegments: () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
+        }, over || {});
+        const failLines = (logs) => logs.filter((l) => l.includes('Playlist processing failed')).length;
+        const results = [];
+        for (const file of VAFT.concat(VSN, ['strip/strip.user.js'])) {
+            const r = { file };
+            try {
+                let logs = [];
+                const out = await settle(hooked(file, env(logs))('https://x/v/a.m3u8'));
+                r.throwOutcome = out === 'HANG' ? 'HANG' : out.rejected ? 'REJECTED' : await out.text();
+                r.throwLogs = failLines(logs);
+                logs = [];
+                const ok = await settle(hooked(file, env(logs, {
+                    processM3U8: async () => 'PROCESSED', stripAdSegments: () => 'PROCESSED' }))('https://x/v/a.m3u8'));
+                r.okOutcome = ok === 'HANG' ? 'HANG' : ok.rejected ? 'REJECTED' : await ok.text();
+                r.okLogs = failLines(logs);
+                logs = [];
+                const fx = hooked(file, env(logs));
+                for (let i = 0; i < 31; i++) { await settle(fx('https://x/v/a.m3u8')); }
+                r.dedupeLogs = failLines(logs);
+                const net = await settle(hooked(file, env([], {
+                    __realFetch: async () => { throw new TypeError('Failed to fetch'); } }))('https://x/v/a.m3u8'));
+                r.netOutcome = net === 'HANG' ? 'HANG' : net.rejected ? 'REJECTED' : 'RESOLVED';
+                // The player aborting its own request errors the body read: that must reject with the
+                // abort, as a plain fetch would, and must not be logged as a processing failure.
+                logs = [];
+                const ac = new AbortController();
+                const aborting = hooked(file, env(logs, { __realFetch: async (u, opts) => new Response(new ReadableStream({ start(c) {
+                    c.enqueue(new TextEncoder().encode('#EXTM3U\\n'));
+                    opts.signal.addEventListener('abort', () => c.error(new DOMException('aborted', 'AbortError')));
+                } })) }))('https://x/v/a.m3u8', { signal: ac.signal });
+                setTimeout(() => ac.abort(), 5);
+                const ab = await settle(aborting);
+                r.abortOutcome = ab === 'HANG' ? 'HANG' : ab.rejected ? 'REJECTED ' + ab.rejected.name : 'RESOLVED';
+                r.abortLogs = failLines(logs);
+            } catch (err) { r.error = err; }
+            results.push(r);
+        }
+        // strip's blank-MP4 segment site must reject, not fail open: serving the response it was
+        // replacing would be the ad segment itself.
+        const segUrl = 'https://x/ad.ts';
+        const seg = await settle(hooked('strip/strip.user.js', env([], {
+            AdSegmentCache: new Map([[segUrl, 1]]),
+            __realFetch: async (u) => { if (String(u).startsWith('data:')) { throw new TypeError('data: blocked'); } return new Response('AD MEDIA'); } }))(segUrl));
+        process.removeListener('unhandledRejection', onUnhandled);
+
+        for (const r of results) {
+            check(r.file + ': a playlist that fails processing is served unmodified, not hung', () => {
+                assert.ok(!r.error, 'harness error: ' + (r.error && r.error.message));
+                assert.strictEqual(r.throwOutcome, RAW, 'expected the untouched playlist, got ' + String(r.throwOutcome).slice(0, 40));
+                assert.strictEqual(r.throwLogs, 1, 'the failure must be logged once');
+            });
+            check(r.file + ': a playlist that processes normally is unaffected', () => {
+                assert.strictEqual(r.okOutcome, 'PROCESSED');
+                assert.strictEqual(r.okLogs, 0);
+            });
+            check(r.file + ': a recurring failure is counter-deduped (first, then every 30th)', () => {
+                assert.strictEqual(r.dedupeLogs, 2, 'expected 2 lines for 31 failures, got ' + r.dedupeLogs);
+            });
+            check(r.file + ': a player abort rejects with the abort and is not logged as a failure', () => {
+                assert.strictEqual(r.abortOutcome, 'REJECTED AbortError');
+                assert.strictEqual(r.abortLogs, 0, 'an abort was reported as a processing failure');
+            });
+            check(r.file + ': a network failure still rejects the request', () => {
+                assert.strictEqual(r.netOutcome, 'REJECTED');
+            });
+        }
+        check('strip: a failed blank-segment substitution rejects rather than serving the ad', () => {
+            assert.ok(seg !== 'HANG' && seg.rejected, 'expected a rejection, got ' + (seg === 'HANG' ? 'HANG' : 'a response'));
+        });
+        check('playlist processing: no unhandled rejection escaped any fetch hook', () => {
+            assert.deepStrictEqual(unhandled.map((e) => String(e && e.message || e)), []);
+        });
+    })();
     return logs;
 })();
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.101
+// @version      1.102
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 69;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 70;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1020,6 +1020,24 @@
     function hookWorkerFetch() {
         console.log('[AD DEBUG] hookWorkerFetch (video-swap-new)');
         const realFetch = fetch;
+        // processAfter is async and was called without its promise: a throw in processM3U8 (or
+        // anything after it) left the playlist Promise below unsettled, so the player's request
+        // hung -- v68.5.34's ReferenceError became a loading screen and then error #2000 that way.
+        // Each playlist site now processes a clone and, if that rejects, serves the untouched
+        // response: playback continues, at worst with an ad for that poll, rather than hanging or
+        // failing the request. Counter-deduped (first, then every 30th with the total), since a
+        // throw that recurs does so on every poll. (rrro0orrr/TwitchAdSolutions 828c5b5, f34b7d2.)
+        let playlistProcessingFailures = 0;
+        const servePlaylistUnmodified = function(err, response, resolve, reject) {
+            // The player aborting its own request (quality switch, reload) errors the body read too.
+            // That is not a processing failure: reject with it, as a plain fetch would, and log nothing.
+            if (err && err.name === 'AbortError') { reject(err); return; }
+            playlistProcessingFailures++;
+            if (playlistProcessingFailures === 1 || playlistProcessingFailures % 30 === 0) {
+                console.log('[AD DEBUG] Playlist processing failed, served it unmodified so playback continues: ' + (err && err.message ? err.message : err) + ' | ' + playlistProcessingFailures + ' this session');
+            }
+            resolve(response);
+        };
         fetch = async function(url, options) {
             if (typeof url === 'string') {
                 if (AdSegmentCache.has(url)) {
@@ -1047,7 +1065,9 @@
                             }
                         };
                         realFetch(url, options).then(function(response) {
-                            processAfter(response);
+                            return processAfter(response.clone())['catch'](function(err) {
+                                servePlaylistUnmodified(err, response, resolve, reject);
+                            });
                         })['catch'](function(err) {
                             const errMsg = String(err?.message || err);
                             if (err?.name !== 'AbortError' && !/cancel|abort/i.test(errMsg)) console.log('fetch hook err ' + err);
