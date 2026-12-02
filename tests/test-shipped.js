@@ -3032,10 +3032,12 @@ function lowResLineScan() {
 
     const fx = require('./fixtures/midroll-stitched-ad-2026-12-01.json');
 
+    // scanner() reads the file, asserts, and calls new Function on the slice -- every one of
+    // which can throw. Called at loop top it would have thrown OUTSIDE check() and killed the
+    // suite with no summary, which is the third time that shape has bitten on these two branches.
     for (const file of VSN_ALL) {
-        const scan = scanner(file);
-
         check(file + ': finds the STREAM-INF line before a real variant URL', () => {
+            const scan = scanner(file);
             assert.ok(fx.master, 'the fixture lost its master playlist');
             const urls = fx.master.split(/\r?\n/).filter((l) => l && !l.startsWith('#'));
             assert.ok(urls.length >= 2, 'expected variant URLs in the master, got ' + urls.length);
@@ -3049,6 +3051,7 @@ function lowResLineScan() {
         // The four things the RegExp form got wrong. Each was verified against it: in order it
         // threw SyntaxError, returned null, matched the literal text 'undefined', and returned ''.
         check(file + ': survives the URL shapes a RegExp could not', () => {
+            const scan = scanner(file);
             const pl = '#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/a(b.m3u8';
             assert.strictEqual(scan(pl, 'https://x/a(b.m3u8'), '#EXT-X-STREAM-INF:BANDWIDTH=1',
                 "an unescaped '(' used to throw SyntaxError out of the worker -- no playlist");

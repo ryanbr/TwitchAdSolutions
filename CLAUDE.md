@@ -147,7 +147,7 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
 
 ## Never Build a RegExp From Playlist Data
 
-video-swap-new's HEVC→AVC merge found a variant's `#EXT-X-STREAM-INF` line with ``new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`` — a URL from the remote master interpolated raw. Replaced with a line scan in v1.100. Four things were wrong, each checked against the old form:
+video-swap-new's HEVC→AVC merge found a variant's `#EXT-X-STREAM-INF` line with ``new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`` — a URL from the remote master interpolated raw. Replaced with a line scan in v1.100 — which is also **8.6x faster** (520ns against 4461ns on the real master, since building a RegExp per variant is the expensive part). Four things were wrong, each checked against the old form:
 
 | input | old | new |
 |---|---|---|
@@ -294,6 +294,7 @@ Byte-identical parity is **not** an invariant for pre-existing functions: the uB
 
 **Verify that a test can fail.** Three separate harness defects in one session each reported success while checking nothing, so treat a green suite as a claim to be tested:
 - **`check()` is synchronous.** An `async` test body returns a promise, its assertion failures surface as unhandled rejections, and the test passes unconditionally — 56 assertions did exactly that. `check()` now throws if a body returns a promise, so this fails loudly instead.
+- **Anything that can throw belongs inside `check()`.** A `read()`, an `assert`, a `load()` or a `new Function()` at the top of a test function throws *outside* the harness, so the process dies with no summary instead of failing one test — which reads as a crash rather than a regression. This has bitten three times: the CLI guard below, a prelude built from one source line that later referenced a second (`ReferenceError`), and a source-slicing helper called at loop top. The fix is always to move the call inside the body, and the check is to break the thing deliberately and confirm the suite still prints its totals.
 - **A mutation script must assert its own patch applied.** Two mutation runs silently matched nothing (shell escaping once, a string that appears twice the other time) and reported "nothing caught", which reads identically to "the code is fine". Count the matches and exit non-zero on anything but 1.
 - **An uncaught mutation means the test is too weak, not that the code is right.** Replacing a branch condition with `false` slipped past assertions that checked the branch's *contents* and ordering; asserting the condition text itself caught it.
 
