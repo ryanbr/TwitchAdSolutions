@@ -29,7 +29,6 @@ twitch-brave-fix.js text/javascript
         return;
     }
     window.twitchBraveFixVersion = ourVersion;
-
     // Hide navigator.brave before Twitch's bundle runs so navigator.brave.isBrave() can't
     // preemptively flag the session. Brave exposes this property even in Strict shields mode,
     // so it's the most reliable Brave detector. The standard isBrave pattern short-circuits
@@ -42,7 +41,6 @@ twitch-brave-fix.js text/javascript
             });
         }
     } catch (_e) { /* non-configurable on some Brave builds; accept the risk */ }
-
     // Rebrand navigator.userAgentData so in-page JS checking the brands array sees "Google Chrome"
     // instead of "Brave". Twitch can call getHighEntropyValues(['brands']) directly to fingerprint
     // the session — overrides both the sync `brands` getter and the async `getHighEntropyValues`
@@ -75,21 +73,18 @@ twitch-brave-fix.js text/javascript
             }
         }
     } catch (_e) { /* read-only on some builds — fall through */ }
-
     // Diagnostic fetch hook — no recovery path here, just surfaces a single console line
     // when Twitch's gateway rejects an interceptable request with a top-level `errors`
     // field. Tells the user that JS-surface spoofs alone weren't enough for this session
     // and the userscript variant (with GM xhr header retry) is needed. Logs once per page
     // load to avoid spam.
     const realFetch = window.fetch;
-
     function isInterceptable(url) {
         if (typeof url !== 'string') return false;
         return url.indexOf('gql.twitch.tv/gql') !== -1
             || url.indexOf('gql.twitch.tv/integrity') !== -1
             || url.indexOf('passport.twitch.tv/integrity') !== -1;
     }
-
     let _errorReported = false;
     async function _checkForErrors(url, response) {
         if (_errorReported || response.status !== 200) return response;
@@ -109,7 +104,6 @@ twitch-brave-fix.js text/javascript
         }
         return response;
     }
-
     window.fetch = function _braveFixFetchUbo(input, init) {
         try {
             const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -119,6 +113,5 @@ twitch-brave-fix.js text/javascript
             return Promise.reject(e);
         }
     };
-
     console.log('[TwitchBraveFix-uBO] navigator.brave hidden + userAgentData rebranded + diagnostic fetch hook installed');
 })();

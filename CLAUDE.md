@@ -34,6 +34,8 @@ Synced pairs (same logic, different format):
 
 uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS — uBlock resource header).
 
+**uBlock ends a resource at the first blank line.** Everything after it is dropped silently, so the scriptlet that runs is a fragment that does not parse, and acorn cannot see it because it is handed the whole file. uBO also drops lines starting with `#` or `// ` at column 0. That is harmless for comments, but it breaks code, for example a template-literal line starting `#EXT`. `twitch-brave-fix-ublock-origin.js` shipped with seven blank lines and was stored as its first 24 lines. `tests/test-shipped.js` (`uboResourceParse`) runs every uBlock file through a mirror of uBO's `resourcesFromString` and fails on either. So never leave a blank line in a uBlock file, including inside an object literal or between functions.
+
 ## Naming Differences
 
 | | vaft | video-swap-new | strip |

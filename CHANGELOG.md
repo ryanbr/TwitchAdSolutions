@@ -1,6 +1,12 @@
 ## Unreleased
 
 ### Fixed
+- **twitch-brave-fix (uBlock variant) — the scriptlet was cut off after 24 lines and never ran.** uBlock Origin ends a user resource at the first blank line, and `twitch-brave-fix-ublock-origin.js` had seven. uBO stored only the first fragment, which does not parse, so none of the Brave defenses applied for uBO users. The blank lines are removed. This is the same bug PR #276 fixed in vaft's uBlock files.
+
+  A new `test-shipped.js` check runs every uBlock file through a mirror of uBO's own resource parser (`resourcesFromString`, legacy-header path). It requires exactly one resource with the file's header, stored whole apart from column-0 `// ` comments, which uBO drops harmlessly, and that the stored text compiles. acorn could never catch this, because it is handed the whole file. The check fails on the old brave file (24 of 117 lines stored), on a blank line, and on a column-0 `#` line, which uBO also drops silently.
+
+  The userscript is unchanged, so `@version` stays 1.3.2.
+
 - **vaft 68.5.49 — `ADVERIFICATIONS` is replaced with an empty verification list on stripped playlists.** The stitched-ad DATERANGE carries the ad's verification vendors and their tracking beacons as base64 JSON. The existing rewrite only reaches attributes ending in `-URL`/`-URLS`, so this one reached the player whole. It is now replaced with base64 of `{"Verification":[]}` rather than `""`, so anything that decodes and parses it still gets well-formed input. Matched by suffix, so either ad namespace is covered.
 
   Whether Twitch's player actually fires these beacons for a stripped ad is not verified; this closes the gap the click-URL rewrite already closes for its own attributes. It only applies where the strip path runs: with `BackupSwapFirst` on, most breaks are served a backup stream instead.
