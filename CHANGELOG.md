@@ -1,5 +1,16 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.44 / video-swap-new 1.98 — `twitch-maf-ad` and `twitch-trigger` are no longer ad signifiers.** Both move from `AdSignifiers` to `KnownNonAdSignifiers`. They are not ad markers: measured over 4,664 real media playlists (fifteen 12-minute single-variant captures, three channels, 2026-12-02), **`twitch-trigger` is present on 4,664 of them — every poll, break or not — and `twitch-maf-ad` on 1,310 of the 4,603 clean ones.**
+
+  Nothing changes today, which is the point: both entries were written as `'EXT-X-DATERANGE:CLASS="..."'`, anchoring `CLASS=` straight to the tag, and Twitch emits `ID=` first in **22,247 of 22,247** DATERANGE lines. They have therefore never matched anything, and that made them look like harmless dead weight. They were not. The day Twitch reorders those two attributes — a cosmetic change to its playlist template, nothing it would announce — `hasAdTags` would have returned true on every poll of every channel, and vaft would have behaved as though an ad break never ends: continuous backup swapping and reloads, for every user at once.
+
+  A marker present on 100% of *clean* polls is not an ad signal under any attribute order, so the fix is to stop calling it one rather than to keep the entries and hope the order holds. The attribute-order fact is still worth watching and is now a test over the fixtures instead of a production behaviour.
+
+  `EXT-X-CUE-OUT` stays, although it has also never fired (0 of 4,664 polls). It is correctly written as a bare substring, it is standard HLS rather than a Twitch class name, and it names a marker that has never been seen outside a break — so unlike the two removed entries it cannot fire on ordinary output. `AdSegmentURLPatterns` likewise stays: still 0 hits, still kept deliberately.
+
+  Also removes a stale note in `vaft-testing-ublock-origin.js` claiming `twitch-trigger` was "added for testing soak", which the testing script had already diverged from.
+
 ### Added
 - **`tools/capture-pod.js`** — captures a complete break on a **single** variant. `capture-har.js` watches the player, and Twitch's signed variant URL rotates at the break, so the player's own requests can never span a pod on one URL. Every passively captured fixture is truncated for that reason, and that truncation is what was briefly mistaken for Twitch never disclosing a pod's later ads.
 

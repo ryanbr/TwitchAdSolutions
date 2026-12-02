@@ -186,7 +186,10 @@ console.log('--- getPlayerVideoElement (shipped) ---');
 console.log('--- stripAdSegments (shipped, real worker scope) ---');
 // Shared with benchmark.js — see extract.js. Keeping one definition is the point: the old
 // benchmark had its own copy and measured a function 65 versions out of date.
-function workerScope() { return makeWorkerScope(VAFT[0]); }
+// Defaults to the release userscript. It takes the file deliberately: 14 call sites already
+// pass VAFT[0] explicitly, and until now the parameter was dropped on the floor, so one
+// written as workerScope(VAFT[1]) would have silently measured vaft.user.js instead.
+function workerScope(file) { return makeWorkerScope(file || VAFT[0]); }
 const LIVE = (n) => '#EXTINF:2.000,live\nlive' + n + '.ts';
 const AD = (n) => '#EXTINF:2.000,\nad' + n + '.ts';
 
@@ -335,7 +338,7 @@ check('strip: the cache prune drops entries past the 120s TTL', () => {
 
 check('strip: signifiers come from the shipped declareOptions, not a copy', () => {
     const w = workerScope();
-    assert.ok(w.signifiers.includes('EXT-X-DATERANGE:CLASS="twitch-trigger"'),
+    assert.ok(w.signifiers.includes('EXT-X-CUE-OUT'),
         'worker scope did not pick up the shipped signifier list');
 });
 
@@ -1562,35 +1565,58 @@ function realCapture() {
         assert.ok(classes.size >= 5, 'expected several DATERANGE classes, got ' + classes.size);
     });
 
-    // Two AdSignifiers entries anchor CLASS= directly to EXT-X-DATERANGE:, and real Twitch output
-    // puts ID= first -- so they never match. This capture proves it: it carries a
-    // CLASS="twitch-trigger" DATERANGE and the twitch-trigger signifier does not trip on it. Only
-    // the bare 'stitched-ad'/'twitch-stitched' substrings do any work on real input, which is why
-    // nothing has ever looked wrong.
+    // v68.5.44 took twitch-maf-ad and twitch-trigger OUT of AdSignifiers and put them in
+    // KnownNonAdSignifiers. Until then they sat in the ad list written as
+    // 'EXT-X-DATERANGE:CLASS="..."', which never matched because Twitch emits ID= first -- so
+    // they looked like harmless dead weight. The scan corpus showed they were not: twitch-trigger
+    // is present on 4,664 of 4,664 real polls and twitch-maf-ad on 1,310 of the 4,603 clean ones,
+    // so the day Twitch reordered those attributes hasAdTags would have gone permanently true and
+    // vaft would have behaved as though a break never ends, for every user at once.
     //
-    // This is pinned, NOT a bug to fix by loosening the pattern. CLAUDE.md records from field logs
-    // that twitch-maf-ad markers persist for minutes and appear outside ad breaks; a signifier that
-    // matched them would make hasAdTags true almost permanently, and vaft would behave as though a
-    // break never ended. The twitch-trigger case is simply unmeasured outside a break. Loosening
-    // either needs evidence first, so the dead state is asserted to stay dead until then.
-    check('signifiers: the CLASS-anchored entries do not match real Twitch attribute order', () => {
+    // The attribute-order fact is still worth watching, but it belongs in a test rather than in
+    // production behaviour -- see 'fixtures: Twitch still writes ID= before CLASS=' below.
+    check('signifiers: the markers seen outside ad breaks are not ad signifiers', () => {
         const w = workerScope(VAFT[0]);
-        const anchored = w.signifiers.filter((sig) => sig.startsWith('EXT-X-DATERANGE:CLASS='));
-        assert.strictEqual(anchored.length, 2, 'expected two CLASS-anchored signifiers');
-        for (const sig of anchored) {
-            const cls = sig.match(/CLASS="([^"]+)"/)[1];
-            // Real shape: ID first, as every DATERANGE in the captured fixture is written.
-            const real = '#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="' + cls + '",DURATION=15.0\n'
-                       + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
-            assert.strictEqual(w.hasAdTags(real), false,
-                cls + ': this signifier is dead against real attribute order. If this now passes, '
-                    + 'Twitch changed its output or someone loosened the pattern -- read the note '
-                    + 'above before treating either as a fix.');
-            // It does match when CLASS happens to come first, which is the shape it was written for.
-            const assumed = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="' + cls + '",DURATION=15.0\n'
-                          + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
-            assert.strictEqual(w.hasAdTags(assumed), true, cls + ': signifier matches nothing at all');
+        for (const cls of ['twitch-maf-ad', 'twitch-trigger']) {
+            assert.ok(!w.signifiers.some((sig) => sig.includes(cls)),
+                cls + ' is back in AdSignifiers. It is present outside ad breaks on real input '
+                    + '(trigger on every poll measured), so matching it makes hasAdTags true '
+                    + 'almost permanently -- read the Ad Signifiers note before re-adding it.');
+            // Dead in BOTH attribute orders now, including the one the old entry was written for.
+            for (const attrs of ['ID="z",CLASS="' + cls + '"', 'CLASS="' + cls + '",ID="z"']) {
+                const pl = '#EXTM3U\n#EXT-X-DATERANGE:' + attrs + ',DURATION=15.0\n'
+                         + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n';
+                assert.strictEqual(w.hasAdTags(pl), false,
+                    cls + ' (' + attrs + ') now trips hasAdTags');
+            }
         }
+    });
+
+    // Taking them OUT of AdSignifiers must not start logging them as "potential ad markers":
+    // the candidate logger filters on EITHER list, which is why they moved rather than went.
+    // Asserted through the log the user would actually see, not by inspecting the arrays.
+    check('signifiers: neither marker is reported as a candidate ad marker', () => {
+        for (const cls of ['twitch-maf-ad', 'twitch-trigger']) {
+            const w = workerScope(VAFT[0]);
+            assert.ok(w.knownNonAd.includes(cls),
+                cls + ' is in neither signifier list. The candidate logger filters on both, so '
+                    + 'it will now be reported as a potential new ad marker on every stream.');
+            w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="' + cls + '",DURATION=15.0\n'
+                            + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n',
+                              false, w.streamInfo());
+            const noisy = w.logs.filter((m) => m.includes('not in AdSignifiers'));
+            assert.deepStrictEqual(noisy, [],
+                cls + ' is now logged as a candidate ad marker: ' + noisy.join(' | '));
+        }
+        // The logger must still fire for something genuinely unrecognised, or the assertion
+        // above would pass simply because that diagnostic had stopped working.
+        const w = workerScope(VAFT[0]);
+        w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-brand-new",DURATION=1\n'
+                        + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n', false, w.streamInfo());
+        assert.ok(w.logs.some((m) => m.includes('not in AdSignifiers')
+                                  && m.includes('twitch-brand-new')),
+            'the candidate-marker diagnostic no longer fires for an unknown class, so the checks '
+          + 'above prove nothing');
     });
 
     // The strip path is order-independent, so marker REMOVAL is unaffected by the above.
@@ -2803,11 +2829,36 @@ function allFixtures() {
         assert.deepStrictEqual([...fired].sort(), ['stitched-ad', 'twitch-stitched'],
             'the set of signifiers that fire on real input changed: ' + [...fired].join(', '));
         // And those two are not independent: the class name contains both, so ONE substring does
-        // the work of the whole list. EXT-X-CUE-OUT has never appeared, and the two CLASS-anchored
-        // entries cannot match Twitch's ID-first attribute order (see the Ad Signifiers note).
+        // the work of the whole list. EXT-X-CUE-OUT is the third and has never appeared -- 0 of
+        // 4,664 real polls -- but unlike the two entries v68.5.44 removed it is correctly written
+        // and names a marker never seen outside a break, so it stays.
         assert.ok('twitch-stitched-ad'.includes('stitched-ad')
                && 'twitch-stitched-ad'.includes('twitch-stitched'),
             'the two live signifiers are no longer both substrings of the class name');
+    });
+
+    // The fact the removed signifiers depended on. It is no longer load-bearing -- nothing fires
+    // on CLASS= position any more -- but it is the thing that would have to change for those
+    // entries to have mattered, so it stays measured. If this fails, Twitch reordered its
+    // attributes, which is interesting and is exactly what v68.5.44 made harmless.
+    check('fixtures: Twitch still writes ID= before CLASS= on every DATERANGE', () => {
+        let total = 0, classFirst = [];
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const text = fx.mediaPolls.join('\n') + '\n' + (fx.master || '');
+            for (const line of text.split('\n')) {
+                if (!line.startsWith('#EXT-X-DATERANGE')) { continue; }
+                const id = line.indexOf('ID='), cl = line.indexOf('CLASS=');
+                if (id === -1 || cl === -1) { continue; }
+                total++;
+                if (cl < id) { classFirst.push(name + ': ' + line.slice(0, 60)); }
+            }
+        }
+        assert.ok(total >= 40, 'expected the fixtures\' DATERANGE lines, found ' + total);
+        assert.deepStrictEqual(classFirst, [],
+            'Twitch now writes CLASS= before ID= on some DATERANGE lines. Harmless since '
+          + 'v68.5.44 removed the two signifiers that depended on the order, but it means the '
+          + 'order is not stable and nothing new should be written to rely on it.');
     });
 
     check('fixtures: these captures never span past their pod\'s first ad', () => {

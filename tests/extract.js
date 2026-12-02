@@ -50,7 +50,12 @@ function load(sources, names, prelude) {
 // own hand-reduced copy, which had rotted 65 versions behind the script it claimed to measure.
 function workerScope(script) {
     const names = ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments', 'parseAttributes'];
-    const body = 'const console = { log: () => {} };\nconst __opts = {};\n'
+    // Logs are swallowed as before, but kept so a test can assert on them -- several of the
+    // strip path's diagnostics (the candidate-marker logger especially) are only observable
+    // there. Bounded, because benchmark.js drives this scope in a loop.
+    const body = 'const __logged = [];\n'
+        + 'const console = { log: (m) => { if (__logged.length < 500) { __logged.push(m); } } };\n'
+        + 'const __opts = {};\n'
         + names.map((n) => extractFunction(script, n)).join('\n')
         + '\ndeclareOptions(__opts);'
         + '\nlet AdSignifiers = __opts.AdSignifiers, KnownNonAdSignifiers = __opts.KnownNonAdSignifiers,'
@@ -58,11 +63,12 @@ function workerScope(script) {
         + '\n    UriAttributeRegex = __opts.UriAttributeRegex, AdSegmentCache = __opts.AdSegmentCache,'
         + '\n    AllSegmentsAreAdSegments = __opts.AllSegmentsAreAdSegments;'
         + '\nreturn { stripAdSegments, hasAdTags, parseAttributes, createStreamInfo,'
-        + '\n         cache: AdSegmentCache, signifiers: AdSignifiers,'
+        + '\n         cache: AdSegmentCache, signifiers: AdSignifiers, logs: __logged,'
+        + '\n         knownNonAd: KnownNonAdSignifiers,'
         + '\n         urlPatterns: AdSegmentURLPatterns };';
     const scope = new Function(body)();
     scope.streamInfo = () => scope.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
-    scope.reset = () => scope.cache.clear();
+    scope.reset = () => { scope.cache.clear(); scope.logs.length = 0; };
     return scope;
 }
 

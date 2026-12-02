@@ -346,18 +346,25 @@ A CSAI capture has no ad markers in any poll — that is what CSAI means — so 
 it records what the player was actually served while an unblockable ad ran, which no hand-written
 playlist can tell you.
 
-Shapes still missing, if you want to help. The repo has exactly one fixture: a **preroll**, six
-all-ads polls, a **single-ad pod**, with a master. So all of these are uncovered, and each is
-code that runs in the field against input no test has ever seen:
+Shapes still missing, if you want to help. The repo has eight fixtures now — one preroll and
+seven midrolls — so what follows is what they still do not cover, and each is code that runs in
+the field against input no test has ever seen:
 
-- a **preroll with a multi-ad pod** — the midroll capture has one (5 ads), but the only
-  preroll is a single-ad pod, so the preroll path has never been seen with a real pod.
-- one carrying **`twitch-maf-ad`** — `removeClientSideAdSlotMarkers` strips these and its
-  counter-based dedupe is tested only against synthetic input.
+- a **preroll with a multi-ad pod** — several midrolls have one, but the only preroll is a
+  single-ad pod, so the preroll path has never been seen with a real pod.
+- a capture spanning **`POD-POSITION` 0 and 1** on one contiguous variant. Twitch does disclose
+  later ads (see CLAUDE.md), but all eight fixtures carry position 0 only, so the pod-end
+  arithmetic has never been validated end to end. `capture-pod.js` is the right tool and the
+  odds are poor — see the note under it.
 - a **CSAI-only** break — capturable since v68.5.38, and the playlists are clean by
   definition, so it records what the player was served while an unblockable ad ran.
-- anything carrying **`#EXT-X-PART`**, **`#EXT-X-PRELOAD-HINT`** or
-  **`#EXT-X-TWITCH-PREFETCH`** — the code handles all three and none appears in any capture.
+- anything carrying **`#EXT-X-PART`** or **`#EXT-X-PRELOAD-HINT`** — the code handles both and
+  neither has ever appeared.
+
+Three entries came off this list on 2026-12-02, having been disproved rather than filled:
+`twitch-maf-ad` (`midroll-fulltail` carries one, so `removeClientSideAdSlotMarkers` has real
+input), `#EXT-X-TWITCH-PREFETCH` (in seven of the eight fixtures — it is on essentially every
+real poll, about two per playlist, not a rarity) and `#EXT-X-TWITCH-LIVE-SEQUENCE` (same seven).
 
 For a **preroll**, use a fresh tab on a channel you neither follow nor subscribe to; Twitch
 tends to skip prerolls otherwise.
