@@ -165,6 +165,13 @@ done
 wait
 ```
 
+For a long deliberate scan add **`--all-breaks`**. Without it the capture stops 120s after the
+first break, which is right for a short wait but wrong for a long one: every channel in a
+20-minute five-way scan exited within ~5 minutes, so the extra window bought nothing. With it the
+capture runs to the deadline and collects every break — more pod shapes per channel, and the only
+way an anonymous session might catch a full multi-ad pod playing out. Budget ~3.2 MB of HAR per
+minute per channel.
+
 **Do not use several tabs in one browser.** Focus is exclusive, so only one tab stays active and
 every other stops polling within seconds. Measured: two tabs flatlined at **2 and 3 playlists over
 three minutes**, while the focused tab ran at 1.5/sec. Forcing `Emulation.setFocusEmulationEnabled`

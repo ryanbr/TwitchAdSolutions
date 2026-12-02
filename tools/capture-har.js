@@ -44,13 +44,15 @@ const http = require('http');
 const argv = process.argv.slice(2);
 const portAt = argv.indexOf('--port');
 const PORT = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
-const rest = portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2));
+const allBreaks = argv.includes('--all-breaks');
+const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
+    .filter((a) => a !== '--all-breaks');
 const CHANNEL = rest[0];
 const SECONDS = Number(rest[1] || 900);
 const OUT = rest[2] || 'capture.har';
 
 if (!CHANNEL) {
-    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har] [--port 9222]\n'
+    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har] [--port 9222] [--all-breaks]\n'
                        + '       (start Chrome with --remote-debugging-port=<port> first)\n'
                        + '       several channels: one browser and one capture each, on separate\n'
                        + '       ports -- tabs in one browser do not work, see the header\n');
@@ -137,6 +139,7 @@ function decode(entry) {
     const deadline = Date.now() + SECONDS * 1000;
     let adsSeenAt = 0;
     let reported = 0;
+    let lastAdCount = 0;
     while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 2000));
         if (entries.length - reported >= 100) {
@@ -151,9 +154,18 @@ function decode(entry) {
         // Keep going well past the last ad-laden poll: the pod's declared end is what the tail is
         // measured against, and a capture that stops mid-break can only ever report a negative
         // tail -- which is exactly what both committed fixtures do.
-        if (adsSeenAt && Date.now() - adsSeenAt > 120000) {
+        // Early exit keeps a short wait from being wasted once a break is in hand. For a long
+        // deliberate scan that is the wrong trade: every channel in a 20-minute run exited
+        // within ~5 minutes, so the extra window bought nothing. --all-breaks runs to the
+        // deadline instead, collecting every break -- more pod shapes per channel, and the only
+        // way an anonymous session might catch a full multi-ad pod playing out.
+        if (!allBreaks && adsSeenAt && Date.now() - adsSeenAt > 120000) {
             process.stderr.write('  break captured plus 120s of tail, stopping\n');
             break;
+        }
+        if (allBreaks && ads > lastAdCount) {
+            lastAdCount = ads;
+            process.stderr.write('  ad-laden playlists: ' + ads + '\n');
         }
     }
     fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
