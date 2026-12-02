@@ -226,6 +226,27 @@ check('strip: blanks LL-HLS prefetch and preload hints once stripping', () => {
     assert.ok(!out.includes('EXT-X-PRELOAD-HINT'), 'preload hint survived');
 });
 
+// ADVERIFICATIONS carries the verification vendors and their beacon URLs as base64 JSON,
+// out of reach of the -URL rewrite. It is replaced with a valid empty list, not "", because
+// the player may decode and parse it. Synthetic values only: never paste a real capture here.
+check('strip: ADVERIFICATIONS becomes a valid empty list in either namespace, neighbours kept', () => {
+    for (const file of VAFT) {
+    const w = workerScope(file);
+    const payload = Buffer.from(JSON.stringify({ Verification: [{ vendor: 'v', TrackingEvents: [{ URI: 'https://beacon.example/px?bx=FAKE' }] }] })).toString('base64');
+    const dr = (ns) => '#EXT-X-DATERANGE:ID="stitched-ad-1-2",CLASS="twitch-stitched-ad",START-DATE="2026-12-02T00:00:00.000Z",DURATION=15.241,'
+        + ns + 'ADVERIFICATIONS="' + payload + '",' + ns + 'COMMERCIAL-ID="c0ffee00",X-TV-TWITCH-AD-CLICK-TRACKING-URL="https://aes.example/x/px"';
+    for (const ns of ['X-TV-TWITCH-AD-', 'X-TTV-MAF-AD-']) {
+        const out = w.stripAdSegments('#EXTM3U\n' + dr(ns) + '\n' + AD(1) + '\n', false, w.streamInfo());
+        const m = out.match(/ADVERIFICATIONS="([^"]*)"/);
+        assert.ok(m, file + ' ' + ns + ': attribute removed rather than blanked');
+        assert.deepStrictEqual(JSON.parse(Buffer.from(m[1], 'base64').toString()), { Verification: [] }, ns + ': not a valid empty list');
+        assert.ok(!out.includes(payload), ns + ': original payload survived');
+        assert.ok(out.includes(ns + 'COMMERCIAL-ID="c0ffee00"'), ns + ': neighbour attribute damaged');
+        assert.ok(out.includes('CLICK-TRACKING-URL="https://twitch.tv"'), ns + ': click URL rewrite lost');
+    }
+    }
+});
+
 check('strip: a clean playlist strips nothing and resets the counter', () => {
     const w = workerScope();
     const si = w.streamInfo();

@@ -1,6 +1,10 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.49 — `ADVERIFICATIONS` is replaced with an empty verification list on stripped playlists.** The stitched-ad DATERANGE carries the ad's verification vendors and their tracking beacons as base64 JSON. The existing rewrite only reaches attributes ending in `-URL`/`-URLS`, so this one reached the player whole. It is now replaced with base64 of `{"Verification":[]}` rather than `""`, so anything that decodes and parses it still gets well-formed input. Matched by suffix, so either ad namespace is covered.
+
+  Whether Twitch's player actually fires these beacons for a stripped ad is not verified; this closes the gap the click-URL rewrite already closes for its own attributes. It only applies where the strip path runs: with `BackupSwapFirst` on, most breaks are served a backup stream instead.
+
 - **vaft 68.5.48 — the playlist capture no longer emits `ADVERIFICATIONS`, and a committed fixture that leaked a maf-ad token is re-redacted.** `X-TV-TWITCH-AD-ADVERIFICATIONS` is base64 JSON whose URLs carry signed `bx=` tokens and per-impression bid IDs. Every other URL in a capture has its query string stripped; base64 hid these from that rule, so they survived whole, in 74 places across seven committed fixtures. Now redacted by suffix, in both namespaces. Nothing reads it, and it was up to 60% of a fixture.
 
   Re-running the shipped redaction over the committed fixtures also found that `midroll-fulltail-2026-12-02.json` still carried `X-TTV-MAF-AD-RADS-TOKEN` and `X-TTV-MAF-AD-AD-SESSION-ID` in full: it was captured before v68.5.47 and never re-run through the new rule. The token came from the anonymous headless capture session (`viewer` empty). Both values are now redacted at HEAD; they remain in git history from `0f78277`.
