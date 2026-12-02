@@ -1283,6 +1283,55 @@ function playlistCapture() {
         }
     });
 
+    // v68.5.47. A real twitch-maf-ad DATERANGE uses a SECOND attribute namespace,
+    // X-TTV-MAF-AD-, and every rule named the first one, so a 2026-12-02 capture leaked
+    // X-TTV-MAF-AD-RADS-TOKEN whole -- a JWT whose payload holds session (32 hex) and
+    // video_session_id (19 digits) -- along with X-TTV-MAF-AD-AD-SESSION-ID. Driven from
+    // UNREDACTED input, because a committed fixture is already clean and would pass with the
+    // rules deleted; that is how the first redaction tests caught neither regression.
+    check('redact: the maf-ad namespace is covered, not just X-TV-TWITCH-AD-', () => {
+        const SECRETS = { tok: 'eyJhbGciOiJIUzUxMiJ9.eyJzZXNzaW9uIjoiYWJjIn0.sig',
+                          sess: '906655abf532459bad8d2ed7688e78cf' };
+        const line = '#EXT-X-DATERANGE:ID="maf-ad-1",CLASS="twitch-maf-ad",PLANNED-DURATION=30.000'
+                   + ',X-TTV-MAF-AD-COMMERCIAL-ID="83cf511b5d9d4eec"'
+                   + ',X-TTV-MAF-AD-RADS-TOKEN="' + SECRETS.tok + '"'
+                   + ',X-TTV-MAF-AD-DECISION="ChAKAggF",X-TTV-MAF-AD-PRIMARY-POD="6"'
+                   + ',X-TTV-MAF-AD-FALLBACK-FORMATS="5,3,4"'
+                   + ',X-TTV-MAF-AD-AD-SESSION-ID="' + SECRETS.sess + '"';
+        const out = redact(line);
+        for (const [name, v] of Object.entries(SECRETS)) {
+            assert.ok(!out.includes(v),
+                'X-TTV-MAF-AD-' + (name === 'tok' ? 'RADS-TOKEN' : 'AD-SESSION-ID') + ' survived '
+              + 'redaction. A capture exists to be pasted into a public issue, and the rule must '
+              + 'follow the attribute suffix rather than one of Twitch\'s namespaces.');
+        }
+        assert.ok(out.includes('X-TTV-MAF-AD-RADS-TOKEN="REDACTED"'), 'token not replaced in place');
+        assert.ok(out.includes('X-TTV-MAF-AD-AD-SESSION-ID="REDACTED"'), 'session id not replaced');
+        // Campaign metadata is what makes a captured maf-ad diagnosable; over-redacting it
+        // would leave a line that proves nothing.
+        for (const keep of ['X-TTV-MAF-AD-COMMERCIAL-ID="83cf511b5d9d4eec"',
+                            'X-TTV-MAF-AD-DECISION="ChAKAggF"',
+                            'X-TTV-MAF-AD-PRIMARY-POD="6"',
+                            'X-TTV-MAF-AD-FALLBACK-FORMATS="5,3,4"',
+                            'CLASS="twitch-maf-ad"', 'PLANNED-DURATION=30.000']) {
+            assert.ok(out.includes(keep), 'redaction removed diagnosable metadata: ' + keep);
+        }
+        // Adjacency: the attribute before the token must come through intact. Note what
+        // actually guarantees that -- the replacement is '$1="REDACTED"', so whatever the class
+        // consumes is re-emitted verbatim and only the quoted value is dropped. Widening the
+        // class to include , and " was tried as a mutation and changed nothing for exactly that
+        // reason, so the class width is for clarity, not the safety property. This assertion is
+        // a guard on output shape; do not read it as proving the boundary.
+        const adjacent = '#EXT-X-DATERANGE:ID="maf-ad-2"'
+                       + ',X-TTV-MAF-AD-FORMAT="STANDARD-VIDEO-AD"'
+                       + ',X-TTV-MAF-AD-RADS-TOKEN="' + SECRETS.tok + '"';
+        const near = redact(adjacent);
+        assert.ok(near.includes('X-TTV-MAF-AD-FORMAT="STANDARD-VIDEO-AD"'),
+            'the rule ran past its own attribute and ate the preceding one: ' + near);
+        assert.ok(!near.includes(SECRETS.tok), 'the token survived in the adjacency case');
+        assert.ok(out.includes('ID="maf-ad-1"'), 'the rule swallowed a preceding attribute');
+    });
+
     check('redact: strips USER-IP, session ids and ad tokens', () => {
         const input = [
             '#EXT-X-DATERANGE:ID="x",USER-IP="203.0.113.47",X-TV-TWITCH-SESSIONID="deadbeefcafe1234"',

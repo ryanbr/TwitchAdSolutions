@@ -1,6 +1,14 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.47 — SECURITY: the playlist capture leaked a session token from the maf-ad namespace.** A capture on 2026-12-02 carried the first real `twitch-maf-ad` DATERANGE with its own attributes, and those use a **second** namespace: `X-TTV-MAF-AD-`, not `X-TV-TWITCH-AD-`. Every redaction rule named the first, so **`X-TTV-MAF-AD-RADS-TOKEN` was emitted whole** — a JWT whose payload holds `session` (32 hex) and `video_session_id` (19 digits) — along with `X-TTV-MAF-AD-AD-SESSION-ID`. `viewer` was empty on that anonymous session, which is the only thing that kept it from being worse.
+
+  A capture exists to be pasted into a public issue, so this is the failure that matters most in that feature. The rule now keys on the attribute's **suffix** (`RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID`) rather than on one of Twitch's prefixes, so a third namespace cannot repeat it. `COMMERCIAL-ID`, `DECISION`, `PRIMARY-POD` and `FALLBACK-FORMATS` are kept — campaign metadata is what makes a captured maf-ad diagnosable at all.
+
+  **If you captured a fixture with v68.5.32-68.5.46 and a maf-ad marker was present, do not post it.** Re-capture on 68.5.47, or strip `X-TTV-MAF-AD-RADS-TOKEN` and `X-TTV-MAF-AD-AD-SESSION-ID` by hand first.
+
+  Driven from unredacted input in `tests/test-shipped.js`, since asserting over a committed fixture passes with the rules deleted.
+
 - **video-swap-new 1.100 — the HEVC→AVC merge no longer builds a RegExp out of a playlist URL.** It used ``new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`` to find a variant's `#EXT-X-STREAM-INF` line, interpolating a URL from the remote master unescaped. Found while reviewing [rrro0orrr/TwitchAdSolutions](https://github.com/rrro0orrr/TwitchAdSolutions), whose `de88d6d` fixed the same class of alert in its own tree.
 
   Four distinct failures, each verified against the old form: a URL containing `(` **threw `SyntaxError`**; `?s=1+2` in the query returned `null`, because `+` and `?` are metacharacters; an undefined `lowResUrl` matched the literal text `undefined` and returned whichever line preceded it, i.e. **the wrong variant**; and a CRLF playlist never matched at all, since `\r` terminates a line for both `.` and `^`.
