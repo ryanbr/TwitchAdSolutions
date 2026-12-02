@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.12
+// @version      1.13
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 29;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 30;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
@@ -390,12 +390,30 @@
     function hookFetch() {
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        // Cheap case-insensitive pre-filter before the URL parse below; new URL() lowercases
+        // the host, so a plain .includes() would miss 'https://GQL.TWITCH.TV/gql'.
+        const gqlHostHint = /gql\.twitch\.tv/i;
         window.fetch = function(url, init, ...args) {
-            if (typeof url === 'string') {
-                if (url.includes('gql')) {
-                    if (ForceAccessTokenPlayerType && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken') && !init.body.includes('picture-by-picture') && !init.body.includes('frontpage')) {
+            // fetch() takes a string, a URL or a Request; gating on a string skipped the other two.
+            const requestUrl = typeof url === 'string' ? url
+                : url instanceof URL ? url.href
+                : (typeof Request !== 'undefined' && url instanceof Request) ? url.url
+                : '';
+            let gqlUrl;
+            if (requestUrl && gqlHostHint.test(requestUrl)) {
+                try { gqlUrl = new URL(requestUrl, location.href); } catch {}
+            }
+            if (requestUrl) {
+                // Twitch's GQL endpoint by exact origin + path, as in vaft, not a substring test for
+                // "gql", which rewrote any request whose URL carried those letters. The body rewrites
+                // need a string body, so a missing init no longer throws out of this hook and kills
+                // the caller's own request.
+                if (gqlUrl && gqlUrl.origin === 'https://gql.twitch.tv' && gqlUrl.pathname === '/gql'
+                    && !gqlUrl.username && !gqlUrl.password && init && typeof init.body === 'string') {
+                    if (ForceAccessTokenPlayerType && init.body.includes('PlaybackAccessToken') && !init.body.includes('picture-by-picture') && !init.body.includes('frontpage')) {
                         let replacedPlayerType = '';
-                        const newBody = JSON.parse(init.body);
+                        let newBody = null;
+                        try { newBody = JSON.parse(init.body); } catch {}
                         if (Array.isArray(newBody)) {
                             for (let i = 0; i < newBody.length; i++) {
                                 if (newBody[i]?.variables?.playerType && newBody[i]?.variables?.playerType !== ForceAccessTokenPlayerType) {
@@ -415,7 +433,8 @@
                         }
                     }
                     if (DisableMatureConentPopup) {
-                        const newBody2 = JSON.parse(init.body);
+                        let newBody2 = null;
+                        try { newBody2 = JSON.parse(init.body); } catch {}
                         if (Array.isArray(newBody2)) {
                             let hasRemovedClassification = false;
                             for (let i = 0; i < newBody2.length; i++) {
@@ -431,7 +450,7 @@
                         }
                     }
                 }
-                const csaiUrl = csaiAdRequestUrl(url);
+                const csaiUrl = csaiAdRequestUrl(requestUrl);
                 if (csaiUrl) {
                     const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     if (!loggedCsaiTypes.has(csaiType)) {

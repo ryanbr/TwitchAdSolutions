@@ -3696,6 +3696,85 @@ function workerInjectionQuoting() {
     }
 }
 
+// strip's main-thread fetch hook. Until strip 1.13 it treated any URL containing "gql" as
+// Twitch's GQL endpoint, read init.body without checking init existed (ForceAccessTokenPlayerType
+// defaults to 'site', so that read always ran and a bare fetch() threw out of the hook), parsed
+// the body unguarded under DisableMatureConentPopup, and skipped URL and Request arguments. This
+// drives the shipped hookFetch, with the shipped csaiAdRequestUrl, against a fake window.
+function stripFetchHook() {
+    console.log('--- strip: main-thread fetch hook matches GQL exactly ---');
+    const FILE = 'strip/strip.user.js';
+    const GQL = 'https://gql.twitch.tv/gql';
+    const pat = (pt) => JSON.stringify({ operationName: 'PlaybackAccessToken', variables: { playerType: pt } });
+    const build = (opts = {}) => {
+        const logs = [];
+        const passed = [];
+        const win = { fetch: function(...a) { passed.push(a); return 'real'; } };
+        const fn = new Function('window', 'location', 'console', 'ForceAccessTokenPlayerType', 'DisableMatureConentPopup',
+            'const loggedCsaiTypes = new Set();\n'
+            + csaiHostDecls(FILE) + '\n' + extractFunction(FILE, 'csaiAdRequestUrl') + '\n'
+            + 'const document = { location: { href: "https://www.twitch.tv/x" } };\n'
+            + extractFunction(FILE, 'hookFetch') + '\nhookFetch();\nreturn window.fetch;');
+        const hook = fn(win, { href: 'https://www.twitch.tv/x' }, { log: (m) => logs.push(String(m)) },
+                        opts.player === undefined ? 'site' : opts.player, !!opts.mature);
+        return { hook, logs, passed };
+    };
+    check('strip: rewrites playerType on the real GQL endpoint', () => {
+        const t = build();
+        const init = { body: pat('embed') };
+        assert.strictEqual(t.hook(GQL, init), 'real');
+        assert.strictEqual(JSON.parse(init.body).variables.playerType, 'site');
+    });
+    check('strip: rewrites on an uppercase-host GQL URL', () => {
+        const t = build();
+        const init = { body: pat('embed') };
+        t.hook('https://GQL.TWITCH.TV/gql', init);
+        assert.strictEqual(JSON.parse(init.body).variables.playerType, 'site');
+    });
+    for (const u of ['https://cdn.example.com/assets/gql-polyfill.js', 'https://example.com/gql',
+                     'https://gql.twitch.tv.evil.example/gql', 'https://user:pass@gql.twitch.tv/gql',
+                     'https://gql.twitch.tv/integrity']) {
+        check('strip: leaves the body of ' + u + ' alone', () => {
+            const t = build();
+            const init = { body: pat('embed') };
+            t.hook(u, init);
+            assert.strictEqual(JSON.parse(init.body).variables.playerType, 'embed');
+        });
+    }
+    check('strip: a GQL fetch with no init does not throw and still reaches the real fetch', () => {
+        const t = build();
+        assert.strictEqual(t.hook(GQL), 'real');
+        assert.strictEqual(t.passed.length, 1);
+    });
+    check('strip: a non-JSON GQL body does not throw, with the mature-content option on', () => {
+        const t = build({ mature: true });
+        assert.strictEqual(t.hook(GQL, { body: 'PlaybackAccessToken not json' }), 'real');
+        assert.strictEqual(t.hook(GQL, { body: new Uint8Array(1) }), 'real');
+        assert.strictEqual(t.hook(GQL, {}), 'real');
+    });
+    check('strip: the mature-content rewrite still applies on the real endpoint', () => {
+        const t = build({ mature: true });
+        const body = [{ operationName: 'ContentClassificationContext' }, { operationName: 'Other' }];
+        const init = { body: JSON.stringify(body) };
+        t.hook(GQL, init);
+        assert.deepStrictEqual(JSON.parse(init.body).map((e) => e.operationName), ['Other', 'Other']);
+    });
+    check('strip: a Request or URL argument reaches the CSAI log', () => {
+        const t = build();
+        t.hook(new Request('https://edge.ads.twitch.tv/ads?bp=midroll'));
+        t.hook(new URL('https://edge.ads.twitch.tv/ads?bp=preroll'));
+        assert.ok(t.logs.some((m) => m.includes('type: midroll')), 'Request not logged');
+        assert.ok(t.logs.some((m) => m.includes('type: preroll')), 'URL not logged');
+    });
+    check('strip: a Request to the GQL endpoint does not throw', () => {
+        const t = build();
+        assert.strictEqual(t.hook(new Request(GQL, { method: 'POST', body: pat('embed') })), 'real');
+    });
+    check('strip: no URL substring test decides what is Twitch GQL', () => {
+        assert.ok(!/\.includes\('gql'\)/.test(read(FILE)));
+    });
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4853,6 +4932,7 @@ asyncChecks.then(() => {
     removedSoftReloadOption();
     liveResumeMarker();
     workerInjectionQuoting();
+    stripFetchHook();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
