@@ -1094,7 +1094,7 @@ function declaredAdDuration() {
     check('duration: tolerates junk and non-strings', () => {
         for (const v of [null, undefined, 42, {}]) {
             assert.deepStrictEqual(win(v), { seconds: 0, ads: 0, endMs: 0, starts: [],
-                                             podEndMs: 0, podSeconds: 0 });
+                                             podEndMs: 0, podSeconds: 0, liveResumeMs: 0 });
         }
         // A DURATION we cannot parse must not become NaN seconds.
         const d = win('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",DURATION=abc');
@@ -3524,6 +3524,130 @@ function removedSoftReloadOption() {
     }
 }
 
+// Twitch writes a twitch-stream-source DATERANGE with STREAM-SOURCE="live" at the exact end of
+// the last stitched ad, yet the playlist keeps the ad markers for many more polls while the ad
+// block is held. v68.5.56 logs that gap; it is a measurement, not a control input. The counts
+// below are read from the committed fixtures, which is the evidence the log line exists for.
+function liveResumeMarker() {
+    console.log('--- playlist marked live before the break ended ---');
+    const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                     ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+    // fixture -> ad-marked polls that already carry the live marker
+    const cases = {
+        'midroll-complete30-2026-12-02.json': 16,
+        'midroll-fulltail-2026-12-02.json': 13,
+        'midroll-longmarker-2026-12-01.json': 21,
+    };
+    // The shipped per-poll update, sliced out of processM3U8 by its own boundaries and run as is.
+    const updateBlock = (src) => {
+        const start = src.indexOf('const liveResume = declaredNow.liveResumeMs || 0;');
+        const endMark = 'streamInfo.AdPollsAfterLiveResume = 0;\n                }';
+        const end = src.indexOf(endMark, start);
+        assert.ok(start > 0 && end > start, 'per-poll live-resume update not found');
+        return new Function('streamInfo', 'declaredNow', src.slice(start, end + endMark.length));
+    };
+    for (const [name, expected] of Object.entries(cases)) {
+        check(name + ': the live marker starts exactly where the declared ad ends', () => {
+            const fx = require('./fixtures/' + name);
+            const first = fx.mediaPolls.map((t) => win(t)).find((d) => d.liveResumeMs > 0);
+            assert.ok(first, 'no poll carried a live-resume marker');
+            assert.strictEqual(first.liveResumeMs, first.endMs);
+        });
+        check(name + ': ' + expected + ' ad-marked polls follow the live marker', () => {
+            const fx = require('./fixtures/' + name);
+            const run = updateBlock(read(VAFT[0]));
+            const si = { AdLiveResumeAt: 0, AdPollsAfterLiveResume: 0 };
+            let firstEnd = 0;
+            for (const t of fx.mediaPolls) {
+                if (!t.includes('twitch-stitched-ad')) { continue; }
+                const d = win(t);
+                if (d.liveResumeMs > 0 && !firstEnd) { firstEnd = d.endMs; }
+                run(si, d);
+            }
+            assert.strictEqual(si.AdPollsAfterLiveResume, expected);
+            assert.strictEqual(si.AdLiveResumeAt, firstEnd);
+        });
+    }
+    check('no fixture reports a live return before its ad has ended', () => {
+        const fs = require('fs'), path = require('path');
+        for (const name of fs.readdirSync(path.join(__dirname, 'fixtures'))) {
+            const fx = require('./fixtures/' + name);
+            for (const t of fx.mediaPolls || []) {
+                const d = win(t);
+                if (d.liveResumeMs > 0) { assert.ok(d.liveResumeMs >= d.endMs, name + ': live before the ad end'); }
+            }
+        }
+    });
+    const ad = (start, dur) => '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="'
+        + start + '",DURATION=' + dur + ',X-TV-TWITCH-AD-POD-POSITION="0"';
+    const src = (start, what) => '#EXT-X-DATERANGE:ID="source-1",CLASS="twitch-stream-source",START-DATE="'
+        + start + '",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="' + what + '"';
+    check('the session-level live source from before the break does not count', () => {
+        const t = [src('2030-01-01T00:00:00.000Z', 'live'), ad('2030-01-01T00:10:00.000Z', 15.5),
+                   src('2030-01-01T00:10:00.000Z', 'DCM|1')].join('\n');
+        assert.strictEqual(win(t).liveResumeMs, 0);
+    });
+    check('a live source after the ad is the return to live', () => {
+        const t = [src('2030-01-01T00:00:00.000Z', 'live'), ad('2030-01-01T00:10:00.000Z', 15.5),
+                   src('2030-01-01T00:10:15.500Z', 'live')].join('\n');
+        assert.strictEqual(win(t).liveResumeMs, Date.parse('2030-01-01T00:10:15.500Z'));
+    });
+    check('a later ad in the same window supersedes an earlier return to live', () => {
+        const t = [ad('2030-01-01T00:10:00.000Z', 15.5), src('2030-01-01T00:10:15.500Z', 'live'),
+                   ad('2030-01-01T00:10:20.000Z', 6.5)].join('\n');
+        assert.strictEqual(win(t).liveResumeMs, 0);
+    });
+    check('of two live sources after the ad, the earlier is the return to live', () => {
+        const t = [ad('2030-01-01T00:10:00.000Z', 15.5), src('2030-01-01T00:10:15.500Z', 'live'),
+                   src('2030-01-01T00:10:40.000Z', 'live')].join('\n');
+        assert.strictEqual(win(t).liveResumeMs, Date.parse('2030-01-01T00:10:15.500Z'));
+    });
+    check('per poll: a later ad clears a return to live already counted', () => {
+        const run = updateBlock(read(VAFT[0]));
+        const si = { AdLiveResumeAt: 0, AdPollsAfterLiveResume: 0 };
+        const first = [ad('2030-01-01T00:10:00.000Z', 15.5), src('2030-01-01T00:10:15.500Z', 'live')];
+        run(si, win(first.join('\n')));
+        run(si, win(first.join('\n')));
+        assert.strictEqual(si.AdPollsAfterLiveResume, 2);
+        run(si, win(first.concat([ad('2030-01-01T00:10:20.000Z', 6.5)]).join('\n')));
+        assert.strictEqual(si.AdLiveResumeAt, 0);
+        assert.strictEqual(si.AdPollsAfterLiveResume, 0);
+    });
+    check('an ad source is not a return to live', () => {
+        const t = [ad('2030-01-01T00:10:00.000Z', 15.5), src('2030-01-01T00:10:15.500Z', 'Amazon|2')].join('\n');
+        assert.strictEqual(win(t).liveResumeMs, 0);
+    });
+    check('no ad, no return to live', () => {
+        assert.strictEqual(win(src('2030-01-01T00:10:15.500Z', 'live')).liveResumeMs, 0);
+    });
+    for (const file of VAFT) {
+        check(file + ': detection resets the live-resume state', () => {
+            const s = read(file);
+            const at = s.indexOf('streamInfo.AdPodEndAt = declared.podEndMs;');
+            assert.ok(at > 0);
+            const next = s.slice(at, at + 200);
+            assert.ok(next.includes('streamInfo.AdLiveResumeAt = 0;') && next.includes('streamInfo.AdPollsAfterLiveResume = 0;'),
+                'a break would report the previous break\'s marker');
+        });
+        check(file + ': the end-of-break line reports it with the sign phrased', () => {
+            const s = read(file);
+            const at = s.indexOf("tailNote += ', playlist marked live '");
+            const fin = s.indexOf("console.log('[AD DEBUG] Finished blocking ads");
+            assert.ok(at > 0 && fin > at, 'the note must be built before the Finished line prints it');
+            const body = s.slice(at, fin);
+            assert.ok(body.includes("'s before break end'") && body.includes("'s after break end'"));
+            assert.ok(body.includes('(-sinceLiveSec).toFixed(1)'), 'a negative must be phrased, not printed');
+        });
+        check(file + ': the per-poll update is the same code as the primary file', () => {
+            const a = read(VAFT[0]), b = read(file);
+            const sl = (x) => x.slice(x.indexOf('const liveResume = declaredNow.liveResumeMs || 0;'),
+                                      x.indexOf('streamInfo.AdPollsAfterLiveResume = 0;\n                }'));
+            assert.ok(sl(b).length > 50);
+            assert.strictEqual(sl(b), sl(a));
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4679,6 +4803,7 @@ asyncChecks.then(() => {
     teardownReadAfterReset();
     restoreOriginalMaster();
     removedSoftReloadOption();
+    liveResumeMarker();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
