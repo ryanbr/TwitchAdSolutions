@@ -36,7 +36,7 @@ function assertDeepEq(actual, expected, message) {
 // ============================================================
 // Narrowed per PR #120 (remove false-positive substrings) + broadened per PR #166
 // (twitch-stitched prefix covers all twitch-stitched-* DATERANGE classes).
-const AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"'];
+const AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched'];
 const AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
 let AdSegmentCache = new Map();
 let AllSegmentsAreAdSegments = false;
@@ -204,7 +204,7 @@ console.log('--- hasAdTags ---');
 assert(hasAdTags('stitched-ad-12345.ts') === true, 'detects stitched-ad');
 assert(hasAdTags('#EXT-X-CUE-OUT:DURATION=30') === true, 'detects EXT-X-CUE-OUT');
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"') === true, 'detects twitch-stitched-ad (via prefix + stitched-ad)');
-assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-maf-ad"') === true, 'detects twitch-maf-ad exact');
+assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-maf-ad"') === false, 'twitch-maf-ad is NOT an ad signifier (v68.5.44: present on 1,310 of 4,603 clean polls)');
 assert(hasAdTags('normal-segment-12345.ts') === false, 'clean segment returns false');
 assert(hasAdTags('#EXTINF:2.000,live\nhttps://video.twitch.tv/segment.ts') === false, 'normal m3u8 returns false');
 assert(hasAdTags('') === false, 'empty string returns false');
@@ -226,7 +226,7 @@ assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-mid"') === true, 'dete
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-pod"') === true, 'detects twitch-stitched-pod via prefix');
 // Narrowed DATERANGE classes (no longer individually listed — not covered by twitch-stitched prefix either)
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stream-source"') === false, 'twitch-stream-source not a signifier');
-assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"') === true, 'twitch-trigger IS a signifier (added in f612a24; this assertion said otherwise until the drift guard caught it)');
+assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"') === false, 'twitch-trigger is NOT an ad signifier (v68.5.44: present on every one of 4,664 measured polls, break or not)');
 assert(hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-ad-quartile"') === false, 'twitch-ad-quartile not a signifier');
 
 // ============================================================
@@ -550,7 +550,7 @@ console.log('--- hasAdTags (individual signifiers) ---');
 assert(hasAdTags('stitched-ad') === true, 'detects stitched-ad alone');
 assert(hasAdTags('EXT-X-CUE-OUT') === true, 'detects EXT-X-CUE-OUT alone');
 assert(hasAdTags('twitch-stitched') === true, 'detects twitch-stitched prefix alone');
-assert(hasAdTags('EXT-X-DATERANGE:CLASS="twitch-maf-ad"') === true, 'detects twitch-maf-ad DATERANGE alone');
+assert(hasAdTags('EXT-X-DATERANGE:CLASS="twitch-maf-ad"') === false, 'a bare maf-ad DATERANGE is not an ad (v68.5.44)');
 
 // ============================================================
 // Test: getStreamUrlForResolution — edge cases
