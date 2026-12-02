@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 139;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 140;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2458,8 +2458,12 @@ twitch-videoad.js text/javascript
                     // through to the hard reload below, and this line used to announce the
                     // opposite one line above it — which is exactly the sort of thing that sends
                     // the next person reading a field log down the wrong path.
+                    // Captured before the flag is cleared: the HEVC/AV1 swap at ad detection reloaded the
+                    // player onto ModifiedM3U8, and only another reload fetches the original master again.
+                    const wasUsingModifiedM3U8 = streamInfo.IsUsingModifiedM3U8;
                     console.log('[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup'
-                        + (streamInfo.LastCommittedBackupPlayerType ? ', reload follows (backup was committed)' : ' without player action'));
+                        + (streamInfo.LastCommittedBackupPlayerType ? ', reload follows (backup was committed)'
+                            : (wasUsingModifiedM3U8 ? ', reload follows (restoring the original master)' : ' without player action')));
                     streamInfo.IsUsingModifiedM3U8 = false;
                     // Exception: if ANY backup was committed during this break (escape hatch
                     // or cycle rescue that didn't meet cycleRescuedCleanly criteria), the
@@ -2478,6 +2482,13 @@ twitch-videoad.js text/javascript
                         if (!streamInfo.ReloadTimestamps) streamInfo.ReloadTimestamps = [];
                         streamInfo.ReloadTimestamps.push(Date.now());
                         postMessage({ key: 'ReloadPlayer', kind: 'early' });
+                    } else if (wasUsingModifiedM3U8) {
+                        // Soft reload back onto the original master; clearing the flag alone kept the AVC downgrade.
+                        console.log('[AD DEBUG] End-of-break reload: restoring the original master (HEVC/AV1 variants were swapped for AVC during the break)');
+                        streamInfo.LastPlayerReload = Date.now();
+                        if (!streamInfo.ReloadTimestamps) streamInfo.ReloadTimestamps = [];
+                        streamInfo.ReloadTimestamps.push(Date.now());
+                        postMessage({ key: 'ReloadPlayer' });
                     }
                 } else {
                 // Auto-escalate cooldown: if 3+ reloads in last 5 min, triple the cooldown

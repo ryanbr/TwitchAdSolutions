@@ -3465,6 +3465,52 @@ function teardownReadAfterReset() {
     }
 }
 
+// v68.5.54. A CSAI-only (no-strip) break cleared IsUsingModifiedM3U8 and reloaded only if a
+// backup had been committed, so after the HEVC/AV1 swap at ad detection a break with no committed
+// backup left the player on the AVC-substituted master until some unrelated reload. The no-strip
+// branch is sliced out of the teardown by its own boundaries and run with a fake streamInfo, so the
+// shipped text is what runs; processM3U8 has no harness.
+function restoreOriginalMaster() {
+    console.log('--- end of a no-strip break restores the original master ---');
+    function branch(file) {
+        const lines = read(file).split('\n');
+        const logAt = lines.findIndex((l) => l.includes("CSAI-only ad break (stripped 0)"));
+        assert.ok(logAt > 0, 'no-strip branch log not found');
+        let start = logAt;
+        while (start > 0 && lines[start].trim() !== 'if (!hadStrippedSegments) {') { start--; }
+        assert.ok(start > 0, 'no-strip branch start not found');
+        const indent = lines[start].match(/^\s*/)[0];
+        const end = lines.findIndex((l, i) => i > start && l === indent + '} else {');
+        assert.ok(end > start, 'no-strip branch end not found');
+        const body = lines.slice(start + 1, end).join('\n');
+        const run = new Function('streamInfo', 'postMessage', 'console', body);
+        return (si) => {
+            const posted = [], logged = [];
+            run(si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) });
+            return { posted, logged, si };
+        };
+    }
+    for (const file of VAFT) {
+        check(file + ': a no-strip break on the swapped master reloads (soft) back onto the original', () => {
+            const r = branch(file)({ IsUsingModifiedM3U8: true, LastCommittedBackupPlayerType: null });
+            assert.strictEqual(r.si.IsUsingModifiedM3U8, false);
+            assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer' }], 'expected one soft reload, got ' + JSON.stringify(r.posted));
+            assert.ok(r.logged.some((l) => l.includes('reload follows (restoring the original master)')), 'the log must say a reload follows');
+            assert.ok(!r.logged.some((l) => l.includes('without player action')), 'the log claims no player action before a reload');
+            assert.ok(r.si.LastPlayerReload > 0 && r.si.ReloadTimestamps.length === 1, 'reload not recorded for the cooldown');
+        });
+        check(file + ': a committed backup still gets its one hard reload, not two', () => {
+            const r = branch(file)({ IsUsingModifiedM3U8: true, LastCommittedBackupPlayerType: 'popout' });
+            assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer', kind: 'early' }]);
+        });
+        check(file + ': a plain no-strip break with no swap and no backup does nothing', () => {
+            const r = branch(file)({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: null });
+            assert.deepStrictEqual(r.posted, []);
+            assert.ok(r.logged.some((l) => l.includes('without player action')));
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4618,6 +4664,7 @@ asyncChecks.then(() => {
     realComplete30();
     minimalRequestsOrder();
     teardownReadAfterReset();
+    restoreOriginalMaster();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
