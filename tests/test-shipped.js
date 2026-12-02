@@ -3511,6 +3511,19 @@ function restoreOriginalMaster() {
     }
 }
 
+// v68.5.55. A soft-reload option for no-strip breaks shipped from v68.5.0 with its choice inside the
+// stripped-only branch, so it never took effect, and was removed. Fail if it comes back (the fork still
+// carries a copy) rather than let a no-op setting be documented as working a second time.
+function removedSoftReloadOption() {
+    console.log('--- the no-op no-strip soft-reload option stays removed ---');
+    for (const file of VAFT) {
+        check(file + ': no SoftReloadNoStrip, no post-ad kind, no softReloadNoStrip key', () => {
+            const src = read(file);
+            assert.ok(!/SoftReloadNoStrip|softReloadNoStrip|'post-ad'/.test(src), 'the removed option is back');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4665,6 +4678,7 @@ asyncChecks.then(() => {
     minimalRequestsOrder();
     teardownReadAfterReset();
     restoreOriginalMaster();
+    removedSoftReloadOption();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);

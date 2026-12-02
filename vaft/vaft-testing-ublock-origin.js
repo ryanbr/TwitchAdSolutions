@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 726;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 727;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -96,7 +96,6 @@ twitch-videoad.js text/javascript
         scope.FastAutoplayFirstTry = true;// Prepend autoplay when prior break exhausted Source-tier. Default on as of v638. Opt-out: twitchAdSolutions_fastAutoplayFirstTry=false.
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
         scope.RecoverFromSilentMute = true;// Issue #200: recover from silent Twitch re-mute on hard reload. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable.
-        scope.SoftReloadNoStrip = true;// Issue #129 (mode D): post-ad reload uses SOFT reload when the break stripped no segments (BackupSwapFirst CSAI swap). Hard reload's MediaSource flush is only needed after strip injection (BLANK_MP4/recovery) — on a no-strip break it just pays the desktop black-screen + play-icon teardown for nothing. Default on; set twitchAdSolutions_softReloadNoStrip=false to force the old always-hard behavior.
         scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];// Candidates worth probing only on a PREROLL. Mirrors twizen's per-shape `rolls` field: they measured site/ps4 clean at full quality on 41/41 channels with active prerolls, but reaching the break within seconds on midrolls — and local logs agree, 2/2 midrolls contaminated (2026-12-01). Probing it on a midroll costs a token + m3u8 fetch (~0.5s warm, ~0.9s cold) for a source the data says will be contaminated, so it is dropped from the iteration there. Gating it this way also makes the preroll test free: the candidate only fires on the case it claims.
         scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
@@ -446,7 +445,6 @@ twitch-videoad.js text/javascript
                     FastAutoplayFirstTry = ${FastAutoplayFirstTry};
                     BackupSwapFirst = ${BackupSwapFirst};
                     DisableAdSpoofing = ${DisableAdSpoofing};
-                    SoftReloadNoStrip = ${SoftReloadNoStrip};
                     CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = '${ForceAccessTokenPlayerType}';
                     GQLDeviceID = ${GQLDeviceID ? "'" + GQLDeviceID + "'" : null};
@@ -2497,11 +2495,8 @@ twitch-videoad.js text/javascript
                 // end, not a cascade-risk retry. The ad break cycle itself rate-limits this
                 // path (once per break).
                 const shouldReload = streamInfo.IsUsingModifiedM3U8 || (ReloadPlayerAfterAd && hadStrippedSegments && !cycleRescuedCleanly);
-                // Issue #129 mode D: no strip activity this break → nothing was injected into the MediaSource,
-                // so the hard-reload flush is unnecessary. Soft reload ('post-ad') reuses the media element and
-                // skips the desktop black-screen + play-icon teardown. Strip breaks stay hard ('early') to flush
-                // BLANK_MP4/recovery A/V drift. Mid-break escapes are unaffected (they post their own 'early' kind).
-                const reloadKind = (SoftReloadNoStrip && !hadStrippedSegments) ? 'post-ad' : 'early';
+                // Always hard: only stripped breaks reach this branch, and their injection must be flushed.
+                const reloadKind = 'early';
                 console.log('[AD DEBUG] Reload decision: shouldReload=' + shouldReload + ' kind=' + reloadKind + ' IsUsingModifiedM3U8=' + streamInfo.IsUsingModifiedM3U8 + ' hadStripped=' + hadStrippedSegments + ' tooSoon=' + tooSoonSinceLastReload + ' cooldown=' + effectiveCooldown + 's' + (tooSoonSinceLastReload && shouldReload ? ' (post-ad cooldown bypassed)' : ''));
                 if (shouldReload) {
                     streamInfo.ReloadTimestamps.push(Date.now());// Only track actual reloads, not skipped ones
@@ -3626,7 +3621,7 @@ twitch-videoad.js text/javascript
             playerBufferState.loggedPauseIntent = false;
             // playerForMonitoringBuffering re-acquired fresh every tick — no manual invalidation needed
             // Hard reload for 'early' (mid-break escape — fresh session gets new ad-decision bucket).
-            // Soft reload for 'post-ad' (smooth transition, no black screen teardown).
+            // Soft reload for any other kind (the HEVC/AV1 swap and its end-of-break restore post none).
             // Apple touch devices: force soft — a new media instance needs a user tap to resume (black-screen + play icon).
             const hardReload = reloadKind === 'early' && !iosSoftReload;
             // Decoupled from hardReload on purpose. The iOS downgrade below exists to keep the
@@ -3634,7 +3629,7 @@ twitch-videoad.js text/javascript
             // instance — not the token refresh. An 'early' reload after an autoplay commit
             // depends on refreshAccessToken to leave the autoplay-scoped 360p variant ladder;
             // without it an iOS user stays pinned at 360p, since 'early' is always downgraded
-            // here and 'post-ad' is soft by definition, so nothing refreshes the token again.
+            // here and a soft reload refreshes no token, so nothing refreshes it again.
             const refreshToken = reloadKind === 'early';
             if (reloadKind === 'early' && iosSoftReload) {
                 console.log('[AD DEBUG] iOS/iPadOS: downgrading hard reload to soft — keeps media element user-gesture-blessed (avoids black-screen + play-icon stall); access-token refresh is retained, so Source quality can still be restored. Opt-out: twitchAdSolutions_iosSoftReload=false');
@@ -4206,11 +4201,6 @@ twitch-videoad.js text/javascript
         if (lsRecoverFromSilentMute === 'false') {
             RecoverFromSilentMute = false;
             console.log('[AD DEBUG] RecoverFromSilentMute disabled via localStorage — hard-reload backstop respects already-muted state');
-        }
-        const lsSoftReloadNoStrip = localStorage.getItem('twitchAdSolutions_softReloadNoStrip');
-        if (lsSoftReloadNoStrip === 'false') {
-            SoftReloadNoStrip = false;
-            console.log('[AD DEBUG] SoftReloadNoStrip disabled via localStorage — post-ad reload always hard, even on no-strip CSAI breaks (issue #129 A/B)');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {
