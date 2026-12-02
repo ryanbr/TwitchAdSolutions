@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.6
+// @version      715.0.7
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 721;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 722;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1470,6 +1470,13 @@
             // bid IDs. Base64 hides those URLs from the query-string rule below, so they survived
             // whole until v68.5.48. Nothing reads it, and it was up to 60% of a fixture.
             .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|[A-Z0-9-]*(?:RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID|ADVERIFICATIONS))="[^"]*"/g, '$1="REDACTED"')
+            // The twitch-assignment DATERANGE's own ID is a bare 32-hex value issued per serving
+            // assignment, sitting beside the SERVING-ID redacted above. Keyed on the ID's shape
+            // rather than on CLASS="twitch-assignment", which Twitch could reorder or rename (the
+            // ID-before-CLASS order already broke two signifiers). [:,] anchors on the bare ID
+            // attribute, so COMMERCIAL-ID, AF-ICR-AD-ID, GROUP-ID and DATA-ID -- all preceded by
+            // '-' -- are untouched. Removed by hand from the first committed capture until v68.5.50.
+            .replace(/([:,]ID=")[0-9a-fA-F]{32}(")/g, '$1REDACTED$2')
             // Backstop for the next format change: any remaining dotted quad is an address,
             // never a codec string (mp4a.40.2 has three parts) or a timestamp (two). Twitch
             // has now moved this field once, so a rule that does not depend on the shape of
