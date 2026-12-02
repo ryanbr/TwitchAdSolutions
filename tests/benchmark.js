@@ -324,9 +324,13 @@ compare(
 );
 
 // 9b. The same cycle on a REAL playlist, because AD_PLAYLIST is a 0.6 KiB literal and real
-// Twitch media playlists are 9 KiB redacted / ~16 KiB raw. Every figure above is therefore a
-// lower bound by roughly 3-6x, which was quietly quoted as the per-poll cost for 65 versions.
+// Twitch media playlists are ~4-14 KiB redacted / ~16 KiB raw. Every figure above is therefore
+// a lower bound by roughly 3-5x, which was quietly quoted as the per-poll cost for 65 versions.
 // Drawn from a committed fixture so it stays real without a network or a HAR.
+//
+// Both cases keep the `if (hasAdTags(...))` guard deliberately: processM3U8 calls
+// stripAdSegments only inside `if (haveAdTags)`, so on a clean playlist production does a
+// substring sweep and nothing else, and that is what the clean case should measure.
 const REAL_FIXTURE = require('./fixtures/midroll-fulltail-2026-12-02.json');
 const REAL_AD_POLL = REAL_FIXTURE.mediaPolls.find((t) => t.includes('twitch-stitched-ad'));
 const REAL_CLEAN_POLL = REAL_FIXTURE.mediaPolls.find((t) => !t.includes('twitch-stitched-ad'));
