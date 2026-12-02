@@ -592,11 +592,14 @@ function postReloadResume() {
 // between fixed anchors and evaluated with stubs — node provides Headers/Request/URL.
 // The CSAI host regex is declared at module scope in each script, so a prelude that evaluates
 // anything calling csaiAdRequestUrl has to carry the declaration across verbatim.
-// Returns '' for a script with no CSAI detection at all -- video-swap-new's testing uBlock
-// variant has none (it declares loggedCsaiTypes and never uses it), so demanding the declaration
-// everywhere failed 15 assertions on a file the fix does not touch.
-function csaiHostDecl(file) {
-    return read(file).split('\n').find((l) => /const CsaiAdHost =/.test(l)) || '';
+// Every CsaiAdHost* declaration, so a prelude cannot go short when one is added -- seeding only
+// the first left 62 assertions failing on `CsaiAdHostHint is not defined`. Returns '' for a script
+// with no CSAI detection at all: video-swap-new's testing uBlock variant has none (it declares
+// loggedCsaiTypes and never uses it), and demanding a declaration there failed 15 assertions on a
+// file the fix does not touch. Deliberately does NOT throw on a surprising count -- that would be
+// outside check() and would kill the suite; csaiHostMatching asserts the count instead.
+function csaiHostDecls(file) {
+    return read(file).split('\n').filter((l) => /const CsaiAdHost\w* =/.test(l)).join('\n');
 }
 
 function fetchHook(file) {
@@ -630,7 +633,7 @@ function fetchHook(file) {
             // regex come across rather than a stub -- otherwise this harness would assert the
             // CSAI path against a matcher that is not the one users run.
             + (body.includes('csaiAdRequestUrl(')
-                ? csaiHostDecl(file) + '\n' + extractFunction(file, 'csaiAdRequestUrl') + '\n'
+                ? csaiHostDecls(file) + '\n' + extractFunction(file, 'csaiAdRequestUrl') + '\n'
                   + 'const document = { location: { href: "https://www.twitch.tv/x" } };\n'
                 : '')
             + body + '\nreturn window.fetch;');
@@ -3074,6 +3077,16 @@ function csaiHostMatching() {
                              'video-swap-new/video-swap-new-ublock-origin.js',
                              'strip/strip.user.js']);
 
+    check('the host declarations a prelude needs are all present', () => {
+        for (const file of ALL) {
+            const n = csaiHostDecls(file).split('\n').filter((l) => l.trim()).length;
+            assert.strictEqual(n, 2,
+                file + ' has ' + n + ' CsaiAdHost* declarations, expected the pattern and its '
+                     + 'pre-filter hint. Every prelude in this suite is seeded from them, so a '
+                     + 'missing one surfaces as "not defined" across dozens of unrelated tests.');
+        }
+    });
+
     check('no script matches the CSAI host by substring any more', () => {
         for (const file of ALL) {
             assert.ok(!read(file).includes("includes('edge.ads.twitch.tv')"),
@@ -3087,7 +3100,7 @@ function csaiHostMatching() {
         // assertion below pass against a regex nobody ships: unanchoring the real one changed
         // nothing here, which is exactly the drift this suite exists to prevent.
         const scope = load([extractFunction(file, 'csaiAdRequestUrl')], ['csaiAdRequestUrl'],
-            QUIET + '\n' + csaiHostDecl(file)
+            QUIET + '\n' + csaiHostDecls(file)
                   + '\nconst document = { location: { href: "https://www.twitch.tv/somechannel" } };');
         const hit = (u) => scope.csaiAdRequestUrl(u) !== '';
 
@@ -3104,6 +3117,12 @@ function csaiHostMatching() {
             // A real subdomain still counts: the regex is a host family, matching the array
             // shouldBlockVodAdRequest uses, not the fork's exact-equality version.
             assert.ok(hit('https://a.edge.ads.twitch.tv/x'), 'a subdomain of the ad host is missed');
+            // The hint is a cheap pre-filter, so it must never reject something the parse would
+            // have accepted. Upper case is the case that catches a case-sensitive hint: the
+            // hostname lowercases to a match, but the raw URL contains no lowercase spelling.
+            assert.ok(hit('https://EDGE.ADS.TWITCH.TV/v1/ads'),
+                'an upper-case host is missed -- the pre-filter hint is not case-insensitive, so '
+              + 'it now rejects URLs the authoritative regex would accept');
         });
 
         check(file + ': normalises the shapes a caller can actually pass', () => {
