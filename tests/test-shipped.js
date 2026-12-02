@@ -2157,12 +2157,15 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         // Pin the CONDITIONS, not just the messages. Replacing either guard with `false` leaves
         // every message string in the source, so a text-only check passes while the feature is
         // dead -- which is exactly what the first version of this test did.
-        assert.ok(src.includes('if (!warnedQuiet && !entries.length && Date.now() - startedAt > 60000) {'),
-            'the silence warning must actually be reachable');
-        assert.ok(src.includes('if (!entries.length) {'),
-            'the zero-playlist case must actually be reachable');
-        assert.ok(/FAILED: zero playlists captured/.test(src),
-            'a zero-playlist run must be distinguished from a run with no ad break');
+        // Thresholds, not zero-checks: the observed failure captured THREE playlists and then
+        // went silent for forty minutes, so `=== 0` would have waved it through.
+        assert.ok(src.includes('entries.length < 10 && Date.now() - startedAt > 60000'),
+            'the silence warning must trigger on a low rate, not only on zero');
+        assert.ok(src.includes('if (entries.length < 20 && SECONDS > 120) {'),
+            'a near-empty capture must be reported, not only a completely empty one');
+        assert.ok(/FAILED: only ' \+ entries\.length \+ ' playlists in /.test(src),
+            'a near-empty run must be distinguished from a run with no ad break, and must cite'
+          + ' the count so the reader can see how far below ~2/s it fell');
         // The no-break message must state the playlist count, so "the hooks worked" is evidenced
         // rather than assumed.
         assert.ok(/no ad break in this window, but ' \+ entries\.length/.test(src),
@@ -2170,6 +2173,36 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         // And it must name the cause, since the fix is specific: worker targets carry the m3u8s.
         assert.ok(/Network must be enabled[\s\S]{0,40}every target/.test(src),
             'the warning should name the per-target Network attachment as the likely cause');
+    });
+
+// The output file moved when --time consumed the window argument, so it fell back to
+    // 'capture.har' and the five-channel command in DEBUG.md had every capture overwriting one
+    // file. Inline argument handling hid that; it is a pure function now, so it can be checked.
+    check('tool: the output file survives --time and --port', () => {
+        const src = read('tools/capture-har.js');
+        const i = src.indexOf('function parseWindow(v) {');
+        const j = src.indexOf('function parseCli(argv) {');
+        const k = src.indexOf('\nconst argv = process.argv');
+        assert.ok(i > 0 && j > i && k > j, 'parseWindow/parseCli not found in the expected order');
+        const parseCli = new Function(src.slice(i, src.indexOf('\n}\n', i) + 3)
+                                    + src.slice(j, k) + '\nreturn parseCli;')();
+        const cases = [
+            [['c', '--time=30m', 'out.har', '--port', '9231', '--all-breaks'], 'out.har', 1800, 9231, true],
+            [['c', '--time=40m'],                                              'capture.har', 2400, 9222, false],
+            [['c', '900', 'out.har'],                                          'out.har', 900, 9222, false],
+            [['c', 'out.har'],                                                 'out.har', 900, 9222, false],
+            [['c'],                                                            'capture.har', 900, 9222, false],
+            [['c', '--port', '9240', '--time=90s', 'x.har'],                   'x.har', 90, 9240, false]
+        ];
+        for (const [argv, out, secs, port, all] of cases) {
+            const r = parseCli(argv);
+            const label = argv.join(' ');
+            assert.strictEqual(r.out, out, label + ': wrong output file');
+            assert.strictEqual(r.seconds, secs, label + ': wrong window');
+            assert.strictEqual(r.port, port, label + ': wrong port');
+            assert.strictEqual(r.allBreaks, all, label + ': wrong --all-breaks');
+            assert.strictEqual(r.channel, 'c', label + ': wrong channel');
+        }
     });
 
     check('tool: --time parses units, and a bare value means minutes', () => {
@@ -2679,7 +2712,14 @@ function allFixtures() {
         // THE finding. If this ever fails, Twitch started disclosing a pod past position 0 and the
         // per-poll declared-end refresh finally has work to do -- read the Ad Signifiers and pod
         // notes in CLAUDE.md before treating it as a broken test.
-        check(name + ': exactly one ad is marked across the whole break', () => {
+        // Every capture in this set ends ~120s into its break, so each shows only the ad that
+        // was playing when the capture began. That is a property of THESE captures, not of
+        // Twitch: a 40-minute capture of pikabooirl disclosed a 3-ad pod's positions 0 and 1,
+        // chaining exactly (pos 0 START 00:51:45.371 + DURATION 30.235 = pos 1 START 00:52:15.606).
+        // So Twitch discloses each ad as it starts, and a fixture that spanned a whole pod would
+        // show several. If this check fails, such a fixture has landed -- update it rather than
+        // treating the extra ads as wrong.
+        check(name + ': this truncated capture shows only the ad that was playing', () => {
             const starts = new Set();
             for (const poll of ads) {
                 const d = win(poll);
@@ -2687,8 +2727,9 @@ function allFixtures() {
                 for (const st of d.starts) { starts.add(st); }
             }
             assert.strictEqual(starts.size, 1,
-                'more than one ad disclosed over the break, which no capture has shown');
-            // And it is always position 0, which is what makes the pod end derivable.
+                'this fixture now spans more than one ad of its pod, which is the shape a longer '
+              + 'capture produces -- widen this assertion rather than assuming it is wrong');
+            // Position 0 here only because each capture starts at the break; see the note above.
             assert.ok(/X-TV-TWITCH-AD-POD-POSITION="0"/.test(ads[0]), 'expected POD-POSITION 0');
         });
 
@@ -2767,7 +2808,7 @@ function allFixtures() {
             'the two live signifiers are no longer both substrings of the class name');
     });
 
-    check('fixtures: no marker reveals an ad past POD-POSITION 0', () => {
+    check('fixtures: these captures never span past their pod\'s first ad', () => {
         const epochs = new Set();
         const positions = new Set();
         const creatives = new Set();
@@ -2778,12 +2819,13 @@ function allFixtures() {
             for (const m of all.matchAll(/X-TV-TWITCH-AD-POD-POSITION="(\d+)"/g)) { positions.add(m[1]); }
             for (const m of all.matchAll(/X-TV-TWITCH-AD-CREATIVE-ID="([^"]+)"/g)) { creatives.add(name + ':' + m[1]); }
         }
-        // One stitched-ad epoch and one creative per fixture, and only ever position 0 -- checked
-        // against the quartile markers too, which track progress WITHIN the one disclosed ad
-        // (QUARTILE 0..4, the five VAST events) rather than across the pod.
+        // One stitched-ad epoch and one creative per fixture, and only position 0 -- because every
+        // capture here ends ~120s into its break. Twitch DOES disclose later ads, each as it
+        // starts (pikabooirl, 3-ad pod, positions 0 and 1 chaining exactly). The quartile markers
+        // track progress within whichever ad is playing (QUARTILE 0..4, the five VAST events).
         assert.deepStrictEqual([...positions], ['0'],
-            'a POD-POSITION other than 0 appeared, so Twitch now discloses more of a pod: '
-          + [...positions].join(','));
+            'a fixture now carries a POD-POSITION past 0, which is what a capture spanning the '
+          + 'pod looks like: ' + [...positions].join(',') + ' -- widen this, do not revert it');
         assert.strictEqual(epochs.size, names.filter((n) => {
             const fx = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
             return fx.mediaPolls.some((t) => t.includes('twitch-stitched-ad'));

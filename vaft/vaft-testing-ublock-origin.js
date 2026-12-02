@@ -987,7 +987,7 @@ twitch-videoad.js text/javascript
     // Spoof ad completion events to Twitch's backend to clear the ad state
     function notifyAdComplete(textStr, streamInfo) {
         try {
-            // Multi-ad pods surface only the POD-POSITION 0 ad; SpoofedAdIds dedups across polls.
+            // Multi-ad pods surface one ad per poll; SpoofedAdIds dedups across polls.
             const matches = [...textStr.matchAll(/#EXT-X-DATERANGE:(ID="stitched-ad-[^\n]+)\n/g)];
             if (matches.length === 0) {
                 if (!notifyAdComplete.loggedNoMatch) {
@@ -1757,16 +1757,20 @@ twitch-videoad.js text/javascript
                 });
             }
             // Spoof every ad-laden poll; SpoofedAdIds dedups multi-ad pods.
-            // Every ad-laden poll, to keep the declared end at the furthest ad seen.
+            // Every ad-laden poll, to keep the declared end at the furthest ad seen. Twitch
+            // discloses each ad's DATERANGE as that ad STARTS, so a multi-ad pod surfaces them
+            // one at a time and the end has to be refreshed or a pod's tail is measured against
+            // its first ad alone.
             //
-            // NOTE: this has never had anything to do. Twitch marks exactly ONE ad per pod, at
-            // POD-POSITION 0, and never discloses the rest -- six captures across six channels
-            // with pods of 1/1/2/4/5/5 all union to a single START-DATE over the whole break,
-            // as do four breaks in a field log. The earlier belief that 'a multi-ad pod surfaces
-            // one ad per poll' was wrong: it surfaces one ad, full stop. The refresh is kept
-            // because it costs a regex on ad-laden polls only and would work if Twitch ever
-            // started disclosing more, but the pod's real length comes from
-            // POD-FILLED-DURATION (see getDeclaredAdWindow), not from summing what is marked.
+            // Confirmed on a 40-minute capture of channel pikabooirl, where a 3-ad pod disclosed
+            // two of them and the timestamps chain exactly:
+            //   pos=0 START-DATE=00:51:45.371 DURATION=30.235  (ends 00:52:15.606)
+            //   pos=1 START-DATE=00:52:15.606
+            // Shorter captures see only position 0 and make it look as though Twitch never
+            // discloses the rest -- a claim this comment carried briefly on 2026-12-02 and which
+            // was an artifact of every capture ending ~120s into the break. The pod's full length
+            // still comes from POD-FILLED-DURATION (see getDeclaredAdWindow) rather than from
+            // summing whatever happens to be marked when the break ends.
             if (streamInfo.IsShowingAd) {
                 const declaredNow = getDeclaredAdWindow(textStr);
                 if (declaredNow.endMs > (streamInfo.AdDeclaredEndAt || 0)) {

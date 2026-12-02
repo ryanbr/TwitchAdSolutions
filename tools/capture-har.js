@@ -61,21 +61,42 @@ function decode(entry) {
     try { return Buffer.from(t, 'base64').toString('utf8'); } catch { return ''; }
 }
 
+// All of the argument handling, as one pure function so it can be tested. It was inline, and a
+// real bug hid there: the output file was read from a fixed positional slot, so once --time
+// consumed the window argument the file moved up one place and every invocation silently fell
+// back to 'capture.har'. In the five-channel command in DEBUG.md that meant all five captures
+// writing over each other.
+function parseCli(argv) {
+    const portAt = argv.indexOf('--port');
+    const port = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
+    const allBreaks = argv.includes('--all-breaks');
+    const timeArg = argv.find((a) => a.startsWith('--time='));
+    const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
+        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time='));
+    const positionals = rest.slice(1);
+    // The legacy positional window is SECONDS and only counts when it is bare digits; --time
+    // defaults to MINUTES. The two units differ, which is why the resolved window is echoed.
+    const legacy = !timeArg && positionals.length > 0 && /^[0-9]+$/.test(positionals[0]);
+    return {
+        channel: rest[0],
+        seconds: timeArg ? parseWindow(timeArg.slice('--time='.length))
+                         : (legacy ? Number(positionals[0]) : 900),
+        out: (legacy ? positionals[1] : positionals[0]) || 'capture.har',
+        port: port,
+        allBreaks: allBreaks,
+        timeArg: timeArg
+    };
+}
+
 const argv = process.argv.slice(2);
-const portAt = argv.indexOf('--port');
-const PORT = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
-const allBreaks = argv.includes('--all-breaks');
-const timeArg = argv.find((a) => a.startsWith('--time='));
-const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
-    .filter((a) => a !== '--all-breaks' && !a.startsWith('--time='));
-const CHANNEL = rest[0];
-// --time=40m / 90s / 1h, and a bare --time=40 means MINUTES, because that is the unit a scan
-// is actually planned in. The positional argument stays SECONDS for the scripts that use it,
-// so the two differ -- which is why the resolved window is always echoed below rather than
-// left for the reader to infer.
-const SECONDS = timeArg ? parseWindow(timeArg.slice('--time='.length))
-                        : Number(rest[1] || 900);
-const OUT = rest[2] || 'capture.har';
+const cli = parseCli(argv);
+const PORT = cli.port;
+const allBreaks = cli.allBreaks;
+const timeArg = cli.timeArg;
+const rest = [cli.channel];
+const CHANNEL = cli.channel;
+const SECONDS = cli.seconds;
+const OUT = cli.out;
 
 // Only act as a CLI when run directly: requiring this module must not start a capture or
 // exit the process. The usage block and the capture below both did, which made
@@ -188,7 +209,7 @@ if (isCli) {
         // five-way 40-minute scan collected zero playlists while its browser played happily at
         // readyState 4 and currentTime 1790s, and said nothing for thirty minutes. The player
         // needs ~20s to start, so 60s of total silence means the hooks are not attached.
-        if (!warnedQuiet && !entries.length && Date.now() - startedAt > 60000) {
+        if (!warnedQuiet && entries.length < 10 && Date.now() - startedAt > 60000) {
             warnedQuiet = true;
             process.stderr.write('WARNING: 60s and no playlists at all. The player needs ~20s to'
                 + ' start, so this is almost certainly a failed CDP attachment rather than a quiet'
@@ -220,9 +241,13 @@ if (isCli) {
         fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
         process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
             + ' (' + adCount() + ' carrying stitched-ad)\n');
-        if (!entries.length) {
-            process.stderr.write('FAILED: zero playlists captured. This is not a quiet channel --'
-                + ' the CDP attachment never delivered, so nothing in this file is usable.\n');
+        // Not `=== 0`: the observed failure captured THREE playlists and then went silent for
+        // forty minutes, so a zero-check would have passed it. A playing player produces ~2/s.
+        if (entries.length < 20 && SECONDS > 120) {
+            process.stderr.write('FAILED: only ' + entries.length + ' playlists in '
+                + (SECONDS / 60).toFixed(0) + ' min. This is not a quiet channel -- a playing'
+                + ' player yields roughly 2 per second, so the CDP attachment never delivered'
+                + ' and nothing in this file is usable.\n');
         } else if (!adCount()) {
             process.stderr.write('no ad break in this window, but ' + entries.length + ' playlists'
                 + ' were captured, so the hooks worked. Midrolls depend on the streamer, so try'
@@ -232,4 +257,4 @@ if (isCli) {
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
 }
 
-module.exports = { parseWindow };
+module.exports = { parseWindow, parseCli };

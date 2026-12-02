@@ -1,5 +1,15 @@
 ## Unreleased
 
+### Corrected
+- **"Twitch marks exactly ONE ad per pod and never discloses the rest" was wrong.** A 40-minute capture of `pikabooirl` shows a 3-ad pod disclosing positions 0 **and** 1, with timestamps that chain exactly — `pos=0` starts 00:51:45.371 with `DURATION=30.235`, and `pos=1` starts 00:52:15.606. Twitch discloses each ad **as it starts**, which is what the original comment said and what this changelog then "corrected" into a falsehood.
+
+  Every capture that supported the wrong claim ended ~120s into its break, so each could only ever show the ad that was playing when it began. Six captures agreeing meant six captures sharing one truncation, not six independent confirmations — **a truncated capture looks exactly like an absence.**
+
+  Reverted: the shipped comments in all four vaft files (the per-poll declared-end refresh is **not** inert — it exists because the ends arrive one at a time), the ad-spoofing coverage note (N/N is reachable for a break observed throughout, not 1/N), and the CLAUDE.md section. The affected tests now assert a property of *these* fixtures rather than a claim about Twitch, and their failure messages say to widen them rather than revert when a longer capture lands.
+
+  The two-ad disclosure is not committed as a fixture: it sits on a variant with 7 polls and a 30.19s gap, and a gapped sequence must not be committed. Capturing a whole pod on one variant is still open.
+
+
 ### Added
 - **`tests/fixtures/midroll-longmarker-2026-12-01.json`** — a complete SSAI midroll on `hiimsky`: 1 clean poll then **31 consecutive ad-laden** ones, contiguous at 2s, with a master. The strongest strip-path input in the repo, and the evidence for the two findings below. `POD-LENGTH=1` with `FILLED-DURATION=15` and `DURATION=15.241`.
 

@@ -1017,7 +1017,7 @@
             // Twitch reveals each ad's DATERANGE only when that ad starts playing, so a
             // 6-ad pod surfaces ONE ad per m3u8 poll across the break. This function is
             // called on every ad-laden poll; streamInfo.SpoofedAdIds dedups across polls
-            // so each ad is spoofed exactly once as it appears (1/N on a multi-ad pod: only position 0 is ever marked).
+            // so each ad is spoofed exactly once as it appears (each disclosed ad once; a break observed throughout reaches N/N).
             const matches = [...textStr.matchAll(/#EXT-X-DATERANGE:(ID="stitched-ad-[^\n]+)\n/g)];
             if (matches.length === 0) {
                 if (!notifyAdComplete.loggedNoMatch) {
@@ -1843,16 +1843,20 @@
                     isStrippingAdSegments: false
                 });
             }
-            // Every ad-laden poll, to keep the declared end at the furthest ad seen.
+            // Every ad-laden poll, to keep the declared end at the furthest ad seen. Twitch
+            // discloses each ad's DATERANGE as that ad STARTS, so a multi-ad pod surfaces them
+            // one at a time and the end has to be refreshed or a pod's tail is measured against
+            // its first ad alone.
             //
-            // NOTE: this has never had anything to do. Twitch marks exactly ONE ad per pod, at
-            // POD-POSITION 0, and never discloses the rest -- six captures across six channels
-            // with pods of 1/1/2/4/5/5 all union to a single START-DATE over the whole break,
-            // as do four breaks in a field log. The earlier belief that 'a multi-ad pod surfaces
-            // one ad per poll' was wrong: it surfaces one ad, full stop. The refresh is kept
-            // because it costs a regex on ad-laden polls only and would work if Twitch ever
-            // started disclosing more, but the pod's real length comes from
-            // POD-FILLED-DURATION (see getDeclaredAdWindow), not from summing what is marked.
+            // Confirmed on a 40-minute capture of channel pikabooirl, where a 3-ad pod disclosed
+            // two of them and the timestamps chain exactly:
+            //   pos=0 START-DATE=00:51:45.371 DURATION=30.235  (ends 00:52:15.606)
+            //   pos=1 START-DATE=00:52:15.606
+            // Shorter captures see only position 0 and make it look as though Twitch never
+            // discloses the rest -- a claim this comment carried briefly on 2026-12-02 and which
+            // was an artifact of every capture ending ~120s into the break. The pod's full length
+            // still comes from POD-FILLED-DURATION (see getDeclaredAdWindow) rather than from
+            // summing whatever happens to be marked when the break ends.
             if (streamInfo.IsShowingAd) {
                 const declaredNow = getDeclaredAdWindow(textStr);
                 if (declaredNow.endMs > (streamInfo.AdDeclaredEndAt || 0)) {
@@ -1876,11 +1880,9 @@
             // notifyAdComplete dedups via SpoofedAdIds so each disclosed ad is spoofed
             // once across the break.
             //
-            // This does NOT reach N/N on a multi-ad pod, contrary to what this comment
-            // claimed until 2026-12-02: Twitch marks only the POD-POSITION 0 ad and never
-            // the rest, so a pod of five is spoofed 1/5 however many polls are seen.
-            // Spoofing is off by default; if it is re-enabled for A/B work, this is the
-            // shape of the signal Twitch actually receives.
+            // Twitch discloses each ad as it starts, so coverage depends on the break being
+            // observed throughout: every ad seen is spoofed once, and a break watched end to
+            // end reaches N/N. Spoofing is off by default.
             if (!DisableAdSpoofing) {
                 // Defer off the playlist critical path — synchronous matchAll + parse +
                 // JSON.stringify here delays the modified-m3u8 return to the player
