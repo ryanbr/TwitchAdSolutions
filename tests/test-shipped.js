@@ -590,6 +590,18 @@ function postReloadResume() {
 // containing those three letters and captured its credentials, and (4) skipped Request/URL
 // arguments entirely. The hook is an assignment inside an IIFE, so the real text is sliced
 // between fixed anchors and evaluated with stubs — node provides Headers/Request/URL.
+// The CSAI host regex is declared at module scope in each script, so a prelude that evaluates
+// anything calling csaiAdRequestUrl has to carry the declaration across verbatim.
+// Every CsaiAdHost* declaration, so a prelude cannot go short when one is added -- seeding only
+// the first left 62 assertions failing on `CsaiAdHostHint is not defined`. Returns '' for a script
+// with no CSAI detection at all: video-swap-new's testing uBlock variant has none (it declares
+// loggedCsaiTypes and never uses it), and demanding a declaration there failed 15 assertions on a
+// file the fix does not touch. Deliberately does NOT throw on a surprising count -- that would be
+// outside check() and would kill the suite; csaiHostMatching asserts the count instead.
+function csaiHostDecls(file) {
+    return read(file).split('\n').filter((l) => /const CsaiAdHost\w* =/.test(l)).join('\n');
+}
+
 function fetchHook(file) {
     const src = read(file);
     // Start at the pre-filter regex, not the assignment, so the slice carries the real
@@ -617,6 +629,13 @@ function fetchHook(file) {
             // video-swap-new logs CSAI inline through a once-per-type latch instead of
             // countCsaiRequest(); vaft has no such variable, and declaring it is harmless.
             + 'const loggedCsaiTypes = new Set();\n'
+            // The hook calls csaiAdRequestUrl (v68.5.46), so the SHIPPED helper and its host
+            // regex come across rather than a stub -- otherwise this harness would assert the
+            // CSAI path against a matcher that is not the one users run.
+            + (body.includes('csaiAdRequestUrl(')
+                ? csaiHostDecls(file) + '\n' + extractFunction(file, 'csaiAdRequestUrl') + '\n'
+                  + 'const document = { location: { href: "https://www.twitch.tv/x" } };\n'
+                : '')
             + body + '\nreturn window.fetch;');
         const win = {};
         const hook = fn((f) => f, (k, v) => sent.push([k, v]), (t, tr) => csai.push([t, tr]),
@@ -2970,6 +2989,89 @@ function allFixtures() {
 // committed ... after 4 Source type(s) ad-laden". processM3U8 has no behavioural tests, so this
 // asserts the branch at source level, including the condition, which is what catches a mutation
 // to `if (false)`.
+// v68.5.46: the CSAI counter matched its ad host by substring, so any URL merely CONTAINING
+// edge.ads.twitch.tv counted as a client-side ad request -- and in vaft that both logged
+// "vaft never saw this ad" about a stranger's URL and armed the playlist capture. The blocking
+// decision beside it (shouldBlockVodAdRequest) had always parsed the host properly; only the
+// counter was guessing. Ported from rrro0orrr/TwitchAdSolutions, which fixed the same thing.
+function csaiHostMatching() {
+    console.log('--- CSAI ad host is matched exactly, not by substring ---');
+    const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
+                             'video-swap-new/video-swap-new-ublock-origin.js',
+                             'strip/strip.user.js']);
+
+    check('the host declarations a prelude needs are all present', () => {
+        for (const file of ALL) {
+            const n = csaiHostDecls(file).split('\n').filter((l) => l.trim()).length;
+            assert.strictEqual(n, 2,
+                file + ' has ' + n + ' CsaiAdHost* declarations, expected the pattern and its '
+                     + 'pre-filter hint. Every prelude in this suite is seeded from them, so a '
+                     + 'missing one surfaces as "not defined" across dozens of unrelated tests.');
+        }
+    });
+
+    check('no script matches the CSAI host by substring any more', () => {
+        for (const file of ALL) {
+            assert.ok(!read(file).includes("includes('edge.ads.twitch.tv')"),
+                file + " still tests the ad host with includes(). A URL containing the host is "
+                     + 'not a request TO it -- use csaiAdRequestUrl().');
+        }
+    });
+
+    for (const file of ALL) {
+        // The host pattern comes from the FILE, never a copy. Seeding it inline made every
+        // assertion below pass against a regex nobody ships: unanchoring the real one changed
+        // nothing here, which is exactly the drift this suite exists to prevent.
+        const scope = load([extractFunction(file, 'csaiAdRequestUrl')], ['csaiAdRequestUrl'],
+            QUIET + '\n' + csaiHostDecls(file)
+                  + '\nconst document = { location: { href: "https://www.twitch.tv/somechannel" } };');
+        const hit = (u) => scope.csaiAdRequestUrl(u) !== '';
+
+        check(file + ': counts a real ad request and nothing that merely mentions the host', () => {
+            const real = 'https://edge.ads.twitch.tv/v1/ads?bp=midroll&x=1';
+            assert.strictEqual(scope.csaiAdRequestUrl(real), real, 'a real request is not matched');
+            // The defect this replaces, in both directions it can be written.
+            assert.ok(!hit('https://example.com/track?r=edge.ads.twitch.tv'),
+                'a query parameter naming the host is counted as an ad request');
+            assert.ok(!hit('https://edge.ads.twitch.tv.evil.example/x'),
+                'a host with the ad host as a PREFIX is counted -- the regex is unanchored');
+            assert.ok(!hit('https://notedge.ads.twitch.tv/x'),
+                'a host ending in the ad host without a dot boundary is counted');
+            // A real subdomain still counts: the regex is a host family, matching the array
+            // shouldBlockVodAdRequest uses, not the fork's exact-equality version.
+            assert.ok(hit('https://a.edge.ads.twitch.tv/x'), 'a subdomain of the ad host is missed');
+            // The hint is a cheap pre-filter, so it must never reject something the parse would
+            // have accepted. Upper case is the case that catches a case-sensitive hint: the
+            // hostname lowercases to a match, but the raw URL contains no lowercase spelling.
+            assert.ok(hit('https://EDGE.ADS.TWITCH.TV/v1/ads'),
+                'an upper-case host is missed -- the pre-filter hint is not case-insensitive, so '
+              + 'it now rejects URLs the authoritative regex would accept');
+        });
+
+        check(file + ': normalises the shapes a caller can actually pass', () => {
+            assert.ok(hit(new URL('https://edge.ads.twitch.tv/v1/ads')), 'a URL object is missed');
+            // A real Request, not a {url} stand-in: the helper uses `instanceof Request`, the
+            // same idiom the fetch hook's own normalisation uses, so duck-typing would pass here
+            // and still miss in the browser. This is the undercount the typeof gate caused.
+            assert.ok(hit(new Request('https://edge.ads.twitch.tv/v1/ads')), 'a Request is missed');
+            for (const bad of ['', null, undefined, 42, {}, '::::', '/relative/path']) {
+                assert.strictEqual(scope.csaiAdRequestUrl(bad), '',
+                    'expected no match for ' + JSON.stringify(bad)
+                  + (bad === '/relative/path' ? ' (resolves against the Twitch page, not the ad host)' : ''));
+            }
+        });
+
+        check(file + ': the type test reads the normalised URL, not the raw argument', () => {
+            // Passing a Request used to leave csaiType computed from `url.includes`, which throws
+            // on a non-string. The branch must consume what the helper returned.
+            const src = read(file);
+            assert.ok(/const csaiUrl = csaiAdRequestUrl\(/.test(src), 'no csaiUrl binding');
+            assert.ok(/csaiType = csaiUrl\.includes\('bp=midroll'\)/.test(src),
+                'csaiType is still derived from the raw argument, which can be a Request');
+        });
+    }
+}
+
 function fastAutoplayLogAccuracy() {
     console.log('--- fast-autoplay reorder log names the right break ---');
     for (const file of VAFT) {
@@ -3453,7 +3555,14 @@ function ivsErrorHandling() {
 function vodAdBlocking() {
     console.log('--- replay (VOD) ad blocking ---');
     const src = read(VAFT[0]);
-    const hostsLine = src.split('\n').find((l) => l.includes('const VodAdRequestHosts ='));
+    // VodAdRequestHosts shares its first entry with the CSAI counter as of v68.5.46, so both
+    // declarations come across. Taking only one line used to throw ReferenceError out here --
+    // outside any check() -- which killed the suite with no summary rather than failing a test.
+    const declLines = src.split('\n').filter((l) => /const (VodAdRequestHosts|CsaiAdHost) =/.test(l));
+    assert.strictEqual(declLines.length, 2,
+        'expected the CsaiAdHost and VodAdRequestHosts declarations, found ' + declLines.length
+      + '. If the host list was restructured, update this prelude.');
+    const hostsLine = declLines.join('\n');
     const PRELUDE = 'let DisableVodAdBlock = false; let document = { location: { pathname: "/", href: "https://www.twitch.tv/" } };'
         + '\nconst logs = [];\nlet vodAdBlockCount = 0;\nconst console = { log: (m) => logs.push(m) };\n' + hostsLine
         + '\nfunction __setCtx(o) { if ("flag" in o) DisableVodAdBlock = o.flag; if ("path" in o) document.location = { pathname: o.path, href: "https://www.twitch.tv" + o.path }; }'
@@ -3851,6 +3960,7 @@ asyncChecks.then(() => {
     realFullTail();
     breakAnatomy();
     fastAutoplayLogAccuracy();
+    csaiHostMatching();
     allFixtures();
     workerBlobNoWindow();
     realMidroll();

@@ -45,7 +45,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.45/131, video-swap-new 1.98/66, strip 1.10/27, twitch-brave-fix 1.3.2. Testing: vaft 715.0.2/717, video-swap-new -/632.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.46/132, video-swap-new 1.99/67, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.3/718, video-swap-new -/632.
 
 ## localStorage Config
 
@@ -144,6 +144,16 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
   Note this does **not** make the script reload-free while hidden: the stall path reaches `doTwitchPlayerTask` independently and has no visibility gate. It cannot false-fire when hidden (`positionFrozen` needs both `state.position` and `currentTime` unchanged, and both keep advancing), so a hidden reload from there means a genuine stall.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (57 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
+
+## CSAI Ad-Host Matching
+
+**The ad host is matched on the parsed hostname, never as a substring** (v68.5.46, ported from `rrro0orrr/TwitchAdSolutions`). `csaiAdRequestUrl(url)` returns the normalised URL when the request goes to `edge.ads.twitch.tv` or a subdomain, and `''` otherwise; the CSAI counters in all seven scripts that have one go through it. Before that they tested `url.includes('edge.ads.twitch.tv')`, so `https://example.com/t?r=edge.ads.twitch.tv` counted as a client-side ad request — in vaft that printed `vaft never saw this ad` about a stranger's URL *and* armed the playlist capture. `shouldBlockVodAdRequest` in the same file had always parsed the host for the blocking decision; only the counter beside it was guessing, which is the same loose-match class the GQL section below describes.
+
+It returns the URL rather than a boolean on purpose: the `bp=midroll`/`bp=preroll` type test then runs on a string even when the caller passed a `Request` or a `URL`, which is what let the XHR hooks drop their `typeof url === 'string'` gate — an XHR opened with a `URL` object was a real CSAI request that went uncounted. Normalisation uses `instanceof URL`/`instanceof Request`, matching the fetch hook's own idiom rather than duck-typing `.url`, so a test must construct a real `Request`; a `{ url }` stand-in passes in Node and would still miss in a browser.
+
+`CsaiAdHost` is the first entry of `VodAdRequestHosts`, so there is one pattern for the host rather than two, and the VOD lookalike-domain test now guards the counter too.
+
+**A cheap necessary condition runs before the parse.** `CsaiAdHostHint` (`/edge\.ads\.twitch\.tv/i`) mirrors `gqlHostHint` a few lines below and `shouldBlockVodAdRequest`'s pathname test: the hostname can only end with the ad host if the URL contains it, so a miss is a definite miss. `new URL()` costs ~1.6µs against ~7ns for the test, and these hooks run on **every** fetch and every XHR open, so the first cut of this — parsing unconditionally — made the common case **229x** dearer for nothing. The hint is case-insensitive because `EDGE.ADS.TWITCH.TV` is a valid spelling whose hostname lowercases to a match, and a case-sensitive hint would reject a URL the authoritative regex accepts; a test asserts exactly that, since a pre-filter that narrows the match is worse than no pre-filter. **Seed any test prelude for this from the file** (`csaiHostDecls()`, which carries *every* `CsaiAdHost*` declaration — seeding only the pattern and not the hint left 62 assertions failing on `CsaiAdHostHint is not defined`, so a check asserts the count): the first cut of these tests declared the regex inline and every assertion passed with the shipped pattern unanchored. `video-swap-new-ublock-origin-testing.js` has no CSAI detection at all — it declares `loggedCsaiTypes` and never uses it — so it has no helper and the prelude seeding is conditional.
 
 ## GQL Request Matching
 

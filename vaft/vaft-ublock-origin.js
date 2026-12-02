@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 131;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 132;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -251,7 +251,25 @@ twitch-videoad.js text/javascript
     // page those requests are failed like a network block and the player falls through to the
     // video. Live pages are never touched: the cheap pathname test below runs first, and the URL
     // is only parsed once it passes. From PR #265 (qrospars).
-    const VodAdRequestHosts = [/(^|\.)edge\.ads\.twitch\.tv$/, /(^|\.)amazon-adsystem\.com$/];
+    const CsaiAdHost = /(^|\.)edge\.ads\.twitch\.tv$/;
+    const CsaiAdHostHint = /edge\.ads\.twitch\.tv/i;// Pre-filter for csaiAdRequestUrl; see there.
+    const VodAdRequestHosts = [CsaiAdHost, /(^|\.)amazon-adsystem\.com$/];
+    // Host-exact, never a substring: a URL merely containing the host is not an ad request.
+    // Returns the normalised URL so the bp= test runs on a string for a Request or a URL too.
+    function csaiAdRequestUrl(url) {
+        let raw = '';
+        if (typeof url === 'string') { raw = url; }
+        else if (typeof URL !== 'undefined' && url instanceof URL) { raw = url.href; }
+        else if (typeof Request !== 'undefined' && url instanceof Request) { raw = url.url; }
+        // Cheap necessary condition before the parse (cf. gqlHostHint): the hostname can only
+        // end with the ad host if the URL contains it. new URL() is ~229x dearer than this test
+        // and the hook runs on every fetch. Case-insensitive: EDGE.ADS.TWITCH.TV is valid.
+        if (!raw || !CsaiAdHostHint.test(raw)) { return ''; }
+        try {
+            const parsed = new URL(raw, document.location.href);
+            return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
+        } catch { return ''; }
+    }
     let csaiCaptureArmedAt = 0;// Rate limit for the CSAI capture arm (see countCsaiRequest)
     let vodAdBlockCount = 0;
     // Twitch is a single-page app, so the page type is checked per request, not at load.
@@ -3850,8 +3868,9 @@ twitch-videoad.js text/javascript
                         }
                     }
                 }
-                if (requestUrl.includes('edge.ads.twitch.tv')) {
-                    const csaiType = requestUrl.includes('bp=midroll') ? 'midroll' : requestUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
+                const csaiUrl = csaiAdRequestUrl(requestUrl);
+                if (csaiUrl) {
+                    const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     countCsaiRequest(csaiType, 'fetch');
                 }
             }
@@ -4100,8 +4119,9 @@ twitch-videoad.js text/javascript
     hookFetch();
     const realXHROpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
-        if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
-            const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+        const csaiUrl = csaiAdRequestUrl(url);
+        if (csaiUrl) {
+            const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
             countCsaiRequest(csaiType, 'xhr');
         }
         // Also after the counter. `arguments` is unlinked from the named params under 'use strict',
