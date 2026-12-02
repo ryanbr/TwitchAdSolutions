@@ -2992,13 +2992,19 @@ function fastAutoplayLogAccuracy() {
     }
 
     check('the discriminator is cleared at break teardown, or it would latch', () => {
-        const src = read(VAFT[0]);
-        const clear = src.indexOf('if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();');
-        assert.ok(clear !== -1, 'LoggedBackupAdsByType is no longer cleared at all');
-        const reset = src.indexOf('streamInfo.LoggedFastAutoplayThisBreak = false;');
-        assert.ok(reset !== -1 && Math.abs(reset - clear) < 4000,
-            'the clear and the once-per-break log reset are no longer in the same teardown block, '
-          + 'so the two can disagree about when a break ended');
+        // Counted in LINES, not character offsets: an offset window has to be guessed at and
+        // silently widens as the file grows, which is how a proximity check stops checking.
+        const lines = read(VAFT[0]).split('\n');
+        const lineOf = (needle) => lines.findIndex((l) => l.includes(needle)) + 1;
+        const clear = lineOf('if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();');
+        const reset = lineOf('streamInfo.LoggedFastAutoplayThisBreak = false;');
+        assert.ok(clear > 0, 'LoggedBackupAdsByType is no longer cleared at all, so the '
+                           + 'this-break discriminator would latch after the first exhaustion');
+        assert.ok(reset > 0, 'the once-per-break log flag is no longer reset');
+        assert.ok(Math.abs(reset - clear) <= 40,
+            'the LoggedBackupAdsByType clear (line ' + clear + ') and the once-per-break log reset '
+          + '(line ' + reset + ') are no longer in the same teardown block, so the two can '
+          + 'disagree about when a break ended and the log can name the wrong one again');
     });
 }
 

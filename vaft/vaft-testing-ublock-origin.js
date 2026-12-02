@@ -1973,14 +1973,9 @@ twitch-videoad.js text/javascript
                         playerTypesToTry.unshift('autoplay');
                         if (!streamInfo.LoggedFastAutoplayThisBreak) {
                             streamInfo.LoggedFastAutoplayThisBreak = true;
-                            // LastBreakUsedEscapeHatch is set at the autoplay commit and read at
-                            // the next backup-search entry, which on a long break is the SAME
-                            // break — a field log (channel warn, v129, 76.6s CSAI-only break)
-                            // shows this line directly after 'Autoplay backup committed ... after
-                            // 4 Source type(s) ad-laden'. Reordering is right either way; saying
-                            // "prior break" when it was this one is the log stating more than it
-                            // knows. LoggedBackupAdsByType is cleared at break teardown, so a
-                            // non-empty set of 4 means the exhaustion happened this break.
+                            // LastBreakUsedEscapeHatch survives the teardown, so on a long break
+                            // it is read in the same break that set it. LoggedBackupAdsByType is
+                            // cleared at teardown, so a set of 4 means exhaustion happened here.
                             const exhaustedThisBreak = (streamInfo.LoggedBackupAdsByType?.size || 0) >= 4;
                             console.log('[AD DEBUG] Fast-autoplay first-try — '
                                 + (exhaustedThisBreak
