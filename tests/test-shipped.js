@@ -3219,6 +3219,44 @@ function lowResLineScan() {
             assert.strictEqual(scan(crlf, 'https://x/a.m3u8'), '#EXT-X-STREAM-INF:BANDWIDTH=3',
                 'CRLF playlists never matched: \\r is a line terminator to both . and ^');
         });
+
+        // video-swap-new 1.101. A variant without RESOLUTION is never put in streamInfo.Urls, so
+        // the HEVC merge loop handed undefined to getStreamUrlForResolution, which threw on
+        // .Resolution. The catch swallowed it and the clean backup was still served, but storing
+        // BackupEncodings was skipped, so every ad-laden poll redid the full search. Driven through the shipped
+        // setStreamInfoUrls on a real master, with a synthetic audio_only variant appended (no
+        // captured master carries one yet).
+        check(file + ': a variant without RESOLUTION is skipped, not thrown on', () => {
+            const scope = load([extractFunction(file, 'parseAttributes'),
+                                extractFunction(file, 'setStreamInfoUrls'),
+                                extractFunction(file, 'getStreamUrlForResolution')],
+                               ['setStreamInfoUrls', 'getStreamUrlForResolution'],
+                               QUIET + '\nconst StreamInfosByUrl = {};');
+            for (const bad of [undefined, null, {}, { Resolution: undefined }]) {
+                assert.strictEqual(scope.getStreamUrlForResolution(fx.master, bad), null,
+                    'expected null for ' + JSON.stringify(bad));
+            }
+            const audio = 'https://cdn.invalid/audio_only.m3u8';
+            const master = fx.master.replace(/\s*$/, '')
+                + '\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS="mp4a.40.2",VIDEO="audio_only"\n' + audio + '\n';
+            const si = { Urls: new Map() };
+            scope.setStreamInfoUrls(si, master);
+            assert.ok(!si.Urls.has(audio), 'test premise: a resolution-less variant is not in Urls');
+            // The merge loop's own shape: every STREAM-INF line, looked up through Urls.
+            const lines = master.split(/\r?\n/);
+            const scan = scanner(file);
+            let video = 0, skipped = 0;
+            for (let j = 0; j < lines.length - 1; j++) {
+                if (!lines[j].startsWith('#EXT-X-STREAM-INF')) { continue; }
+                const lowResUrl = scope.getStreamUrlForResolution(master, si.Urls.get(lines[j + 1].trimEnd()));
+                if (lowResUrl === null) { skipped++; assert.strictEqual(scan(master, lowResUrl), null); continue; }
+                video++;
+                assert.ok(master.includes(lowResUrl), 'resolved to a URL outside the master');
+                assert.ok(/RESOLUTION=/.test(scan(master, lowResUrl)), 'video variant lost its STREAM-INF');
+            }
+            assert.strictEqual(skipped, 1, 'exactly the audio_only variant is skipped');
+            assert.ok(video >= 2, 'the real video variants still resolve, got ' + video);
+        });
     }
 }
 

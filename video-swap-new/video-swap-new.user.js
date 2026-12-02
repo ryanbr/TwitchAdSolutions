@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.100
+// @version      1.101
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 68;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 69;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1253,6 +1253,17 @@
         return lines.join('\n');
     }
     function getStreamUrlForResolution(encodingsM3u8, resolutionInfo) {
+        // A variant without RESOLUTION (an audio_only rendition, say) is never added to
+        // streamInfo.Urls, so the HEVC merge loop passes undefined here for it. Reading
+        // .Resolution then threw inside the search loop. The clean backup was still served --
+        // result and status are set before the merge, so the catch is followed by a break -- but
+        // the throw skipped storing BackupEncodings, so the cached-backup shortcut never engaged:
+        // every ad-laden poll repeated the full token + usher search and logged the error again.
+        // Returning null makes the merge skip that variant (lowResInf stays null) and the fetch
+        // callers reject a null URL inside their own catch. No captured master has such a
+        // variant yet -- all seven carry RESOLUTION on every one -- so this is latent, not live.
+        // Gap found in rrro0orrr/TwitchAdSolutions b5b7139, which guards the merge call site only.
+        if (!resolutionInfo || typeof resolutionInfo.Resolution !== 'string') { return null; }
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
         let matchedResolutionUrl = null;
