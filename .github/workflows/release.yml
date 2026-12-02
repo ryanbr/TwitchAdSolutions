@@ -60,11 +60,22 @@ jobs:
         git push origin master
         git push origin "v${{ steps.version.outputs.version }}"
 
+    # The release body is the newest CHANGELOG section only. The whole file passed 125,000
+    # characters (GitHub's release-body limit) in December 2026, and this step runs AFTER the
+    # version commit and tag are pushed, so an oversized body left a tag with no release.
+    - name: Extract release notes
+      run: |
+        awk '/^## /{n++} n==1' CHANGELOG.md > RELEASE_NOTES.md
+        test -s RELEASE_NOTES.md
+        SIZE=$(wc -c < RELEASE_NOTES.md)
+        echo "release notes: $SIZE bytes"
+        test "$SIZE" -lt 120000
+
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
         tag_name: "v${{ steps.version.outputs.version }}"
         name: "Release v${{ steps.version.outputs.version }}"
-        body_path: CHANGELOG.md
+        body_path: RELEASE_NOTES.md
         draft: false
         prerelease: false
