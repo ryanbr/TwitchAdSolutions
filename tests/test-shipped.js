@@ -1379,6 +1379,39 @@ function playlistCapture() {
         }
     });
 
+    // v68.5.50. The twitch-assignment DATERANGE's ID is a bare 32-hex value per serving
+    // assignment; it reached the first complete committed capture and was removed by hand.
+    // Synthetic hex only -- never a value from a real capture. Run on every vaft file, since
+    // the rule is a copied line rather than a shared function.
+    check('redact: a bare 32-hex DATERANGE ID is removed in any attribute order, other IDs kept', () => {
+        const hex = '0123456789abcdef0123456789abcdef';
+        const commercial = 'fedcba9876543210fedcba9876543210';
+        const lines = [
+            '#EXT-X-DATERANGE:ID="' + hex + '",CLASS="twitch-assignment",START-DATE="2026-01-01T00:00:00.000Z",END-ON-NEXT=YES,X-TV-TWITCH-SERVING-ID="s",X-TV-TWITCH-NODE="node_a",X-TV-TWITCH-CLUSTER="cluster_a"',
+            // CLASS first: the order Twitch does not use today, and the one a CLASS-keyed rule would miss.
+            '#EXT-X-DATERANGE:CLASS="twitch-assignment",ID="' + hex.toUpperCase() + '",START-DATE="2026-01-01T00:00:00.000Z"',
+            '#EXT-X-DATERANGE:ID="stitched-ad-1-2",CLASS="twitch-stitched-ad",X-TV-TWITCH-AD-COMMERCIAL-ID="' + commercial + '",X-TTV-MAF-AD-COMMERCIAL-ID="' + commercial + '",X-TV-TWITCH-AD-AF-ICR-AD-ID="' + commercial + '"',
+            '#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="' + commercial + '",NAME="1080p60"',
+            // Real master attributes, both preceded by '-': STABLE-VARIANT-ID on every variant, BROADCAST-ID in the old INFO line.
+            '#EXT-X-STREAM-INF:BANDWIDTH=1,STABLE-VARIANT-ID="' + commercial + '"',
+            '#EXT-X-TWITCH-INFO:BROADCAST-ID="' + commercial + '"',
+        ];
+        for (const file of VAFT) {
+            const r = load([extractFunction(file, 'redactPlaylistForCapture')],
+                           ['redactPlaylistForCapture'], QUIET).redactPlaylistForCapture;
+            const out = r(lines.join('\n'));
+            assert.ok(!out.toLowerCase().includes(hex), file + ': an assignment ID survived');
+            assert.strictEqual((out.match(/[:,]ID="REDACTED"/g) || []).length, 2, file + ': expected both orders redacted');
+            for (const keep of ['X-TV-TWITCH-NODE="node_a"', 'X-TV-TWITCH-CLUSTER="cluster_a"', 'ID="stitched-ad-1-2"',
+                                'X-TV-TWITCH-AD-COMMERCIAL-ID="' + commercial + '"', 'X-TTV-MAF-AD-COMMERCIAL-ID="' + commercial + '"',
+                                'AF-ICR-AD-ID="' + commercial + '"', 'GROUP-ID="' + commercial + '"',
+                                'STABLE-VARIANT-ID="' + commercial + '"', 'BROADCAST-ID="' + commercial + '"']) {
+                assert.ok(out.includes(keep), file + ': redaction removed a neighbour: ' + keep);
+            }
+            assert.strictEqual(r(out), out, file + ': not idempotent');
+        }
+    });
+
     // Every committed fixture must already be what the shipped rules produce. The idempotence
     // check further down ran on the preroll alone, which carries neither ADVERIFICATIONS nor a
     // maf-ad DATERANGE, so it could not notice that midroll-fulltail had been committed with
