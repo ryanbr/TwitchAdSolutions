@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.58
+// @version      68.5.59
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 144;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 145;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -114,6 +114,7 @@
         scope.PreferLowQualityBackup = true;// Hybrid safety net for SSAI-heavy breaks: sticky escape hatch (fires after ~8s stuck in all-stripped state) + autoplay (360p) as last-resort backup when all Source types are ad-laden. Default on; set twitchAdSolutions_preferLowQualityBackup=false to disable.
         scope.FastAutoplayFirstTry = true;// When the prior break committed autoplay-via-escape-hatch, prepend autoplay (360p) to position 0 of playerTypesToTry on the next break — autoplay wins on first probe (~340ms) instead of cycling through 4 Source types (~1.5-2s). Auto-resets when a Source-tier type wins (channel recovered), so quality returns to full automatically if Twitch ever brings back non-ad-laden Source backups. Default on as of v67.1.0 — field data (project_all_channels_csai_only_marked) confirms every observed channel exhausts Source-tier on every break. Opt-out via localStorage twitchAdSolutions_fastAutoplayFirstTry=false.
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
+        scope.LiveMarkerBreakEnd = false;// Opt-in (twitchAdSolutions_liveMarkerBreakEnd=true): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup) — observed correlation in field + TTV-AB maintainer hypothesis. Spoof-accepted (no GQL rejection) does NOT prove not-fingerprinted; Twitch can 200-OK while using the beacon pattern as silent detection input. Opt in by setting twitchAdSolutions_disableAdSpoofing=false to re-enable the GQL ad-tracking beacons (video_ad_impression, video_ad_quartile_complete x 4, video_ad_pod_complete).
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
@@ -242,6 +243,7 @@
             AdPodEndAt: 0,// Pod start + X-TV-TWITCH-AD-POD-FILLED-DURATION: the whole pod's declared end
             AdLiveResumeAt: 0,// When the primary playlist marked itself live again after the stitched ads (playlist time)
             AdPollsAfterLiveResume: 0,// Ad-marked polls seen after that marker, i.e. still treated as the break
+            LiveMarkerCleanPolls: 0,// Consecutive marker-carrying polls counted as clean by LiveMarkerBreakEnd (0 = not in such a run)
             AdSegmentsSeenThisBreak: false,// The playlist carried a non-live (ad) segment this break: SSAI, whether stripped or served from a backup
         };
     }
@@ -460,6 +462,7 @@
                     ${parseAttributes.toString()}
                     ${getWasmWorkerJs.toString()}
                     ${getDeclaredAdWindow.toString()}
+                    ${getLiveMarkerAdOver.toString()}
                     ${getPlaylistEdgeMs.toString()}
                     ${redactPlaylistForCapture.toString()}
                     ${capturePostPoll.toString()}
@@ -483,6 +486,7 @@
                     FastAutoplayFirstTry = ${FastAutoplayFirstTry};
                     BackupSwapFirst = ${BackupSwapFirst};
                     DisableAdSpoofing = ${DisableAdSpoofing};
+                    LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};
                     CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};
                     GQLDeviceID = ${GQLDeviceID ? JSON.stringify(GQLDeviceID) : null};
@@ -1063,6 +1067,24 @@
     // clock. And deliberately not Date.now(): this file already carries getServerTimeFromM3u8
     // because client and server clocks disagree, so a measurement that mixes them is worthless.
     // Serialized into the worker blob — no outer-scope references.
+    // Whether the playlist itself proves its stitched ads are over: Twitch's twitch-stream-source
+    // "live" DATERANGE starts after the last ad (getDeclaredAdWindow returns 0 for it once a later ad
+    // is announced), and at least minTrailingLive live segments follow the held ad block, so a player
+    // handed this playlist starts in live content rather than inside the ad. Twitch holds the ad
+    // block in the window for ~15 polls after that marker; this is what lets a break end on it.
+    function getLiveMarkerAdOver(textStr, minTrailingLive) {
+        const liveResumeMs = getDeclaredAdWindow(textStr).liveResumeMs || 0;
+        let trailingLive = 0;
+        if (liveResumeMs > 0) {
+            const lines = textStr.split('\n');
+            for (let i = lines.length - 1; i >= 0; i--) {
+                if (!lines[i].startsWith('#EXTINF')) continue;
+                if (!lines[i].includes(',live')) break;
+                trailingLive++;
+            }
+        }
+        return { over: liveResumeMs > 0 && trailingLive >= minTrailingLive, liveResumeMs: liveResumeMs, trailingLive: trailingLive };
+    }
     function getPlaylistEdgeMs(textStr) {
         if (typeof textStr !== 'string') { return 0; }
         const all = textStr.match(/#EXT-X-PROGRAM-DATE-TIME:(\S+)/g);
@@ -1881,7 +1903,38 @@
                 }
             }
         }
-        const haveAdTags = hasAdTags(textStr) || SimulatedAdsDepth > 0;
+        const rawAdTags = hasAdTags(textStr) || SimulatedAdsDepth > 0;
+        let haveAdTags = rawAdTags;
+        // LiveMarkerBreakEnd (opt-in): once Twitch marks the playlist live again after the last ad
+        // and live content follows the held ad block, the markers that remain are leftovers, so
+        // the poll counts as clean and the usual 3-clean-poll rule ends the break. The same test
+        // keeps those leftovers from opening a second break after it ends; a genuinely new ad
+        // clears the live marker (see getLiveMarkerAdOver) and is detected as usual.
+        if (rawAdTags && LiveMarkerBreakEnd && SimulatedAdsDepth === 0) {
+            const adOver = getLiveMarkerAdOver(textStr, 4);
+            if (adOver.over) {
+                haveAdTags = false;
+                // The held ad segments are still in the playlist the player now gets. Nothing was
+                // stripped on the backup path, so none of them are cached: cache them, and the
+                // fetch hook serves blank video for any the player asks for.
+                const heldLines = textStr.split('\n');
+                for (let hi = 0; hi < heldLines.length - 1; hi++) {
+                    if (heldLines[hi].startsWith('#EXTINF') && !heldLines[hi].includes(',live')) {
+                        AdSegmentCache.set(heldLines[hi + 1].trim(), Date.now());
+                    }
+                }
+                streamInfo.LiveMarkerCleanPolls++;
+                if (streamInfo.LiveMarkerCleanPolls === 1) {
+                    console.log('[AD DEBUG] Playlist marked live after the last ad, ' + adOver.trailingLive + ' live segments behind the held ad block — counting its leftover ad markers as clean (LiveMarkerBreakEnd)');
+                }
+            }
+        }
+        if (!haveAdTags && streamInfo.LiveMarkerCleanPolls > 0 && haveAdTags === rawAdTags) {
+            console.log('[AD DEBUG] Leftover ad markers gone after ' + streamInfo.LiveMarkerCleanPolls + ' poll(s) counted as clean by LiveMarkerBreakEnd');
+            streamInfo.LiveMarkerCleanPolls = 0;
+        } else if (haveAdTags) {
+            streamInfo.LiveMarkerCleanPolls = 0;
+        }
         // Cache the clean main stream m3u8 for all-stripped recovery fallback.
         // Updated during non-ad polls (outside of any ad break), so by the time an ad
         // break starts, streamInfo.LastCleanNativeM3U8 holds a snapshot ~1-2 seconds old
@@ -1890,7 +1943,9 @@
         // RecoverySegments array — typically gives the player 4-6 live segments of
         // content to chew on vs the 1-2 cached individual segments.
         // Mirrors TTV-AB src/modules/processor.ts:733-736.
-        if (!haveAdTags && !streamInfo.IsShowingAd && textStr.indexOf('#EXTINF') !== -1) {
+        // rawAdTags, not haveAdTags: a poll LiveMarkerBreakEnd counts as clean still holds ad
+        // segments, and this snapshot is what the recovery path replays.
+        if (!rawAdTags && !streamInfo.IsShowingAd && textStr.indexOf('#EXTINF') !== -1) {
             streamInfo.LastCleanNativeM3U8 = textStr;
             streamInfo.LastCleanNativePlaylistAt = Date.now();
         }
@@ -4418,6 +4473,13 @@
         if (lsDisableAdSpoofing === 'false') {
             DisableAdSpoofing = false;
             console.log('[AD DEBUG] AdSpoofing enabled via localStorage opt-in — firing GQL ad-tracking beacons on ad detect');
+        }
+        const lsLiveMarkerBreakEnd = localStorage.getItem('twitchAdSolutions_liveMarkerBreakEnd');
+        if (lsLiveMarkerBreakEnd === 'true') {
+            LiveMarkerBreakEnd = true;
+            console.log('[AD DEBUG] LiveMarkerBreakEnd ENABLED via localStorage — a break ends ~3 polls after Twitch marks the playlist live again, not after its held ad markers age out');
+        } else if (lsLiveMarkerBreakEnd !== null) {
+            console.log('[AD DEBUG] twitchAdSolutions_liveMarkerBreakEnd is set to ' + JSON.stringify(lsLiveMarkerBreakEnd) + ' — stays OFF; it must be the exact string true');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {
