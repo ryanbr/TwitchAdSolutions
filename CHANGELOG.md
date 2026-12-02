@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixed
+- **vaft 68.5.58 — a break served from a backup is no longer logged as "CSAI-only".** After a break with nothing stripped, vaft printed `CSAI-only ad break (stripped 0)`. With `BackupSwapFirst`, the default, an ordinary server-side (SSAI) break is served from a backup and strips nothing, so nearly every break was labelled client-side. A field log of a stitched 6s ad, whose playlist carried four ad segments, read that way. The line now says what the playlist carried and, separately, whether a backup was committed, each from its own evidence: `Ad break with ad segments in the playlist (stripped 0; served from backup)` for that log, and `Ad break with no ad segments in the playlist (stripped 0; any ad was client-side)` for the CSAI fast path. Ad segments alone never claim a backup. Log text only; reload behaviour is unchanged. Tested by running the shipped no-strip branch in all four combinations and the shipped per-poll flag over a committed fixture: the marker poll, which carries the ad only as prefetch hints, does not set it, and the ad segments do. Mutation-checked.
+
 ## v68.5.57 (2026-12-03)
 
 Versions: vaft 68.5.57 (internal 143), vaft testing 715.0.14 (729); video-swap-new 1.103 (71), video-swap-new uBlock testing 636; strip 1.13 (30); twitch-brave-fix 1.3.3. Covers everything since v68.5.43.

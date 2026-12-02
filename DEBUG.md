@@ -35,13 +35,14 @@
 
 If you don't see `vaft v<number> loading`, the script isn't running. Check your userscript manager or uBO resource override.
 
-### Normal Ad Break (CSAI-only, most common)
+### Normal Ad Break (served from a backup, most common)
 
 ```
 [AD DEBUG] Ad detected — type: midroll, channel: <channel>, signifiers: stitched, stitched-ad, X-TV-TWITCH-AD
 Blocking midroll ads (embed) — backup found in 137ms
 Finished blocking ads — stripped 0 ad segments
-[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup without player action
+[AD DEBUG] Ad break with ad segments in the playlist (stripped 0; served from backup) — clearing backup, reload follows (backup was committed)
+[AD DEBUG] End-of-break reload: embed — flushing MediaSource to prevent A/V desync accumulation
 ```
 
 This is the ideal case. No reload, no drift correction, no disruption.
@@ -67,7 +68,7 @@ Real ad segments were removed. Player reloads after the ad break and catches up 
 [AD DEBUG] Ad detected — type: midroll, channel: <channel>, signifiers: stitched, stitched-ad, X-TV-TWITCH-AD
 [AD DEBUG] CSAI fast path — all segments live, skipping backup search
 Finished blocking ads — stripped 0 ad segments
-[AD DEBUG] CSAI-only ad break (stripped 0) — clearing backup without player action
+[AD DEBUG] Ad break with no ad segments in the playlist (stripped 0; any ad was client-side) — clearing backup without player action
 ```
 
 Best case — no backup stream switch, no rebuffer gap. The main stream plays uninterrupted.
