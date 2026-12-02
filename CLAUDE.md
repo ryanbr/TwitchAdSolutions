@@ -22,6 +22,7 @@ Worth knowing why the v68.5.34 break was invisible: both new helpers *had* behav
 
 - Declare variables in `declareOptions()` (also serialized) or in the inline blob template literal
 - To pass window-scope values to the worker, inject after `declareOptions(self)`: e.g. `ReloadPlayerAfterAd = ${ReloadPlayerAfterAd};`
+- A **string** injected that way must go through `JSON.stringify` (`ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};`), never hand-written quotes: one `'`, `\` or line break in the value breaks the whole blob, and the player type is user-typed. A test round-trips hostile values through every file's injection lines and fails on the old `'${x}'` form (v68.5.57 / 1.103).
 - Regex hoisting or referencing outer-scope variables from these functions causes `ReferenceError`
 
 ## Files
@@ -49,7 +50,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.56/142, video-swap-new 1.102/70, strip 1.12/29, twitch-brave-fix 1.3.2. Testing: vaft 715.0.13/728, video-swap-new -/635. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.57/143, video-swap-new 1.103/71, strip 1.12/29, twitch-brave-fix 1.3.2. Testing: vaft 715.0.14/729, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 

@@ -3648,6 +3648,54 @@ function liveResumeMarker() {
     }
 }
 
+// The worker blob is a template literal, and a few main-scope values are pasted into it as
+// source text. They used to be wrapped in hand-written single quotes, so a quote, backslash or
+// line break in a value (a custom twitchAdSolutions_playerType, say) made the blob fail to parse
+// and the worker never started. v68.5.57 / 1.103 quote them with JSON.stringify. These tests
+// slice the shipped injection lines out of each file, render them with hostile values, and run
+// the result.
+function workerInjectionQuoting() {
+    console.log('--- values injected into the worker blob are quoted safely ---');
+    const nasty = 'a\'b"c\\d\ne${x} `f';
+    const block = (src) => {
+        const lines = src.split('\n');
+        const start = lines.findIndex((l) => /^ +(ForceAccessTokenPlayerType|OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) = '?\$\{/.test(l));
+        assert.ok(start > 0, 'player-type injection line not found');
+        const out = [];
+        for (let i = start; i < lines.length && /^ +\w+ = '?\$\{.*\}'?;$/.test(lines[i]); i++) { out.push(lines[i].trim()); }
+        return out;
+    };
+    const render = (lines, values) => {
+        const names = lines.map((l) => l.split(' = ')[0]);
+        const text = new Function(...names, 'return `' + lines.join('\n') + '`;')(...names.map((n) => values[n]));
+        return new Function('let ' + names.join(', ') + ';\n' + text + '\nreturn {' + names.join(', ') + '};')();
+    };
+    for (const file of VAFT.concat(VSN)) {
+        check(file + ': every injected value survives quotes, backslashes and line breaks', () => {
+            const lines = block(read(file));
+            assert.strictEqual(lines.length, file.startsWith('vaft') ? 6 : 4, 'unexpected injection lines: ' + lines.join(' | '));
+            const values = {};
+            for (const l of lines) { values[l.split(' = ')[0]] = nasty; }
+            assert.deepStrictEqual(render(lines, values), values);
+        });
+        check(file + ': unset header values keep their null/undefined defaults', () => {
+            const lines = block(read(file));
+            const values = {};
+            for (const l of lines) { const n = l.split(' = ')[0]; values[n] = /PLAYER_TYPE|PlayerType/.test(n) ? 'popout' : ''; }
+            const got = render(lines, values);
+            for (const l of lines) {
+                const n = l.split(' = ')[0];
+                if (/PLAYER_TYPE|PlayerType/.test(n)) { assert.strictEqual(got[n], 'popout'); continue; }
+                assert.strictEqual(got[n], n === 'AuthorizationHeader' ? undefined : null, n);
+            }
+        });
+        check(file + ': no hand-quoted value is pasted into source text', () => {
+            const src = read(file);
+            assert.ok(!/"'" \+ \w+ \+ "'"/.test(src) && !/= '\$\{\w+\}';/.test(src), 'a hand-quoted injection is back');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4804,6 +4852,7 @@ asyncChecks.then(() => {
     restoreOriginalMaster();
     removedSoftReloadOption();
     liveResumeMarker();
+    workerInjectionQuoting();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
