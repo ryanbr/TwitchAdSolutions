@@ -45,7 +45,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.46/132, video-swap-new 1.99/67, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.3/718, video-swap-new -/632.
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.46/132, video-swap-new 1.100/68, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.3/718, video-swap-new -/633. (`1.100` follows `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -144,6 +144,25 @@ Two things deliberately did **not** change. `EXT-X-CUE-OUT` has also never fired
   Note this does **not** make the script reload-free while hidden: the stall path reaches `doTwitchPlayerTask` independently and has no visibility gate. It cannot false-fire when hidden (`positionFrozen` needs both `state.position` and `currentTime` unchanged, and both keep advancing), so a hidden reload from there means a genuine stall.
 - **Stale player ref** — `playerForMonitoringBuffering = null` on reload to force re-acquisition.
 - **StreamInfo factory** — `createStreamInfo()` declares all fields up-front (57 fields vaft, 35 fields video-swap-new; `tests/test-shipped.js` asserts these counts, so a new field means updating this line). Serialized into worker blob.
+
+## Never Build a RegExp From Playlist Data
+
+video-swap-new's HEVC→AVC merge found a variant's `#EXT-X-STREAM-INF` line with ``new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`` — a URL from the remote master interpolated raw. Replaced with a line scan in v1.100 — which is also **8.6x faster** (520ns against 4461ns on the real master, since building a RegExp per variant is the expensive part). Four things were wrong, each checked against the old form:
+
+| input | old | new |
+|---|---|---|
+| URL containing `(` | **threw `SyntaxError`** out of the worker | finds the line |
+| `?s=1+2` in the query | `null` — `+`/`?` are metacharacters | finds the line |
+| `lowResUrl` undefined | matched the literal text `undefined` and returned **some other variant's line** | `null` |
+| CRLF playlist | `''` — `\r` terminates lines for both `.` and `^` | finds the line |
+
+On the one real master in `tests/fixtures/`, old and new agree on 2 of 2 URLs, so nothing changes for input Twitch actually sends. The throw is the serious one: `onFoundAd` runs **inside the worker blob**, so a `SyntaxError` there means no playlist and Twitch error #2000 — the v68.5.34 failure by another route.
+
+The block is **inlined rather than factored into a helper** because `onFoundAd` is serialized into the blob, so a helper would have needed registering in the blob's toString list: the other half of the same trap. That leaves no function to extract, so the test slices the block's own source out by brace depth and evaluates it — a reimplementation in the test would be a copy, and a copy cannot catch the shipped code regressing.
+
+A test fails the build on any `new RegExp(` whose argument is a template literal containing `${`. Note `vaft.user.js`'s `new RegExp('(^|,)' + key + ...)` is deliberately **not** caught: its `key` is one of the literals `'AUDIO'`/`'VIDEO'`/`'SUBTITLES'` and its `value` is escaped for the string context, so concatenation there is safe. The guard targets interpolation, which is how remote data gets in.
+
+Keep comments clear of the literal token `${fn.toString()}`: the blob-evaluation test scans the scripts for that pattern to build its function list, and a comment containing it made the suite look for a function called `fn`.
 
 ## CSAI Ad-Host Matching
 
@@ -277,6 +296,7 @@ Byte-identical parity is **not** an invariant for pre-existing functions: the uB
 
 **Verify that a test can fail.** Three separate harness defects in one session each reported success while checking nothing, so treat a green suite as a claim to be tested:
 - **`check()` is synchronous.** An `async` test body returns a promise, its assertion failures surface as unhandled rejections, and the test passes unconditionally — 56 assertions did exactly that. `check()` now throws if a body returns a promise, so this fails loudly instead.
+- **Anything that can throw belongs inside `check()`.** A `read()`, an `assert`, a `load()` or a `new Function()` at the top of a test function throws *outside* the harness, so the process dies with no summary instead of failing one test — which reads as a crash rather than a regression. This has bitten three times: the CLI guard below, a prelude built from one source line that later referenced a second (`ReferenceError`), and a source-slicing helper called at loop top. The fix is always to move the call inside the body, and the check is to break the thing deliberately and confirm the suite still prints its totals.
 - **A mutation script must assert its own patch applied.** Two mutation runs silently matched nothing (shell escaping once, a string that appears twice the other time) and reported "nothing caught", which reads identically to "the code is fine". Count the matches and exit non-zero on anything but 1.
 - **An uncaught mutation means the test is too weak, not that the code is right.** Replacing a branch condition with `false` slipped past assertions that checked the branch's *contents* and ordering; asserting the condition text itself caught it.
 

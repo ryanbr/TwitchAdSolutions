@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.99
+// @version      1.100
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 67;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 68;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -585,7 +585,26 @@
                                             if (normalLines[j].startsWith('#EXT-X-STREAM-INF')) {
                                                 const resSettings = parseAttributes(normalLines[j].substring(normalLines[j].indexOf(':') + 1));
                                                 const lowResUrl = getStreamUrlForResolution(encodingsM3u8, streamInfo.Urls.get(normalLines[j + 1].trimEnd()));
-                                                const lowResInf = encodingsM3u8.match(new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm'))?.[0];
+                                                // The line immediately before the one referencing lowResUrl. This was
+                                                // a RegExp built by interpolating lowResUrl, which comes from the remote
+                                                // master playlist: a variant URL's '.', '?' and '+' are metacharacters,
+                                                // so the match was only accidentally right, and a '(' would have thrown
+                                                // SyntaxError out of the worker — no playlist, Twitch error #2000, the
+                                                // v68.5.34 failure. Scanned rather than escaped because onFoundAd is
+                                                // serialized into the worker blob, so a helper would need registering in
+                                                // the blob's own toString list, which is the other half of the same trap.
+                                                // The scan also fixes CRLF playlists: with \r\n, '^.*(?=\n' could never
+                                                // match, because \r is a line terminator to '.' and to '^' alike.
+                                                let lowResInf = null;
+                                                if (typeof lowResUrl === 'string' && lowResUrl) {
+                                                    const encodingsLines = encodingsM3u8.split(/\r?\n/);
+                                                    for (let k = 1; k < encodingsLines.length; k++) {
+                                                        if (encodingsLines[k].includes(lowResUrl)) {
+                                                            lowResInf = encodingsLines[k - 1];
+                                                            break;
+                                                        }
+                                                    }
+                                                }
                                                 if (!lowResInf) continue;
                                                 const lowResSettings = parseAttributes(lowResInf.substring(lowResInf.indexOf(':') + 1));
                                                 const codecsKey = 'CODECS';

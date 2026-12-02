@@ -2994,6 +2994,83 @@ function allFixtures() {
 // "vaft never saw this ad" about a stranger's URL and armed the playlist capture. The blocking
 // decision beside it (shouldBlockVodAdRequest) had always parsed the host properly; only the
 // counter was guessing. Ported from rrro0orrr/TwitchAdSolutions, which fixed the same thing.
+// video-swap-new built a RegExp by interpolating a variant URL from the remote master playlist:
+// `new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`. Replaced with a line scan in v1.100. The block
+// is inlined because onFoundAd is serialized into the worker blob, so a helper would have needed
+// registering in the blob's toString list -- the v68.5.34 trap. That means there is no function
+// to extract, so the block's own source is sliced out and evaluated: a reimplementation here
+// would be a copy, and a copy cannot catch the shipped code regressing.
+function lowResLineScan() {
+    console.log('--- video-swap-new: no RegExp built from a remote URL ---');
+    const VSN_ALL = ['video-swap-new/video-swap-new.user.js',
+                     'video-swap-new/video-swap-new-ublock-origin.js',
+                     'video-swap-new/video-swap-new-ublock-origin-testing.js'];
+
+    check('no script builds a RegExp from an interpolated value', () => {
+        for (const file of VAFT.concat(VSN_ALL, ['strip/strip.user.js'])) {
+            const hits = read(file).split('\n')
+                .filter((l) => /new RegExp\(`/.test(l) && l.includes('${'));
+            assert.deepStrictEqual(hits.map((l) => l.trim()), [],
+                file + ' interpolates a value into a RegExp. If it is remote data (a playlist URL,'
+                     + ' an attribute) its metacharacters make the match wrong at best and throw at'
+                     + ' worst -- scan the lines instead, or escape deliberately and say why.');
+        }
+    });
+
+    // Slice the inlined block out by brace depth and run it. Inputs in, lowResInf out.
+    function scanner(file) {
+        const lines = read(file).split('\n');
+        const start = lines.findIndex((l) => l.trim() === 'let lowResInf = null;');
+        assert.ok(start > 0, file + ': the lowResInf scan is gone');
+        let depth = 0, end = -1;
+        for (let i = start + 1; i < lines.length; i++) {
+            depth += (lines[i].match(/{/g) || []).length - (lines[i].match(/}/g) || []).length;
+            if (depth === 0) { end = i; break; }
+        }
+        assert.ok(end > start, file + ': could not bound the scan block');
+        const body = lines.slice(start, end + 1).join('\n');
+        assert.ok(body.includes('includes(lowResUrl)'), file + ': the scan no longer tests the URL');
+        return new Function('encodingsM3u8', 'lowResUrl', body + '\nreturn lowResInf;');
+    }
+
+    const fx = require('./fixtures/midroll-stitched-ad-2026-12-01.json');
+
+    // scanner() reads the file, asserts, and calls new Function on the slice -- every one of
+    // which can throw. Called at loop top it would have thrown OUTSIDE check() and killed the
+    // suite with no summary, which is the third time that shape has bitten on these two branches.
+    for (const file of VSN_ALL) {
+        check(file + ': finds the STREAM-INF line before a real variant URL', () => {
+            const scan = scanner(file);
+            assert.ok(fx.master, 'the fixture lost its master playlist');
+            const urls = fx.master.split(/\r?\n/).filter((l) => l && !l.startsWith('#'));
+            assert.ok(urls.length >= 2, 'expected variant URLs in the master, got ' + urls.length);
+            for (const url of urls) {
+                const got = scan(fx.master, url);
+                assert.ok(got && got.startsWith('#EXT-X-STREAM-INF'),
+                    'expected the STREAM-INF line before ' + url.slice(0, 40) + ', got ' + got);
+            }
+        });
+
+        // The four things the RegExp form got wrong. Each was verified against it: in order it
+        // threw SyntaxError, returned null, matched the literal text 'undefined', and returned ''.
+        check(file + ': survives the URL shapes a RegExp could not', () => {
+            const scan = scanner(file);
+            const pl = '#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/a(b.m3u8';
+            assert.strictEqual(scan(pl, 'https://x/a(b.m3u8'), '#EXT-X-STREAM-INF:BANDWIDTH=1',
+                "an unescaped '(' used to throw SyntaxError out of the worker -- no playlist");
+            const plus = '#EXT-X-STREAM-INF:BANDWIDTH=2\nhttps://x/a.m3u8?s=1+2';
+            assert.strictEqual(scan(plus, 'https://x/a.m3u8?s=1+2'), '#EXT-X-STREAM-INF:BANDWIDTH=2',
+                "'+' and '?' in a query are metacharacters; the match silently failed");
+            assert.strictEqual(scan('#EXT-X-STREAM-INF:X\nundefined', undefined), null,
+                'a missing URL must not match -- the template stringified it to "undefined" and '
+              + 'returned whichever line happened to precede that text');
+            const crlf = '#EXT-X-STREAM-INF:BANDWIDTH=3\r\nhttps://x/a.m3u8';
+            assert.strictEqual(scan(crlf, 'https://x/a.m3u8'), '#EXT-X-STREAM-INF:BANDWIDTH=3',
+                'CRLF playlists never matched: \\r is a line terminator to both . and ^');
+        });
+    }
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -3961,6 +4038,7 @@ asyncChecks.then(() => {
     breakAnatomy();
     fastAutoplayLogAccuracy();
     csaiHostMatching();
+    lowResLineScan();
     allFixtures();
     workerBlobNoWindow();
     realMidroll();

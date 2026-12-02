@@ -1,6 +1,14 @@
 ## Unreleased
 
 ### Fixed
+- **video-swap-new 1.100 — the HEVC→AVC merge no longer builds a RegExp out of a playlist URL.** It used ``new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm')`` to find a variant's `#EXT-X-STREAM-INF` line, interpolating a URL from the remote master unescaped. Found while reviewing [rrro0orrr/TwitchAdSolutions](https://github.com/rrro0orrr/TwitchAdSolutions), whose `de88d6d` fixed the same class of alert in its own tree.
+
+  Four distinct failures, each verified against the old form: a URL containing `(` **threw `SyntaxError`**; `?s=1+2` in the query returned `null`, because `+` and `?` are metacharacters; an undefined `lowResUrl` matched the literal text `undefined` and returned whichever line preceded it, i.e. **the wrong variant**; and a CRLF playlist never matched at all, since `\r` terminates a line for both `.` and `^`.
+
+  The throw is the serious one: `onFoundAd` runs inside the worker blob, so a `SyntaxError` there means no playlist and Twitch error #2000 — v68.5.34 by another route. On the one real master in `tests/fixtures/` old and new agree on 2 of 2 URLs, so nothing changes for input Twitch actually sends.
+
+  Inlined rather than factored into a helper, because `onFoundAd` is serialized into the blob and a helper would have needed registering in its toString list. The test therefore slices the block's own source out and evaluates it, rather than reimplementing it. A separate guard fails the build on any `new RegExp(` built from a template interpolation.
+
 - **vaft 68.5.46 / video-swap-new 1.99 / strip 1.11 — the CSAI ad host is matched on the hostname, not as a substring.** Every CSAI counter tested `url.includes('edge.ads.twitch.tv')`, so `https://example.com/t?r=edge.ads.twitch.tv` counted as a client-side ad request. In vaft that printed `CSAI ad request ... with NO break detected — vaft never saw this ad` about somebody else's URL, and armed the playlist capture with it. Ported from [rrro0orrr/TwitchAdSolutions](https://github.com/rrro0orrr/TwitchAdSolutions), which fixed the same thing in its own tree.
 
   `csaiAdRequestUrl(url)` parses the URL and returns it when the hostname is `edge.ads.twitch.tv` or a subdomain, `''` otherwise. `shouldBlockVodAdRequest` had always done this for the actual blocking decision — only the counter beside it was guessing — and `CsaiAdHost` is now the first entry of `VodAdRequestHosts` so there is one pattern rather than two.
