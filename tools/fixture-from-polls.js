@@ -162,8 +162,20 @@ function breakWindow(polls, lead, trail) {
     const same = url ? polls.filter((p) => p.url === url) : polls;
     const idx = same.map((p, i) => (isAd(p) ? i : -1)).filter((i) => i !== -1);
     if (!idx.length) { return polls; }
-    return same.slice(Math.max(0, idx[0] - lead),
-                      Math.min(same.length, idx[idx.length - 1] + 1 + trail));
+    const from = Math.max(0, idx[0] - lead);
+    let to = Math.min(same.length, idx[idx.length - 1] + 1 + trail);
+    // Stop the trailing run at a gap. The point of --break is a sequence that can be committed,
+    // and a window that straddles a hole is not one: a real capture of hiimsky had 31 contiguous
+    // ad polls followed by a 53.6s gap where the variant stopped being polled, then resumed, so
+    // the untrimmed window reported maxPollGapMs 53568. Polls are ~2s apart, so 10s is generous.
+    for (let i = idx[idx.length - 1] + 1; i < to; i++) {
+        const prev = same[i - 1], cur = same[i];
+        if (Number.isFinite(prev.at) && Number.isFinite(cur.at) && cur.at - prev.at > 10000) {
+            to = i;
+            break;
+        }
+    }
+    return same.slice(from, to);
 }
 
 function build(polls, masterText) {

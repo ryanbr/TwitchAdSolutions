@@ -999,8 +999,8 @@
     function notifyAdComplete(textStr, streamInfo) {
         try {
             // Twitch reveals each ad's DATERANGE only as that ad starts, so multi-ad
-            // pods surface one ad per poll. Called every ad-laden poll; SpoofedAdIds
-            // dedups across polls so each ad is spoofed once (full N/N pod coverage).
+            // pods surface only the POD-POSITION 0 ad. Called every ad-laden poll; SpoofedAdIds
+            // dedups across polls so each ad is spoofed once (1/N on a multi-ad pod: only position 0 is ever marked).
             const matches = [...textStr.matchAll(/#EXT-X-DATERANGE:(ID="stitched-ad-[^\n]+)\n/g)];
             if (matches.length === 0) {
                 if (!notifyAdComplete.loggedNoMatch) {
@@ -1776,10 +1776,17 @@
                 });
             }
             // Spoof ad-completion every ad-laden poll. Multi-ad pods surface one ad
-            // per poll; notifyAdComplete dedups via SpoofedAdIds (full N/N coverage).
-            // Every ad-laden poll, for the reason the spoof block below gives: a multi-ad pod
-            // surfaces one ad per poll. Keep the declared end at the furthest one seen, or a
-            // pod's tail would be measured against its first ad alone.
+            // per poll; notifyAdComplete dedups via SpoofedAdIds (1/N on a multi-ad pod: only position 0 is ever marked).
+            // Every ad-laden poll, to keep the declared end at the furthest ad seen.
+            //
+            // NOTE: this has never had anything to do. Twitch marks exactly ONE ad per pod, at
+            // POD-POSITION 0, and never discloses the rest -- six captures across six channels
+            // with pods of 1/1/2/4/5/5 all union to a single START-DATE over the whole break,
+            // as do four breaks in a field log. The earlier belief that 'a multi-ad pod surfaces
+            // one ad per poll' was wrong: it surfaces one ad, full stop. The refresh is kept
+            // because it costs a regex on ad-laden polls only and would work if Twitch ever
+            // started disclosing more, but the pod's real length comes from
+            // POD-FILLED-DURATION (see getDeclaredAdWindow), not from summing what is marked.
             if (streamInfo.IsShowingAd) {
                 const declaredNow = getDeclaredAdWindow(textStr);
                 if (declaredNow.endMs > (streamInfo.AdDeclaredEndAt || 0)) {

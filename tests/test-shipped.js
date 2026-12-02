@@ -1754,6 +1754,17 @@ function hiddenPageGuards() {
 // builds its own scopes with explicit extractFunction lists, so it never checked what the BLOB
 // contains. This computes the transitive closure instead — every function reachable from a
 // serialized function must itself be serialized.
+// The blob template literal, from its opening backtick to the line that closes it. vaft ends it
+// with `; at 16 spaces and video-swap-new with a bare backtick at 17, so match a line that is only
+// a backtick and an optional semicolon. Shared: two checks read it, and a second copy would be
+// free to drift from the first.
+const blobBody = (src) => {
+    const i = src.indexOf('const newBlobStr = `');
+    if (i === -1) { return ''; }
+    const m = /^[ \t]*`;?[ \t]*$/m.exec(src.slice(i));
+    return m ? src.slice(i, i + m.index) : '';
+};
+
 function workerBlobClosure() {
     const declaredNames = (src) => {
         const out = [];
@@ -1761,15 +1772,6 @@ function workerBlobClosure() {
         let m;
         while ((m = re.exec(src)) !== null) { out.push(m[1]); }
         return out;
-    };
-    // The blob template literal, from its opening backtick to the line that closes it. vaft
-    // ends it with `; at 16 spaces and video-swap-new with a bare backtick at 17, so match a
-    // line that is only a backtick and an optional semicolon.
-    const blobBody = (src) => {
-        const i = src.indexOf('const newBlobStr = `');
-        if (i === -1) { return ''; }
-        const m = /^[ \t]*`;?[ \t]*$/m.exec(src.slice(i));
-        return m ? src.slice(i, i + m.index) : '';
     };
     const blobList = (src) => {
         const out = [];
@@ -2397,15 +2399,9 @@ function realMidroll() {
 // and only the receipt was missing. Two sessions of diagnosis went into the sender.
 function workerBlobNoWindow() {
     console.log('--- worker blob: no main-scope globals ---');
-    const blobBody = (src) => {
-        const i = src.indexOf('const newBlobStr = `');
-        if (i === -1) { return ''; }
-        const m = /^[ \t]*`;?[ \t]*$/m.exec(src.slice(i));
-        return m ? src.slice(i, i + m.index) : '';
-    };
     for (const f of VAFT.concat(VSN)) {
         check(f + ': the worker blob never references window or document', () => {
-            const body = blobBody(f === VSN[0] || VSN.includes(f) ? read(f) : read(f));
+            const body = blobBody(read(f));
             assert.ok(body.length > 500, f + ': blob body not found');
             const offenders = [];
             body.split('\n').forEach((line, n) => {
@@ -2440,6 +2436,129 @@ function workerBlobNoWindow() {
                 f + ': nothing posts the capture');
         });
     }
+}
+
+// ---------------------------------------------------------------------------
+// The third real capture: a complete SSAI midroll on hiimsky, 1 clean poll then 31 consecutive
+// ad-laden ones. It is the evidence for two things the code had wrong, and the strongest
+// strip-path input in the repo.
+function realLongMarker() {
+    console.log('--- real captured midroll, full marker lifetime (2026-12-01) ---');
+    const fx = require('./fixtures/midroll-longmarker-2026-12-01.json');
+    const winOf = () => load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                             ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+
+    check('long-marker fixture: carries no address, signature or session id', () => {
+        const blob = JSON.stringify(fx);
+        const ips = [...new Set(blob.match(/\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b/g) || [])];
+        assert.deepStrictEqual(ips.filter((ip) => ip !== '0.0.0.0'), [], 'an address survived');
+        for (const probe of ['?sig=', '&sig=', 'token=']) {
+            assert.ok(!blob.includes(probe), 'a signed query survived: ' + probe);
+        }
+        assert.ok(blob.includes('REDACTED'), 'nothing was redacted, which cannot be right');
+    });
+
+    // A one-ad pod declaring 15s is the case that proves pod seconds cannot be computed from pod
+    // length. v68.5.33 removed `podLength * 30` for inventing the 30; this is why.
+    check('pod seconds must be read, not computed: a one-ad pod declares 15s', () => {
+        const win = winOf();
+        const ad = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'))[0];
+        assert.ok(/X-TV-TWITCH-AD-POD-LENGTH="1"/.test(ad), 'expected a one-ad pod');
+        const d = win(ad);
+        assert.strictEqual(d.podSeconds, 15, 'expected FILLED-DURATION of 15s');
+        assert.ok(Math.abs(d.seconds - 15.241) < 0.001, 'expected a 15.241s ad');
+        // 1 x 30 would be 30. Across the two midroll fixtures: pod 1 -> 15s, pod 5 -> 150s, so
+        // no multiplier fits both and the attribute has to be read.
+        const other = require('./fixtures/midroll-stitched-ad-2026-12-01.json');
+        const o = win(other.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'))[0]);
+        assert.strictEqual(o.podSeconds, 150);
+        assert.notStrictEqual(d.podSeconds, 30, 'a one-ad pod is not always 30s');
+    });
+
+    // Twitch marks exactly ONE ad per pod. Five independent channels, pods of 1/2/4/5/5, and the
+    // union across every poll of every break was always one START-DATE, at POD-POSITION 0.
+    check('only one ad is ever marked, across the whole break', () => {
+        const win = winOf();
+        const ads = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'));
+        assert.strictEqual(ads.length, 31, 'expected 31 ad-laden polls, got ' + ads.length);
+        const starts = new Set();
+        for (const poll of ads) {
+            const d = win(poll);
+            assert.strictEqual(d.ads, 1, 'every poll marks exactly one ad');
+            for (const st of d.starts) { starts.add(st); }
+        }
+        assert.strictEqual(starts.size, 1,
+            '31 polls across a whole break disclosed more than one ad, which no capture has ever '
+          + 'shown: the per-poll declared-end refresh would finally have something to do');
+    });
+
+    // The marker outlives the ad by about one playlist window, which is the whole explanation for
+    // the "34.0s tail" seen in three consecutive field breaks. Not an overrun.
+    check('the marker lives as long as its segments sit in the window', () => {
+        const edge = load([extractFunction(VAFT[0], 'getPlaylistEdgeMs')],
+                          ['getPlaylistEdgeMs'], QUIET).getPlaylistEdgeMs;
+        const ads = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'));
+        const span = (edge(ads[ads.length - 1]) - edge(ads[0])) / 1000;
+        assert.ok(span > 40 && span < 46, 'expected ~43s of marker visibility, got ' + span);
+        // Far longer than the 15.241s ad, and close to one window of segments.
+        const last = ads[ads.length - 1];
+        const segs = last.split('\n').filter((l) => l.startsWith('#EXTINF'));
+        const windowSec = segs.reduce((a, l) => a + parseFloat(l.match(/#EXTINF:([0-9.]+)/)[1]), 0);
+        assert.ok(Math.abs(span - windowSec) < 12,
+            'the marker span should track the window length: span ' + span + ' vs window ' + windowSec);
+        // And the ad's own segments are still present at the end of its visibility.
+        const adSegs = segs.filter((l) => !l.includes(',live')).length;
+        assert.ok(adSegs >= 5, 'expected the ad segments still in the final window, got ' + adSegs);
+    });
+
+    check('long-marker fixture: 31 ad polls and the strip path leaks nothing', () => {
+        const w = workerScope(VAFT[0]);
+        const si = w.streamInfo();
+        let leaked = 0;
+        for (const poll of fx.mediaPolls) {
+            const out = w.stripAdSegments(poll, false, si);
+            const lines = out.split('\n');
+            for (let i = 0; i < lines.length - 1; i++) {
+                if (!lines[i].startsWith('#EXTINF')) { continue; }
+                const next = lines[i + 1];
+                if ((!lines[i].includes(',live') || w.urlPatterns.some((p) => next.includes(p)))
+                    && !w.cache.has(next)) { leaked++; }
+            }
+        }
+        assert.strictEqual(leaked, fx.expect.leakedAdSegments, 'leak count disagrees with the fixture');
+        assert.strictEqual(leaked, 0, 'the player would fetch real ad media');
+    });
+
+    check('long-marker fixture: contiguous in time, as a committed sequence must be', () => {
+        // Time contiguity is what makes a sequence committable. MEDIA-SEQUENCE is NOT a proxy for
+        // it: see the next check.
+        assert.ok(fx.maxPollGapMs < 2500,
+            'a committed fixture must be a contiguous run, got ' + fx.maxPollGapMs + 'ms');
+        const seqs = fx.mediaPolls.map((t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]));
+        for (let i = 1; i < seqs.length; i++) {
+            assert.ok(seqs[i] >= seqs[i - 1], 'MEDIA-SEQUENCE went backwards at ' + i);
+        }
+    });
+
+    // Why the marker outlives the ad: during the break the window GROWS instead of sliding, so
+    // the ad's segments never age out. MEDIA-SEQUENCE stalls (4115 for the last eight polls) while
+    // the segment count climbs 15 -> 21. The preroll fixture does the same thing, pinned at 0
+    // while its window grows 4 -> 9, so this is the normal shape of a break rather than a quirk --
+    // and it is the reason a fixture cannot assume MEDIA-SEQUENCE advances once per poll.
+    check('during a break the playlist window grows rather than slides', () => {
+        const seqs = fx.mediaPolls.map((t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]));
+        const segs = fx.mediaPolls.map((t) => t.split('\n').filter((l) => l.startsWith('#EXTINF')).length);
+        const polls = fx.mediaPolls.length;
+        // The sequence advances far less than once per poll.
+        const advanced = seqs[seqs.length - 1] - seqs[0];
+        assert.ok(advanced < polls - 5,
+            'expected MEDIA-SEQUENCE to lag the poll count, advanced ' + advanced + ' over ' + polls);
+        // It stalls outright at the end, while the window keeps growing.
+        const tailSeqs = seqs.slice(-6);
+        assert.ok(new Set(tailSeqs).size <= 2, 'expected MEDIA-SEQUENCE to stall: ' + tailSeqs.join(','));
+        assert.ok(segs[segs.length - 1] > segs[segs.length - 6],
+            'expected the window to grow while the sequence stalls: ' + segs.slice(-6).join(','));
+    });
 }
 
 function driftGuard() {
@@ -3110,6 +3229,7 @@ asyncChecks.then(() => {
     workerBlobVariables();
     streamInfoFieldCounts();
     benchmarkGuard();
+    realLongMarker();
     workerBlobNoWindow();
     realMidroll();
     fixtureTool();

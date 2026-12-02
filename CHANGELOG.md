@@ -1,5 +1,25 @@
 ## Unreleased
 
+### Added
+- **`tests/fixtures/midroll-longmarker-2026-12-01.json`** — a complete SSAI midroll on `hiimsky`: 1 clean poll then **31 consecutive ad-laden** ones, contiguous at 2s, with a master. The strongest strip-path input in the repo, and the evidence for the two findings below. `POD-LENGTH=1` with `FILLED-DURATION=15` and `DURATION=15.241`.
+
+### Findings from a five-channel scan
+Captured `hiimsky`, `summit1g`, `pikabooirl`, `shroud` and `ludwig` in parallel with `tools/capture-har.js`, one browser each. **All five caught a break inside 20 minutes.**
+
+- **Twitch marks exactly ONE ad per pod, at `POD-POSITION=0`, and never discloses the rest.** Pods of 1/4/2/5/5 across the five channels, plus the earlier `aspen` capture and four breaks in a field log: every one unions to a **single** `START-DATE` over the whole break, including 31 consecutive ad-laden polls. The belief that "a multi-ad pod surfaces one ad per poll" was wrong — it surfaces one ad, full stop. So the per-poll declared-end refresh has never had anything to do (kept anyway: one regex on ad-laden polls, and it would work if Twitch changed), and **ad spoofing reaches 1/N on a multi-ad pod, not the N/N its comments claimed**. Comments corrected in all four vaft files; spoofing is off by default.
+- **Pod seconds cannot be computed from pod length.** `hiimsky`'s one-ad pod declares **15s**, while the 5-ad pods declare 150s. No multiplier fits both, which settles the n=2 doubt noted in v68.5.42 and confirms `POD-FILLED-DURATION` must be read.
+- **The "34s tail" and the "lingering DATERANGE" are one phenomenon: the playlist window.** During a break the window **grows rather than slides** — `MEDIA-SEQUENCE` stalls while segments accumulate (`hiimsky` pinned at 4115 for eight polls while segments went 15→21) — so an ad's segments never age out and its marker stays visible with them. A **15.241s** ad kept its DATERANGE for **43.2s**, with 8 ad-tagged segments still in the final window. That is why three consecutive field breaks all read `tail: 34.0s` despite pods of 3/2/2: 34.0s is one window length (17 × 2.0s), not an overrun. Neither competing explanation was right; they were the same thing, and Twitch was not misbehaving.
+
+### Changed
+- `--break` stops its trailing run at a gap >10s. A window that straddles a hole is not a committable sequence: the `hiimsky` capture had 31 contiguous ad polls, a **53.6s** gap where the signed variant URL stopped being polled, then a resumption — and the untrimmed window reported `maxPollGapMs` 53568. Also recorded: variant rotation bounds a fixture's post-break context, so a trimmed fixture's tail is systematically understated.
+
+### Tests
+- Six checks over the new fixture, including that only one ad is ever marked across 31 polls, that the marker span tracks the window length rather than the ad duration, and that the window grows while `MEDIA-SEQUENCE` stalls.
+- **A fixture must not assume `MEDIA-SEQUENCE` advances once per poll.** The first version of these tests asserted exactly that and failed on real data; time contiguity (`maxPollGapMs`) is the property that matters for a committed sequence.
+
+515 assertions, up from 508.
+
+
 ## v68.5.43 (2026-12-02)
 
 ### Fixed
