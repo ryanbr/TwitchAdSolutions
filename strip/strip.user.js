@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.10
+// @version      1.11
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 27;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 28;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
@@ -34,6 +34,21 @@
         scope.V2API = false;
     }
     const loggedCsaiTypes = new Set();
+    const CsaiAdHost = /(^|\.)edge\.ads\.twitch\.tv$/;
+    // Host-exact, never a substring: 'https://example.com/t?r=edge.ads.twitch.tv' is not an ad
+    // request. Returns the normalised URL so the bp= type test runs on a string even when the
+    // caller passed a Request or a URL, which also lets the XHR hook drop its typeof gate.
+    function csaiAdRequestUrl(url) {
+        let raw = '';
+        if (typeof url === 'string') { raw = url; }
+        else if (typeof URL !== 'undefined' && url instanceof URL) { raw = url.href; }
+        else if (typeof Request !== 'undefined' && url instanceof Request) { raw = url.url; }
+        if (!raw) { return ''; }
+        try {
+            const parsed = new URL(raw, document.location.href);
+            return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
+        } catch { return ''; }
+    }
     let localStorageHookFailed = false;
     let adBlockDiv = null;
     const twitchWorkers = [];
@@ -390,8 +405,9 @@
                         }
                     }
                 }
-                if (url.includes('edge.ads.twitch.tv')) {
-                    const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+                const csaiUrl = csaiAdRequestUrl(url);
+                if (csaiUrl) {
+                    const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     if (!loggedCsaiTypes.has(csaiType)) {
                         loggedCsaiTypes.add(csaiType);
                         console.log('[AD DEBUG] CSAI ad request detected — type: ' + csaiType + ' (client-side ad insertion, not blockable via m3u8)');
@@ -562,8 +578,9 @@
     hookFetch();
     const realXHROpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
-        if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
-            const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+        const csaiUrl = csaiAdRequestUrl(url);
+        if (csaiUrl) {
+            const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
             const xhrKey = csaiType + '-xhr';
             if (!loggedCsaiTypes.has(xhrKey)) {
                 loggedCsaiTypes.add(xhrKey);

@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.46 / video-swap-new 1.99 / strip 1.11 — the CSAI ad host is matched on the hostname, not as a substring.** Every CSAI counter tested `url.includes('edge.ads.twitch.tv')`, so `https://example.com/t?r=edge.ads.twitch.tv` counted as a client-side ad request. In vaft that printed `CSAI ad request ... with NO break detected — vaft never saw this ad` about somebody else's URL, and armed the playlist capture with it. Ported from [rrro0orrr/TwitchAdSolutions](https://github.com/rrro0orrr/TwitchAdSolutions), which fixed the same thing in its own tree.
+
+  `csaiAdRequestUrl(url)` parses the URL and returns it when the hostname is `edge.ads.twitch.tv` or a subdomain, `''` otherwise. `shouldBlockVodAdRequest` had always done this for the actual blocking decision — only the counter beside it was guessing — and `CsaiAdHost` is now the first entry of `VodAdRequestHosts` so there is one pattern rather than two.
+
+  It returns the URL instead of a boolean so the `bp=` type test runs on a string even for a `Request` or a `URL`, which also lets the XHR hooks drop their `typeof url === 'string'` gate: **an XHR opened with a `URL` object was a real CSAI request that went uncounted.**
+
+  Seven scripts changed. `video-swap-new-ublock-origin-testing.js` has no CSAI detection to fix (it declares `loggedCsaiTypes` and never uses it) and is unversioned here.
+
 ### Changed
 - **vaft 68.5.45 — the fast-autoplay reorder log no longer claims a prior break when it was this one.** `LastBreakUsedEscapeHatch` is set at the autoplay commit and read at the next backup-search entry; on a long break that entry is the *same* break. A field log (channel `warn`, v129, 76.6s CSAI-only break) printed `Fast-autoplay first-try — prior break exhausted Source-tier` directly after `Autoplay backup committed — 360p fallback after 4 Source type(s) ad-laden`.
 

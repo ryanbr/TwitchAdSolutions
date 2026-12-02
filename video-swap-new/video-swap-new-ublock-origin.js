@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 66;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 67;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -142,6 +142,21 @@ twitch-videoad.js text/javascript
         }
     }
     const loggedCsaiTypes = new Set();
+    const CsaiAdHost = /(^|\.)edge\.ads\.twitch\.tv$/;
+    // Host-exact, never a substring: 'https://example.com/t?r=edge.ads.twitch.tv' is not an ad
+    // request. Returns the normalised URL so the bp= type test runs on a string even when the
+    // caller passed a Request or a URL, which also lets the XHR hook drop its typeof gate.
+    function csaiAdRequestUrl(url) {
+        let raw = '';
+        if (typeof url === 'string') { raw = url; }
+        else if (typeof URL !== 'undefined' && url instanceof URL) { raw = url.href; }
+        else if (typeof Request !== 'undefined' && url instanceof Request) { raw = url.url; }
+        if (!raw) { return ''; }
+        try {
+            const parsed = new URL(raw, document.location.href);
+            return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
+        } catch { return ''; }
+    }
     let twitchPlayerAndState = null;
     let localStorageHookFailed = false;
     let lastReloadTimestamp = 0;
@@ -1448,8 +1463,9 @@ twitch-videoad.js text/javascript
                         }
                     }
                 }
-                if (requestUrl.includes('edge.ads.twitch.tv')) {
-                    const csaiType = requestUrl.includes('bp=midroll') ? 'midroll' : requestUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
+                const csaiUrl = csaiAdRequestUrl(requestUrl);
+                if (csaiUrl) {
+                    const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     if (!loggedCsaiTypes.has(csaiType)) {
                         loggedCsaiTypes.add(csaiType);
                         console.log('[AD DEBUG] CSAI ad request detected — type: ' + csaiType + ' (client-side ad insertion, not blockable via m3u8)');
@@ -1844,8 +1860,9 @@ twitch-videoad.js text/javascript
     hookFetch();
     const realXHROpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
-        if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
-            const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+        const csaiUrl = csaiAdRequestUrl(url);
+        if (csaiUrl) {
+            const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
             const xhrKey = csaiType + '-xhr';
             if (!loggedCsaiTypes.has(xhrKey)) {
                 loggedCsaiTypes.add(xhrKey);
