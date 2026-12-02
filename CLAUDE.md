@@ -47,7 +47,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.50/136, video-swap-new 1.100/68, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.7/722, video-swap-new -/633. (`1.100` follows `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.50/136, video-swap-new 1.101/69, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.7/722, video-swap-new -/634. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -169,6 +169,8 @@ video-swap-new's HEVC→AVC merge found a variant's `#EXT-X-STREAM-INF` line wit
 | CRLF playlist | `''` — `\r` terminates lines for both `.` and `^` | finds the line |
 
 On the one real master in `tests/fixtures/`, old and new agree on 2 of 2 URLs, so nothing changes for input Twitch actually sends. The throw is the serious one: `onFoundAd` runs **inside the worker blob**, so a `SyntaxError` there means no playlist and Twitch error #2000 — the v68.5.34 failure by another route.
+
+**A variant without `RESOLUTION` is never put in `streamInfo.Urls`**, so the merge loop above passes `undefined` to `getStreamUrlForResolution` for it, which threw on `.Resolution`. That throw was *caught*, and it was neither #2000 nor an ad, both of which it was assumed to be at different points. `result` and the player type's status are set **before** the merge, so the `catch` is followed by a `break` and the clean backup is served. What the throw skipped is storing `BackupEncodings`. As a result, the cached-backup shortcut never engaged, every ad-laden poll repeated the full token + usher search, and the error was logged each time. Read the code past the throw before stating its consequence. Since 1.101 the function returns `null` for a missing or resolution-less entry, which covers all three callers: the merge skips the variant, and the fetch callers reject a null URL inside their own `catch`. It is latent: every variant in all seven captured masters has `RESOLUTION`, and an `audio_only` rendition would be the first without one. Found in `rrro0orrr` `b5b7139`, which guards only the merge call site. The same commit's stale-worker guard (`twitchWorkers.includes(this)`) was deliberately **not** ported: it assumes the last worker constructed is the active one, and a field log on 2026-12-02 showed Twitch constructing two workers back to back, only one of which carried the stream.
 
 The block is **inlined rather than factored into a helper** because `onFoundAd` is serialized into the blob, so a helper would have needed registering in the blob's toString list: the other half of the same trap. That leaves no function to extract, so the test slices the block's own source out by brace depth and evaluates it — a reimplementation in the test would be a copy, and a copy cannot catch the shipped code regressing.
 
