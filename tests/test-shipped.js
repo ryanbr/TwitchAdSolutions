@@ -2919,37 +2919,52 @@ function breakAnatomy() {
     const dir = path.join(__dirname, 'fixtures');
 
     // Segment census for one playlist: live vs ad by the ,live EXTINF title the strip path uses.
+    // segSec is reported only when every segment in the window shares one duration -- the
+    // ceil(DURATION / segment) model below divides by it, so a mixed window has to be visible
+    // rather than silently taking whichever segment happened to come last.
     function census(text) {
-        let live = 0, ad = 0, segSec = 0;
+        let live = 0, ad = 0;
+        const durations = new Set();
         for (const line of text.split('\n')) {
             if (!line.startsWith('#EXTINF:')) { continue; }
             if (line.includes(',live')) { live++; } else { ad++; }
-            segSec = parseFloat(line.match(/#EXTINF:([0-9.]+)/)[1]);
+            durations.add(line.match(/#EXTINF:([0-9.]+)/)[1]);
         }
-        return { live, ad, segSec };
+        return { live, ad, segSec: durations.size === 1 ? parseFloat([...durations][0]) : 0 };
     }
     function declaredDuration(text) {
         const m = text.match(/CLASS="twitch-stitched-ad"[^\n]*?,DURATION=([0-9.]+)/);
         return m ? parseFloat(m[1]) : 0;
     }
 
-    // Both fixtures that span a whole ad carry a 15.241s one, which is 8 segments at 2.0s.
-    for (const name of ['midroll-fulltail-2026-12-02.json', 'midroll-longmarker-2026-12-01.json']) {
+    // Read and measure inside check(), so a renamed fixture fails one test instead of throwing
+    // out of the suite and taking the summary with it.
+    function anatomy(name) {
         const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
         const rows = fx.mediaPolls.map(census);
-        const dur = fx.mediaPolls.map(declaredDuration).find((d) => d > 0);
-        const peakAd = Math.max(...rows.map((r) => r.ad));
-        const expected = Math.ceil(dur / rows[0].segSec);
+        const dur = fx.mediaPolls.map(declaredDuration).find((d) => d > 0) || 0;
+        const segSec = rows[0].segSec;
+        return { fx, rows, dur, segSec,
+                 peakAd: Math.max(...rows.map((r) => r.ad)),
+                 expected: segSec > 0 ? Math.ceil(dur / segSec) : 0 };
+    }
 
+    // Both fixtures that span a whole ad carry a 15.241s one, which is 8 segments at 2.0s.
+    for (const name of ['midroll-fulltail-2026-12-02.json', 'midroll-longmarker-2026-12-01.json']) {
         check(name + ': ad segments peak at ceil(DURATION / segment)', () => {
+            const { dur, segSec, peakAd, expected } = anatomy(name);
             assert.ok(dur > 0, 'no declared DURATION in this fixture');
+            assert.ok(segSec > 0,
+                'the first poll has no single segment duration, so ceil(DURATION / segment) has '
+              + 'nothing to divide by -- a mixed-duration window would break this model');
             assert.strictEqual(peakAd, expected,
-                'a ' + dur + 's ad at ' + rows[0].segSec + 's segments should reach ' + expected
+                'a ' + dur + 's ad at ' + segSec + 's segments should reach ' + expected
               + ' ad segments; this fixture peaks at ' + peakAd + '. Fewer means the capture ended '
               + 'mid-ad; more means Twitch changed how it stitches.');
         });
 
         check(name + ': the ad lands incrementally, not all at once', () => {
+            const { rows, peakAd } = anatomy(name);
             const firstAdPoll = rows.find((r) => r.ad > 0);
             assert.ok(firstAdPoll.ad < peakAd,
                 'the first ad-laden poll already carried the whole ad (' + firstAdPoll.ad + ' of '
@@ -2957,7 +2972,10 @@ function breakAnatomy() {
         });
 
         check(name + ': live segments drain but never run out on a short ad', () => {
-            const steady = Math.max(...rows.filter((r) => r.ad === 0).map((r) => r.live));
+            const { rows, dur } = anatomy(name);
+            const cleanRows = rows.filter((r) => r.ad === 0);
+            assert.ok(cleanRows.length > 0, 'no clean poll to take a steady state from');
+            const steady = Math.max(...cleanRows.map((r) => r.live));
             assert.ok(steady >= 12, 'steady-state window looks wrong: ' + steady + ' live segments');
             const floor = Math.min(...rows.filter((r) => r.ad > 0).map((r) => r.live));
             assert.ok(floor > 0,
