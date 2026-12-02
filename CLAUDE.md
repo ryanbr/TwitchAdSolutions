@@ -45,7 +45,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.47/133, video-swap-new 1.100/68, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.4/719, video-swap-new -/633. (`1.100` follows `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.48/134, video-swap-new 1.100/68, strip 1.11/28, twitch-brave-fix 1.3.2. Testing: vaft 715.0.5/720, video-swap-new -/633. (`1.100` follows `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -72,6 +72,10 @@ All read at init, injected into worker blob:
   **Redact by the attribute's suffix, not by Twitch's namespace.** A capture on 2026-12-02 carried the first real `twitch-maf-ad` DATERANGE with its own attributes, and they use a **second namespace** — `X-TTV-MAF-AD-`, not `X-TV-TWITCH-AD-`. Every rule named the first, so `X-TTV-MAF-AD-RADS-TOKEN` leaked **whole**: a JWT whose payload carries `session` (32 hex) and `video_session_id` (19 digits), alongside `X-TTV-MAF-AD-AD-SESSION-ID`. `viewer` was empty on that anonymous session, which is the only reason it was not worse. Fixed in v68.5.47 by keying on `RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID` with a `[A-Z0-9-]*` prefix, so a third namespace cannot repeat it. `COMMERCIAL-ID`, `DECISION`, `PRIMARY-POD` and `FALLBACK-FORMATS` are kept deliberately — campaign metadata is what makes a captured maf-ad diagnosable.
 
   This is the **third** time a rule keyed on one of Twitch's shapes has silently stopped matching (the `#EXT-X-TWITCH-INFO` → `#EXT-X-SESSION-DATA` move, the `ID`-before-`CLASS` signifiers, and now this). Prefer a rule that follows the thing being protected over one that follows the container it currently sits in.
+
+  **Encoding is a container too.** `X-TV-TWITCH-AD-ADVERIFICATIONS` is base64 JSON whose URLs carry signed `bx=` tokens and per-impression bid IDs. The query-string rule strips signatures from every URL it can *see*, and base64 is the one place it cannot, so the whole blob survived in 74 places across seven committed fixtures, up to 60% of a fixture. Redacted by suffix since v68.5.48; nothing reads it.
+
+  **Re-redact committed fixtures whenever a rule is added.** `midroll-fulltail-2026-12-02.json` was captured before v68.5.47 and committed with `X-TTV-MAF-AD-RADS-TOKEN` and `X-TTV-MAF-AD-AD-SESSION-ID` intact (from the anonymous headless capture session: `viewer` empty). It went unnoticed because the idempotence check ran on the preroll alone, which carries neither. A test now requires every committed fixture to be a fixed point of the shipped `redactPlaylistForCapture`.
 
   **Redaction runs in the worker, before anything leaves it** (`redactPlaylistForCapture`) — a capture exists to be pasted into a public issue, so redacting at the point of capture rather than in the instructions is the whole safety property. Procedure and the still-missing playlist shapes are in `DEBUG.md`. vaft only (v68.5.32)
 
@@ -281,6 +285,8 @@ Two test suites run in CI alongside that, both dependency-free (`node tests/<fil
   | `AD_PLAYLIST`, 0.6 KiB synthetic | 8.8µs | 1.37x |
   | fixture ad-laden poll, 14.1 KiB | **41.6µs** | **1.64x** |
   | fixture clean poll, 3.8 KiB | 2.3µs | **2.33x** |
+
+  Those two rows predate v68.5.48. Re-redaction removed `ADVERIFICATIONS` (8.6 KiB) and the maf-ad JWT from the fixture, so `benchmark.js` puts an 8640-char base64-alphabet filler back where `ADVERIFICATIONS` was: production parses the real value, and without it the ad-laden poll measures 5.3 KiB and about a fifth cheaper (28.8µs against 36.5µs, 1.39x against 1.56x). Fixed byte-for-byte replacement of the JWT was not attempted, so the current inputs are 13.7 KiB and 3.4 KiB, 463 bytes per poll under the pre-v68.5.48 fixture (which was itself already redacted; a raw playlist is ~16 KiB). **When redaction removes bytes production still parses, put them back in the benchmark, or the measurement drifts while the functions cannot.**
   | raw unredacted clean poll, 16.1 KiB | 10.5µs | — |
 
   The conclusion survives: ~40µs at roughly two polls a second is tens of microseconds per second of CPU, so the hot path is still not worth optimising. What does not survive is quoting 8.8µs as the cost. `benchmark.js` now runs the cycle on a committed fixture's real polls alongside the literal, so the figure stays honest without a network or a HAR.

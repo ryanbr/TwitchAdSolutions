@@ -332,7 +332,22 @@ compare(
 // stripAdSegments only inside `if (haveAdTags)`, so on a clean playlist production does a
 // substring sweep and nothing else, and that is what the clean case should measure.
 const REAL_FIXTURE = require('./fixtures/midroll-fulltail-2026-12-02.json');
-const REAL_AD_POLL = REAL_FIXTURE.mediaPolls.find((t) => t.includes('twitch-stitched-ad'));
+// Redaction replaces ADVERIFICATIONS with REDACTED (v68.5.48), but production parses the real
+// value: base64 JSON of ~8.6 KiB on every stitched-ad DATERANGE, measured at 8640 chars on this
+// very fixture before it was re-redacted. Without restoring it this poll shrinks from 13.7 to
+// 5.3 KiB, the measured cost drops by about a fifth (36.5 to 28.8 us) and the ratio to upstream
+// from 1.56x to 1.39x -- the input drifting while the functions cannot. Less than the 60% size
+// drop because most of the cost is per line, not per byte. The filler is base64-alphabet and
+// quote-free, like the real thing.
+const ADVERIFICATIONS_REAL_LENGTH = 8640;
+const ADVERIFICATIONS_FILLER = 'eyJWZXJpZmljYXRpb24iOlt7'.repeat(Math.ceil(ADVERIFICATIONS_REAL_LENGTH / 24))
+    .slice(0, ADVERIFICATIONS_REAL_LENGTH);
+const REAL_AD_POLL_REDACTED = REAL_FIXTURE.mediaPolls.find((t) => t.includes('twitch-stitched-ad'));
+const REAL_AD_POLL = REAL_AD_POLL_REDACTED &&
+    REAL_AD_POLL_REDACTED.replace('ADVERIFICATIONS="REDACTED"', 'ADVERIFICATIONS="' + ADVERIFICATIONS_FILLER + '"');
+if (REAL_AD_POLL && REAL_AD_POLL === REAL_AD_POLL_REDACTED) {
+    throw new Error('fixture ad poll has no redacted ADVERIFICATIONS to restore; the size claim above is stale');
+}
 const REAL_CLEAN_POLL = REAL_FIXTURE.mediaPolls.find((t) => !t.includes('twitch-stitched-ad'));
 if (!REAL_AD_POLL || !REAL_CLEAN_POLL) {
     throw new Error('fixture no longer has both an ad-laden and a clean poll');

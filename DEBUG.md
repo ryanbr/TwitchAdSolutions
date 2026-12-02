@@ -317,8 +317,9 @@ a committed backup will not look the same as it did live; and raw files carry no
    ```
 
 **It is redacted before it leaves the worker**, not afterwards: `USER-IP` is zeroed, session and ad
-tokens (`X-TV-TWITCH-SESSIONID`, RADS token, ad session id, click beacon id, `SERVING-ID`,
-`VIDEO-SESSION-ID`, `C=`, `E=`) become `REDACTED`, query strings are dropped whole, and any path
+tokens (`X-TV-TWITCH-SESSIONID`, RADS token, ad session id, click beacon id and `ADVERIFICATIONS` in
+either ad namespace, `SERVING-ID`, `VIDEO-SESSION-ID`, `C=`, `E=`) become `REDACTED`, query strings
+are dropped whole, and any path
 segment over 32 characters becomes a stable `R<hash>` token keeping its extension. Host and path
 shape survive, because that is what makes a capture diagnosable. Skim it before posting anyway.
 

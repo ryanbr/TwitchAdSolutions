@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 133;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 134;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1390,7 +1390,8 @@ twitch-videoad.js text/javascript
             // leaked X-TTV-MAF-AD-RADS-TOKEN (a JWT holding session + video_session_id) because
             // every rule named the X-TV-TWITCH-AD- prefix. The class excludes , and " so it
             // cannot run past its own attribute.
-            .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|[A-Z0-9-]*(?:RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID))="[^"]*"/g, '$1="REDACTED"')
+            // ADVERIFICATIONS: base64 hides its signed URLs from the query-string rule below.
+            .replace(/\b(C|E|SERVING-ID|VIDEO-SESSION-ID|X-TV-TWITCH-SESSIONID|[A-Z0-9-]*(?:RADS-TOKEN|AD-SESSION-ID|CLICK-BEACON-ID|ADVERIFICATIONS))="[^"]*"/g, '$1="REDACTED"')
             // Backstop for the next format change: any remaining dotted quad is an address,
             // never a codec string (mp4a.40.2 has three parts) or a timestamp (two). Twitch
             // has now moved this field once, so a rule that does not depend on the shape of
