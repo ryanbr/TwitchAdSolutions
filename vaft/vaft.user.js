@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.48
+// @version      68.5.49
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 134;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 135;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1261,6 +1261,13 @@
             }
             // Remove tracking urls which appear in the overlay UI
             lines[i] = line.replaceAll(TwitchAdUrlRewriteRegex, `$1${newAdUrl}$2`);
+            // ADVERIFICATIONS is base64 JSON carrying the verification vendors and their
+            // tracking beacons, which the -URL rewrite above cannot reach. Replace it with a
+            // valid empty list (base64 of {"Verification":[]}) rather than "", so anything that
+            // decodes and parses it still gets well-formed input.
+            if (line.includes('ADVERIFICATIONS=')) {
+                lines[i] = lines[i].replace(/([A-Z0-9-]*ADVERIFICATIONS=")[^"]*(")/g, '$1eyJWZXJpZmljYXRpb24iOltdfQ==$2');
+            }
             const isLiveSegment = line.includes(',live');
             if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!isLiveSegment || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
                 const segmentUrl = lines[i + 1];
