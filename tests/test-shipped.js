@@ -2146,6 +2146,32 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
 // --time=40m exists because a positional 2400 invites an off-by-60, and a unit bug would
     // silently turn a 40-minute scan into a 40-second one. The capture script guards its CLI
     // behind require.main so this is importable at all; it used to start a capture on require.
+// A capture that collects NOTHING is a broken CDP attachment, not a quiet channel, and the
+    // two looked identical until the end. Observed live: one instance of a five-way 40-minute
+    // scan captured zero playlists while its browser played at readyState 4 and currentTime
+    // 1790s, and said nothing for thirty minutes.
+    check('tool: a capture that sees nothing says so, rather than reading as a quiet channel', () => {
+        const src = read('tools/capture-har.js');
+        assert.ok(/WARNING: 60s and no playlists at all/.test(src),
+            'total silence must be reported while there is still time to restart');
+        // Pin the CONDITIONS, not just the messages. Replacing either guard with `false` leaves
+        // every message string in the source, so a text-only check passes while the feature is
+        // dead -- which is exactly what the first version of this test did.
+        assert.ok(src.includes('if (!warnedQuiet && !entries.length && Date.now() - startedAt > 60000) {'),
+            'the silence warning must actually be reachable');
+        assert.ok(src.includes('if (!entries.length) {'),
+            'the zero-playlist case must actually be reachable');
+        assert.ok(/FAILED: zero playlists captured/.test(src),
+            'a zero-playlist run must be distinguished from a run with no ad break');
+        // The no-break message must state the playlist count, so "the hooks worked" is evidenced
+        // rather than assumed.
+        assert.ok(/no ad break in this window, but ' \+ entries\.length/.test(src),
+            'the no-break message must cite how many playlists were captured');
+        // And it must name the cause, since the fix is specific: worker targets carry the m3u8s.
+        assert.ok(/Network must be enabled[\s\S]{0,40}every target/.test(src),
+            'the warning should name the per-target Network attachment as the likely cause');
+    });
+
     check('tool: --time parses units, and a bare value means minutes', () => {
         // Extract the source rather than require()ing the module. Requiring it is how the rest of
         // this file would do it, and it is a trap here: if the CLI guard is ever removed, the

@@ -177,6 +177,13 @@ capture runs to the deadline and collects every break — more pod shapes per ch
 way an anonymous session might catch a full multi-ad pod playing out. Budget ~3.2 MB of HAR per
 minute per channel.
 
+**If a capture reports zero playlists, the attachment failed — it is not a quiet channel.** Seen
+live: one instance of a five-way 40-minute scan collected nothing while its browser played at
+`readyState 4` and `currentTime 1790s`, and the other four worked. The script now warns after 60s
+of total silence (the player needs ~20s to start) and distinguishes `FAILED: zero playlists` from
+`no ad break in this window, but N playlists were captured`. On that warning, restart that one
+capture; the browser is usually fine.
+
 **Do not use several tabs in one browser.** Focus is exclusive, so only one tab stays active and
 every other stops polling within seconds. Measured: two tabs flatlined at **2 and 3 playlists over
 three minutes**, while the focused tab ran at 1.5/sec. Forcing `Emulation.setFocusEmulationEnabled`

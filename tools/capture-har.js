@@ -175,13 +175,27 @@ if (isCli) {
         let adsSeenAt = 0;
         let reported = 0;
         let lastAdCount = 0;
+    let warnedQuiet = false;
+    const startedAt = Date.now();
         while (Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 2000));
             if (entries.length - reported >= 100) {
                 reported = entries.length;
                 process.stderr.write('  ' + entries.length + ' playlists\n');
             }
-            const ads = adCount();
+            // A capture that sees NOTHING is not a quiet channel: it is a broken CDP attachment, and
+        // it looks identical to success until the very end. Observed live -- one instance of a
+        // five-way 40-minute scan collected zero playlists while its browser played happily at
+        // readyState 4 and currentTime 1790s, and said nothing for thirty minutes. The player
+        // needs ~20s to start, so 60s of total silence means the hooks are not attached.
+        if (!warnedQuiet && !entries.length && Date.now() - startedAt > 60000) {
+            warnedQuiet = true;
+            process.stderr.write('WARNING: 60s and no playlists at all. The player needs ~20s to'
+                + ' start, so this is almost certainly a failed CDP attachment rather than a quiet'
+                + ' channel: worker targets carry the m3u8 traffic, so Network must be enabled on'
+                + ' every target. Restart this capture.\n');
+        }
+        const ads = adCount();
             if (ads > 0 && !adsSeenAt) {
                 adsSeenAt = Date.now();
                 process.stderr.write('  AD BREAK detected (' + ads + ' ad-laden playlists so far)\n');
@@ -206,9 +220,13 @@ if (isCli) {
         fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
         process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
             + ' (' + adCount() + ' carrying stitched-ad)\n');
-        if (!adCount()) {
-            process.stderr.write('no ad break in this window. Midrolls depend on the streamer, so try'
-                               + ' again or use a cold load on an unfollowed channel for a preroll.\n');
+        if (!entries.length) {
+            process.stderr.write('FAILED: zero playlists captured. This is not a quiet channel --'
+                + ' the CDP attachment never delivered, so nothing in this file is usable.\n');
+        } else if (!adCount()) {
+            process.stderr.write('no ad break in this window, but ' + entries.length + ' playlists'
+                + ' were captured, so the hooks worked. Midrolls depend on the streamer, so try'
+                + ' again or use a cold load on an unfollowed channel for a preroll.\n');
         }
         process.exit(0);
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
