@@ -98,6 +98,16 @@ const CHANNEL = cli.channel;
 const SECONDS = cli.seconds;
 const OUT = cli.out;
 
+// At module scope, not inside the argument-check block: the capture below is a SEPARATE
+// `if (isCli)` block, and while this sat in the first one every run died at once with
+// 'get is not defined'. requiring the module never reaches either block, so only a test that
+// runs the CLI catches that.
+const get = (path) => new Promise((res, rej) => {
+    http.get({ host: '127.0.0.1', port: PORT, path }, (r) => {
+        let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
+    }).on('error', rej);
+});
+
 // Only act as a CLI when run directly: requiring this module must not start a capture or
 // exit the process. The usage block and the capture below both did, which made
 // parseWindow untestable -- and a unit bug there turns a 40-minute scan into 40 seconds.
@@ -119,12 +129,6 @@ if (isCli) {
         process.exitCode = 1;
         process.exit(1);
     }
-
-    const get = (path) => new Promise((res, rej) => {
-        http.get({ host: '127.0.0.1', port: PORT, path }, (r) => {
-            let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
-        }).on('error', rej);
-    });
 
 }
 

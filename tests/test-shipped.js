@@ -2563,6 +2563,20 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             'testing the raw .text for ad markers silently reports zero on a real break');
     });
 
+    // RUN the CLI, not just require the module: requiring never reaches either `if (isCli)`
+    // block, so a helper scoped to the wrong one (get(), until this was caught on a live scan)
+    // made every capture die at once with 'get is not defined' while every check here passed.
+    // Port 1 has nothing listening, so a healthy CLI gets as far as the connection and fails
+    // there.
+    check('tool: the capture CLI reaches the browser connection', () => {
+        const r = require('child_process').spawnSync(process.execPath,
+            [require('path').join(require('./extract.js').ROOT, 'tools/capture-har.js'), 'somechannel', '--time=2s', '--port', '1'],
+            { encoding: 'utf8', timeout: 15000 });
+        const out = (r.stderr || '') + (r.stdout || '');
+        assert.ok(!/is not defined|TypeError|SyntaxError/.test(out), 'the CLI died before connecting: ' + out.trim());
+        assert.ok(/ECONNREFUSED/.test(out), 'expected a refused connection, got: ' + out.trim());
+    });
+
     check('tool: an oversized HAR is refused with guidance, not a V8 error', () => {
         const MAX = 537e6;
         const over = tool.harSizeProblem(600e6, MAX);
