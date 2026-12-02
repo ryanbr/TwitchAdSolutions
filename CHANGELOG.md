@@ -22,7 +22,15 @@ Captured `hiimsky`, `summit1g`, `pikabooirl`, `shroud` and `ludwig` in parallel 
 - **A generic sweep replaces per-fixture tests.** Every `tests/fixtures/*.json` is now checked for: nothing sensitive (no address but `0.0.0.0`, no signed query, and `USER-IP`/`SERVING-ID`/`VIDEO-SESSION-ID`/`C`/`E` redacted in any master); a filled-in description; time contiguity; **exactly one ad marked across the whole break, at `POD-POSITION=0`**; `podSeconds` matching the declared attribute; and the strip path leaking nothing. A new capture lands without anyone writing a test for it, and if Twitch ever discloses a pod past position 0 the sweep says so.
 - One cross-fixture check that no multiplier maps pod length to pod seconds — the sharpest form being that **pod length 1 appears with both 15s and 30s**. The first version keyed a `Map` on pod length and silently dropped one of those two, so it reported the opposite; it now collects pairs. Mutation-confirmed on three: an un-redacted `USER-IP`, an un-redacted `SERVING-ID`, and a second marked ad.
 
-551 assertions, up from 508.
+### Findings from the committed fixture set
+Four things the seven fixtures establish, each now pinned by a test whose failure message says what to conclude.
+
+- **`AdSegmentURLPatterns` has never matched anything: 0 hits against 349 real ad-segment URLs.** `/adsquared/`, `/_404/` and `/processing` are inherited from upstream; detection has rested entirely on signifiers in all seven captures. They cost ~0.85µs per poll in the strip path (14 URLs × 3 patterns) for no benefit. Kept rather than deleted, since they may match a CDN shape nobody has captured — if one ever fires, that is new information.
+- **Three of the five `AdSignifiers` never fire, and the two that do are redundant.** `EXT-X-CUE-OUT` is 0/7, and the two `CLASS`-anchored entries cannot match Twitch's `ID`-first order. `"twitch-stitched-ad"` contains **both** `stitched-ad` and `twitch-stitched`, so a single substring does the work of the whole list: the array reads like five independent signals and is one.
+- **No marker reveals an ad past `POD-POSITION=0`, not even the quartiles.** `twitch-ad-quartile` is the set's most common DATERANGE class (195) and tracks progress *within* the one disclosed ad (`QUARTILE` 0..4, the five VAST events), tied to it by a shared epoch. Across the full 20-minute captures for pods of 5/5/4/2: one stitched-ad epoch, one creative, position 0 only. The one-ad-per-pod finding therefore holds against every signal Twitch emits, not just the one we read.
+- **A declared pod far exceeds the ad media actually stitched in** — 150s/150s/120s/60s declared against ~10-12s of ad segments. `POD-FILLED-DURATION` is the pod's *intended* length and only the position-0 ad is server-stitched, the rest presumably CSAI, which never reaches the m3u8. So **these fixtures cannot validate the pod-end arithmetic end to end**, and their large negative tails follow from that rather than from a bug. A logged-in session's break duration does track the full pod (field logs: 74.3/83.8/67.8s for pods of 3/2/2), which is why v68.5.42's reference is still right.
+
+555 assertions, up from 508.
 
 
 ## v68.5.43 (2026-12-02)

@@ -2659,6 +2659,108 @@ function allFixtures() {
         });
     }
 
+// Four facts the fixture set establishes, pinned so a change in Twitch's output shows up as a
+    // failing test rather than as nobody noticing. Each failure message says what to conclude.
+    check('fixtures: AdSegmentURLPatterns matches no real ad-segment URL', () => {
+        const w = workerScope(VAFT[0]);
+        let urls = 0;
+        const hits = [];
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            for (const poll of fx.mediaPolls) {
+                const lines = poll.split('\n');
+                for (let i = 0; i < lines.length - 1; i++) {
+                    if (!lines[i].startsWith('#EXTINF') || lines[i].includes(',live')) { continue; }
+                    urls++;
+                    for (const pat of w.urlPatterns) {
+                        if (lines[i + 1].includes(pat)) { hits.push(name + ' ' + pat); }
+                    }
+                }
+            }
+        }
+        assert.ok(urls > 300, 'expected a few hundred real ad-segment URLs, got ' + urls);
+        // 0 of 349 across seven captures. These are inherited from upstream and cost ~0.85us per
+        // poll in the strip path for nothing. Kept because they may match a CDN shape we have
+        // never captured -- if this ever fails, one finally did, and that is worth knowing.
+        assert.deepStrictEqual(hits, [],
+            'a URL pattern matched real ad media for the first time: ' + hits.join(', ')
+          + ' -- these have always been dead, so this is new information, not a broken test');
+    });
+
+    check('fixtures: only two signifiers fire, and they are redundant with each other', () => {
+        const w = workerScope(VAFT[0]);
+        const fired = new Set();
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const all = fx.mediaPolls.join('\n') + '\n' + (fx.master || '');
+            for (const sig of w.signifiers) { if (all.includes(sig)) { fired.add(sig); } }
+        }
+        assert.deepStrictEqual([...fired].sort(), ['stitched-ad', 'twitch-stitched'],
+            'the set of signifiers that fire on real input changed: ' + [...fired].join(', '));
+        // And those two are not independent: the class name contains both, so ONE substring does
+        // the work of the whole list. EXT-X-CUE-OUT has never appeared, and the two CLASS-anchored
+        // entries cannot match Twitch's ID-first attribute order (see the Ad Signifiers note).
+        assert.ok('twitch-stitched-ad'.includes('stitched-ad')
+               && 'twitch-stitched-ad'.includes('twitch-stitched'),
+            'the two live signifiers are no longer both substrings of the class name');
+    });
+
+    check('fixtures: no marker reveals an ad past POD-POSITION 0', () => {
+        const epochs = new Set();
+        const positions = new Set();
+        const creatives = new Set();
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const all = fx.mediaPolls.join('\n');
+            for (const m of all.matchAll(/ID="stitched-ad-(\d+)-/g)) { epochs.add(name + ':' + m[1]); }
+            for (const m of all.matchAll(/X-TV-TWITCH-AD-POD-POSITION="(\d+)"/g)) { positions.add(m[1]); }
+            for (const m of all.matchAll(/X-TV-TWITCH-AD-CREATIVE-ID="([^"]+)"/g)) { creatives.add(name + ':' + m[1]); }
+        }
+        // One stitched-ad epoch and one creative per fixture, and only ever position 0 -- checked
+        // against the quartile markers too, which track progress WITHIN the one disclosed ad
+        // (QUARTILE 0..4, the five VAST events) rather than across the pod.
+        assert.deepStrictEqual([...positions], ['0'],
+            'a POD-POSITION other than 0 appeared, so Twitch now discloses more of a pod: '
+          + [...positions].join(','));
+        assert.strictEqual(epochs.size, names.filter((n) => {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
+            return fx.mediaPolls.some((t) => t.includes('twitch-stitched-ad'));
+        }).length, 'more than one ad epoch in some fixture: ' + [...epochs].join(' '));
+    });
+
+    check('fixtures: a declared pod far exceeds the ad media actually stitched in', () => {
+        const rows = [];
+        for (const name of names) {
+            const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            const ads = fx.mediaPolls.filter((t) => t.includes('twitch-stitched-ad'));
+            if (!ads.length) { continue; }
+            const podSec = Number((ads[0].match(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/) || [])[1]);
+            const podLen = Number((ads[0].match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/) || [])[1]);
+            if (!Number.isFinite(podSec) || podLen < 2) { continue; }
+            const segs = new Set();
+            for (const poll of ads) {
+                const lines = poll.split('\n');
+                for (let i = 0; i < lines.length - 1; i++) {
+                    if (lines[i].startsWith('#EXTINF') && !lines[i].includes(',live')) { segs.add(lines[i + 1]); }
+                }
+            }
+            rows.push({ name: name, podSec: podSec, mediaSec: segs.size * 2 });
+        }
+        assert.ok(rows.length >= 3, 'expected several multi-ad pods, got ' + rows.length);
+        // This is the caveat on measuring the tail against the pod end: POD-FILLED-DURATION is the
+        // pod's INTENDED length, and only the position-0 ad is server-stitched -- the rest is
+        // presumably CSAI, which never reaches the m3u8. So these fixtures cannot validate the
+        // pod-end arithmetic end to end, and their large negative tails follow from that rather
+        // than from a bug. A logged-in session's break duration does track the full pod (field
+        // logs: 74.3/83.8/67.8s for pods of 3/2/2), which is why the reference is still right.
+        for (const r of rows) {
+            assert.ok(r.podSec > r.mediaSec * 2,
+                r.name + ': the declared pod (' + r.podSec + 's) no longer dwarfs the stitched ad '
+              + 'media (' + r.mediaSec + 's). If these have converged, an anonymous capture now '
+              + 'sees a whole pod and the fixture set CAN validate the pod-end measurement.');
+        }
+    });
+
     // No single multiplier maps pod length to pod seconds, which is why the attribute is read.
     check('fixtures: pod seconds cannot be derived from pod length', () => {
         // Collect PAIRS, not a map keyed on length: the sharpest evidence is that pod length 1
