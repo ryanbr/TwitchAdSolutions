@@ -186,7 +186,10 @@ console.log('--- getPlayerVideoElement (shipped) ---');
 console.log('--- stripAdSegments (shipped, real worker scope) ---');
 // Shared with benchmark.js — see extract.js. Keeping one definition is the point: the old
 // benchmark had its own copy and measured a function 65 versions out of date.
-function workerScope() { return makeWorkerScope(VAFT[0]); }
+// Defaults to the release userscript. It takes the file deliberately: 14 call sites already
+// pass VAFT[0] explicitly, and until now the parameter was dropped on the floor, so one
+// written as workerScope(VAFT[1]) would have silently measured vaft.user.js instead.
+function workerScope(file) { return makeWorkerScope(file || VAFT[0]); }
 const LIVE = (n) => '#EXTINF:2.000,live\nlive' + n + '.ts';
 const AD = (n) => '#EXTINF:2.000,\nad' + n + '.ts';
 
@@ -1589,24 +1592,31 @@ function realCapture() {
         }
     });
 
-    check('signifiers: both markers are still filtered from the candidate log', () => {
-        // Removing them from AdSignifiers must not start reporting them as "potential ad markers":
-        // the candidate logger filters on either list, which is why they moved rather than went.
+    // Taking them OUT of AdSignifiers must not start logging them as "potential ad markers":
+    // the candidate logger filters on EITHER list, which is why they moved rather than went.
+    // Asserted through the log the user would actually see, not by inspecting the arrays.
+    check('signifiers: neither marker is reported as a candidate ad marker', () => {
+        for (const cls of ['twitch-maf-ad', 'twitch-trigger']) {
+            const w = workerScope(VAFT[0]);
+            assert.ok(w.knownNonAd.includes(cls),
+                cls + ' is in neither signifier list. The candidate logger filters on both, so '
+                    + 'it will now be reported as a potential new ad marker on every stream.');
+            w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="' + cls + '",DURATION=15.0\n'
+                            + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n',
+                              false, w.streamInfo());
+            const noisy = w.logs.filter((m) => m.includes('not in AdSignifiers'));
+            assert.deepStrictEqual(noisy, [],
+                cls + ' is now logged as a candidate ad marker: ' + noisy.join(' | '));
+        }
+        // The logger must still fire for something genuinely unrecognised, or the assertion
+        // above would pass simply because that diagnostic had stopped working.
         const w = workerScope(VAFT[0]);
-        const known = extractFunction(VAFT[0], 'declareOptions');
-        for (const cls of ['twitch-maf-ad', 'twitch-trigger']) {
-            const candidate = 'EXT-X-DATERANGE:CLASS="' + cls + '"';
-            assert.ok(!w.signifiers.some((sg) => candidate.includes(sg)), 'in AdSignifiers');
-            assert.ok(/twitch-maf-ad/.test(known) && /twitch-trigger/.test(known),
-                'declareOptions no longer mentions ' + cls + ' at all, so the candidate logger '
-              + 'will now report it as a potential new ad marker on every stream');
-        }
-        const nonAd = known.match(/KnownNonAdSignifiers = (\[[^\]]*\])/);
-        assert.ok(nonAd, 'could not read KnownNonAdSignifiers from declareOptions');
-        for (const cls of ['twitch-maf-ad', 'twitch-trigger']) {
-            assert.ok(nonAd[1].includes("'" + cls + "'"),
-                cls + ' is in neither list, so it will be logged as a candidate every session');
-        }
+        w.stripAdSegments('#EXTM3U\n#EXT-X-DATERANGE:ID="z",CLASS="twitch-brand-new",DURATION=1\n'
+                        + '#EXTINF:2.000,live\nhttps://h.example.net/x.ts\n', false, w.streamInfo());
+        assert.ok(w.logs.some((m) => m.includes('not in AdSignifiers')
+                                  && m.includes('twitch-brand-new')),
+            'the candidate-marker diagnostic no longer fires for an unknown class, so the checks '
+          + 'above prove nothing');
     });
 
     // The strip path is order-independent, so marker REMOVAL is unaffected by the above.
