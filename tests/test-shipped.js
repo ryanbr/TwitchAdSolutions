@@ -3700,6 +3700,27 @@ function uboResourceParse() {
             }
             new Function(res[0].data);
         });
+        // PR #276: per its author, uBO can treat `*/ ... /*` as a comment, dropping the code
+        // between. A regex ending `[^:\n]*/gi` carried that `*/` in seven files, harmless only
+        // while no `/*` followed it. Not modelled in uboStoredResources (where uBO does this was
+        // never pinned down), so forbid the ingredient instead: every `*/` must close a `/*`
+        // opened earlier on its own line, and no line may leave a `/*` open. Spell `*` as `{0,}`
+        // inside a regex that would otherwise end in `*/` (rrro0orrr 76ab060).
+        check('ublock parse: ' + f + ' has no comment terminator outside a same-line comment', () => {
+            const bad = [];
+            read(f).split('\n').forEach((line, i) => {
+                let open = false;
+                for (let k = 0; k < line.length - 1; k++) {
+                    const two = line[k] + line[k + 1];
+                    if (!open && two === '/*') { open = true; k++; } else if (two === '*/') {
+                        if (!open) { bad.push((i + 1) + ': ' + line.trim().slice(0, 90)); break; }
+                        open = false; k++;
+                    }
+                }
+                if (open) { bad.push((i + 1) + ' (left open): ' + line.trim().slice(0, 90)); }
+            });
+            assert.deepStrictEqual(bad, []);
+        });
     }
 }
 
