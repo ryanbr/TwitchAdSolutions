@@ -41,32 +41,19 @@
 const fs = require('fs');
 const http = require('http');
 
-const argv = process.argv.slice(2);
-const portAt = argv.indexOf('--port');
-const PORT = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
-const allBreaks = argv.includes('--all-breaks');
-const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
-    .filter((a) => a !== '--all-breaks');
-const CHANNEL = rest[0];
-const SECONDS = Number(rest[1] || 900);
-const OUT = rest[2] || 'capture.har';
-
-if (!CHANNEL) {
-    process.stderr.write('usage: capture-har.js <channel> [seconds] [out.har] [--port 9222] [--all-breaks]\n'
-                       + '       (start Chrome with --remote-debugging-port=<port> first)\n'
-                       + '       several channels: one browser and one capture each, on separate\n'
-                       + '       ports -- tabs in one browser do not work, see the header\n');
-    process.exitCode = 1;
-    process.exit(1);
+// --time=40m / 90s / 1h. Returns seconds, or NaN for anything it cannot read. At module scope
+// because the argument parsing below calls it and the suite imports it: a unit bug here silently
+// turns a 40-minute scan into a 40-second one.
+function parseWindow(v) {
+    const m = /^([0-9]*\.?[0-9]+)\s*([smh]?)$/i.exec(String(v).trim());
+    if (!m) { return NaN; }
+    const n = parseFloat(m[1]);
+    if (!Number.isFinite(n) || n <= 0) { return NaN; }
+    const unit = (m[2] || 'm').toLowerCase();
+    return Math.round(n * (unit === 's' ? 1 : unit === 'h' ? 3600 : 60));
 }
 
-const get = (path) => new Promise((res, rej) => {
-    http.get({ host: '127.0.0.1', port: PORT, path }, (r) => {
-        let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
-    }).on('error', rej);
-});
-
-// Chrome hands playlist bodies back base64-encoded. See note 2 above.
+// Chrome hands playlist bodies back base64-encoded. See note 2 in the header.
 function decode(entry) {
     const c = entry.response.content;
     const t = c.text || '';
@@ -74,106 +61,157 @@ function decode(entry) {
     try { return Buffer.from(t, 'base64').toString('utf8'); } catch { return ''; }
 }
 
-(async () => {
-    const v = await get('/json/version');
-    const ws = new WebSocket(v.webSocketDebuggerUrl);
-    let id = 0;
-    const pending = new Map();
-    const send = (method, params, sessionId) => new Promise((res) => {
-        const msgId = ++id;
-        pending.set(msgId, res);
-        ws.send(JSON.stringify({ id: msgId, method, params: params || {}, sessionId }));
-    });
-    const entries = [];
-    const meta = new Map();
-    let pageSession = null;
+const argv = process.argv.slice(2);
+const portAt = argv.indexOf('--port');
+const PORT = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
+const allBreaks = argv.includes('--all-breaks');
+const timeArg = argv.find((a) => a.startsWith('--time='));
+const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
+    .filter((a) => a !== '--all-breaks' && !a.startsWith('--time='));
+const CHANNEL = rest[0];
+// --time=40m / 90s / 1h, and a bare --time=40 means MINUTES, because that is the unit a scan
+// is actually planned in. The positional argument stays SECONDS for the scripts that use it,
+// so the two differ -- which is why the resolved window is always echoed below rather than
+// left for the reader to infer.
+const SECONDS = timeArg ? parseWindow(timeArg.slice('--time='.length))
+                        : Number(rest[1] || 900);
+const OUT = rest[2] || 'capture.har';
 
-    await new Promise((r) => ws.addEventListener('open', r));
+// Only act as a CLI when run directly: requiring this module must not start a capture or
+// exit the process. The usage block and the capture below both did, which made
+// parseWindow untestable -- and a unit bug there turns a 40-minute scan into 40 seconds.
+const isCli = require.main === module;
 
-    ws.addEventListener('message', async (ev) => {
-        const m = JSON.parse(ev.data);
-        if (m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); return; }
-        if (m.method === 'Target.attachedToTarget') {
-            const s = m.params.sessionId;
-            if (m.params.targetInfo.type === 'page') { pageSession = s; }
-            await send('Network.enable', {}, s);
-            // Re-arm on every target: a worker attaches from the page's session, not the browser's.
-            await send('Target.setAutoAttach',
-                { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
-            await send('Runtime.runIfWaitingForDebugger', {}, s);
-            if (m.params.targetInfo.type === 'page') {
-                // Without this the tab behaves as a background tab and stops polling after a
-                // handful of playlists: measured flat at 2-3 playlists over three minutes,
-                // against 1.5/sec once focused. Harmless for a single tab, and essential if
-                // anything else ever takes focus in this browser.
-                await send('Emulation.setFocusEmulationEnabled', { enabled: true }, s);
-                await send('Page.setWebLifecycleState', { state: 'active' }, s);
-            }
-        }
-        if (m.method === 'Network.responseReceived' && m.params.response) {
-            const r = m.params.response;
-            const mime = r.mimeType || '';
-            if (r.url.includes('.m3u8') || /mpegurl/i.test(mime)) {
-                meta.set(m.params.requestId, { url: r.url, mimeType: mime,
-                    startedDateTime: new Date().toISOString(), sessionId: m.sessionId });
-            }
-        }
-        if (m.method === 'Network.loadingFinished' && meta.has(m.params.requestId)) {
-            const info = meta.get(m.params.requestId);
-            meta.delete(m.params.requestId);
-            const body = await send('Network.getResponseBody', { requestId: m.params.requestId }, info.sessionId);
-            if (body && typeof body.body === 'string' && body.body) {
-                entries.push({ startedDateTime: info.startedDateTime,
-                    request: { url: info.url },
-                    response: { content: { text: body.body, mimeType: info.mimeType,
-                        encoding: body.base64Encoded ? 'base64' : undefined } } });
-            }
-        }
+if (isCli) {
+    if (!Number.isFinite(SECONDS) || SECONDS <= 0) {
+        process.stderr.write('error: could not read a capture window from '
+            + JSON.stringify(timeArg || rest[1]) + ' -- use --time=40m, --time=90s or --time=1h\n');
+        process.exitCode = 1;
+        process.exit(1);
+    }
+    if (!CHANNEL) {
+        process.stderr.write('usage: capture-har.js <channel> [--time=40m] [out.har] [--port 9222] [--all-breaks]\n'
+                           + '       (a bare --time=40 means minutes; a POSITIONAL window is seconds)\n'
+                           + '       (start Chrome with --remote-debugging-port=<port> first)\n'
+                           + '       several channels: one browser and one capture each, on separate\n'
+                           + '       ports -- tabs in one browser do not work, see the header\n');
+        process.exitCode = 1;
+        process.exit(1);
+    }
+
+    const get = (path) => new Promise((res, rej) => {
+        http.get({ host: '127.0.0.1', port: PORT, path }, (r) => {
+            let d = ''; r.on('data', (c) => d += c); r.on('end', () => res(JSON.parse(d)));
+        }).on('error', rej);
     });
 
-    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    await send('Target.createTarget', { url: 'https://www.twitch.tv/' + CHANNEL });
-    process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's\n');
+}
 
-    const adCount = () => entries.filter((e) => decode(e).includes('twitch-stitched-ad')).length;
-    const deadline = Date.now() + SECONDS * 1000;
-    let adsSeenAt = 0;
-    let reported = 0;
-    let lastAdCount = 0;
-    while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-        if (entries.length - reported >= 100) {
-            reported = entries.length;
-            process.stderr.write('  ' + entries.length + ' playlists\n');
+if (isCli) {
+    (async () => {
+        const v = await get('/json/version');
+        const ws = new WebSocket(v.webSocketDebuggerUrl);
+        let id = 0;
+        const pending = new Map();
+        const send = (method, params, sessionId) => new Promise((res) => {
+            const msgId = ++id;
+            pending.set(msgId, res);
+            ws.send(JSON.stringify({ id: msgId, method, params: params || {}, sessionId }));
+        });
+        const entries = [];
+        const meta = new Map();
+        let pageSession = null;
+
+        await new Promise((r) => ws.addEventListener('open', r));
+
+        ws.addEventListener('message', async (ev) => {
+            const m = JSON.parse(ev.data);
+            if (m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); return; }
+            if (m.method === 'Target.attachedToTarget') {
+                const s = m.params.sessionId;
+                if (m.params.targetInfo.type === 'page') { pageSession = s; }
+                await send('Network.enable', {}, s);
+                // Re-arm on every target: a worker attaches from the page's session, not the browser's.
+                await send('Target.setAutoAttach',
+                    { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
+                await send('Runtime.runIfWaitingForDebugger', {}, s);
+                if (m.params.targetInfo.type === 'page') {
+                    // Without this the tab behaves as a background tab and stops polling after a
+                    // handful of playlists: measured flat at 2-3 playlists over three minutes,
+                    // against 1.5/sec once focused. Harmless for a single tab, and essential if
+                    // anything else ever takes focus in this browser.
+                    await send('Emulation.setFocusEmulationEnabled', { enabled: true }, s);
+                    await send('Page.setWebLifecycleState', { state: 'active' }, s);
+                }
+            }
+            if (m.method === 'Network.responseReceived' && m.params.response) {
+                const r = m.params.response;
+                const mime = r.mimeType || '';
+                if (r.url.includes('.m3u8') || /mpegurl/i.test(mime)) {
+                    meta.set(m.params.requestId, { url: r.url, mimeType: mime,
+                        startedDateTime: new Date().toISOString(), sessionId: m.sessionId });
+                }
+            }
+            if (m.method === 'Network.loadingFinished' && meta.has(m.params.requestId)) {
+                const info = meta.get(m.params.requestId);
+                meta.delete(m.params.requestId);
+                const body = await send('Network.getResponseBody', { requestId: m.params.requestId }, info.sessionId);
+                if (body && typeof body.body === 'string' && body.body) {
+                    entries.push({ startedDateTime: info.startedDateTime,
+                        request: { url: info.url },
+                        response: { content: { text: body.body, mimeType: info.mimeType,
+                            encoding: body.base64Encoded ? 'base64' : undefined } } });
+                }
+            }
+        });
+
+        await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+        await send('Target.createTarget', { url: 'https://www.twitch.tv/' + CHANNEL });
+        process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's ('
+            + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks ? ', every break' : '') + '\n');
+
+        const adCount = () => entries.filter((e) => decode(e).includes('twitch-stitched-ad')).length;
+        const deadline = Date.now() + SECONDS * 1000;
+        let adsSeenAt = 0;
+        let reported = 0;
+        let lastAdCount = 0;
+        while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 2000));
+            if (entries.length - reported >= 100) {
+                reported = entries.length;
+                process.stderr.write('  ' + entries.length + ' playlists\n');
+            }
+            const ads = adCount();
+            if (ads > 0 && !adsSeenAt) {
+                adsSeenAt = Date.now();
+                process.stderr.write('  AD BREAK detected (' + ads + ' ad-laden playlists so far)\n');
+            }
+            // Keep going well past the last ad-laden poll: the pod's declared end is what the tail is
+            // measured against, and a capture that stops mid-break can only ever report a negative
+            // tail -- which is exactly what both committed fixtures do.
+            // Early exit keeps a short wait from being wasted once a break is in hand. For a long
+            // deliberate scan that is the wrong trade: every channel in a 20-minute run exited
+            // within ~5 minutes, so the extra window bought nothing. --all-breaks runs to the
+            // deadline instead, collecting every break -- more pod shapes per channel, and the only
+            // way an anonymous session might catch a full multi-ad pod playing out.
+            if (!allBreaks && adsSeenAt && Date.now() - adsSeenAt > 120000) {
+                process.stderr.write('  break captured plus 120s of tail, stopping\n');
+                break;
+            }
+            if (allBreaks && ads > lastAdCount) {
+                lastAdCount = ads;
+                process.stderr.write('  ad-laden playlists: ' + ads + '\n');
+            }
         }
-        const ads = adCount();
-        if (ads > 0 && !adsSeenAt) {
-            adsSeenAt = Date.now();
-            process.stderr.write('  AD BREAK detected (' + ads + ' ad-laden playlists so far)\n');
+        fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
+        process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
+            + ' (' + adCount() + ' carrying stitched-ad)\n');
+        if (!adCount()) {
+            process.stderr.write('no ad break in this window. Midrolls depend on the streamer, so try'
+                               + ' again or use a cold load on an unfollowed channel for a preroll.\n');
         }
-        // Keep going well past the last ad-laden poll: the pod's declared end is what the tail is
-        // measured against, and a capture that stops mid-break can only ever report a negative
-        // tail -- which is exactly what both committed fixtures do.
-        // Early exit keeps a short wait from being wasted once a break is in hand. For a long
-        // deliberate scan that is the wrong trade: every channel in a 20-minute run exited
-        // within ~5 minutes, so the extra window bought nothing. --all-breaks runs to the
-        // deadline instead, collecting every break -- more pod shapes per channel, and the only
-        // way an anonymous session might catch a full multi-ad pod playing out.
-        if (!allBreaks && adsSeenAt && Date.now() - adsSeenAt > 120000) {
-            process.stderr.write('  break captured plus 120s of tail, stopping\n');
-            break;
-        }
-        if (allBreaks && ads > lastAdCount) {
-            lastAdCount = ads;
-            process.stderr.write('  ad-laden playlists: ' + ads + '\n');
-        }
-    }
-    fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
-    process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
-        + ' (' + adCount() + ' carrying stitched-ad)\n');
-    if (!adCount()) {
-        process.stderr.write('no ad break in this window. Midrolls depend on the streamer, so try'
-                           + ' again or use a cold load on an unfollowed channel for a preroll.\n');
-    }
-    process.exit(0);
-})().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
+        process.exit(0);
+    })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
+}
+
+module.exports = { parseWindow };

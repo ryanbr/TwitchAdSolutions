@@ -2143,6 +2143,42 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             'with no ad-laden poll there is no window to choose, so nothing is dropped');
     });
 
+// --time=40m exists because a positional 2400 invites an off-by-60, and a unit bug would
+    // silently turn a 40-minute scan into a 40-second one. The capture script guards its CLI
+    // behind require.main so this is importable at all; it used to start a capture on require.
+    check('tool: --time parses units, and a bare value means minutes', () => {
+        // Extract the source rather than require()ing the module. Requiring it is how the rest of
+        // this file would do it, and it is a trap here: if the CLI guard is ever removed, the
+        // require prints usage and calls process.exit, which kills this suite MID-RUN with no
+        // summary and no failure -- a green-looking non-run. Extraction cannot do that.
+        const src = read('tools/capture-har.js');
+        const i = src.indexOf('function parseWindow(v) {');
+        assert.ok(i > 0, 'parseWindow not found in the capture script');
+        const body = src.slice(i, src.indexOf('\n}\n', i) + 3);
+        const parseWindow = new Function(body + '\nreturn parseWindow;')();
+        assert.strictEqual(parseWindow('40m'), 2400);
+        assert.strictEqual(parseWindow('40'), 2400, 'a bare value must mean minutes');
+        assert.strictEqual(parseWindow('90s'), 90);
+        assert.strictEqual(parseWindow('1h'), 3600);
+        assert.strictEqual(parseWindow('0.5h'), 1800);
+        assert.strictEqual(parseWindow('  25m  '), 1500, 'surrounding space must be tolerated');
+        for (const bad of ['', 'x', '0', '-5', '40min', 'm', null, undefined]) {
+            assert.ok(Number.isNaN(parseWindow(bad)), JSON.stringify(bad) + ' should not parse');
+        }
+    });
+
+    check('tool: the capture script echoes the window it resolved', () => {
+        const src = read('tools/capture-har.js');
+        // The positional argument is SECONDS and --time defaults to MINUTES, so the two units
+        // differ. That is only safe if the script states what it resolved.
+        assert.ok(src.includes('(SECONDS / 60).toFixed(1)') && src.includes(" min)"),
+            'the resolved window must be echoed in minutes, since the units differ');
+        assert.ok(src.includes('const isCli = require.main === module;'),
+            'the CLI must be guarded, or requiring this module starts a capture');
+        assert.ok(/--time=40m, --time=90s or --time=1h/.test(src),
+            'an unreadable window must say what the accepted forms are');
+    });
+
     check('tool: --break requires --har', () => {
         // Raw files are already the window the user chose, so trimming them would be surprising.
         assert.throws(() => tool.parseArgs(['--break', 'a.m3u8']), /needs --har/);

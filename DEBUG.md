@@ -135,7 +135,7 @@ google-chrome --headless=new --no-sandbox --disable-gpu --mute-audio \
   --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 \
   --user-data-dir=/tmp/tas-capture about:blank &
 
-node tools/capture-har.js <channel> 900 capture.har
+node tools/capture-har.js <channel> --time=15m capture.har
 node tools/fixture-from-polls.js --break --har capture.har > tests/fixtures/<name>.json
 ```
 
@@ -160,10 +160,15 @@ for i in 0 1 2; do
     --autoplay-policy=no-user-gesture-required \
     --remote-debugging-port=$((9222+i)) --user-data-dir=/tmp/tas-cap-$i about:blank &
   sleep 5
-  node tools/capture-har.js $ch 1800 cap-$ch.har --port $((9222+i)) &
+  node tools/capture-har.js $ch --time=30m cap-$ch.har --port $((9222+i)) --all-breaks &
 done
 wait
 ```
+
+The window is `--time=40m`, and `--time=90s` / `--time=1h` / `--time=0.5h` all work. A bare
+`--time=40` means **minutes**, since that is the unit a scan is planned in; a *positional* window
+is still **seconds** for scripts that pass one, so the script always echoes what it resolved
+(`up to 2400s (40.0 min)`) rather than leaving you to infer it.
 
 For a long deliberate scan add **`--all-breaks`**. Without it the capture stops 120s after the
 first break, which is right for a short wait but wrong for a long one: every channel in a
