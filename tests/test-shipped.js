@@ -3406,10 +3406,13 @@ function breakAnatomy() {
           + 'Contiguous-at-onset fixtures that failed to show it: ' + JSON.stringify(gapped));
     });
 
-    // The truncation, stated as an assertion so a complete long-ad capture breaks it loudly.
-    check('every 30.2s fixture is truncated mid-ad, and that is the known shape', () => {
+    // The truncation, stated as an assertion so a further complete long-ad capture breaks it loudly.
+    // midroll-complete30 is the one capture that spans a whole 30.2s ad (2026-12-02); it is named
+    // here so that a SECOND complete capture, or this one being trimmed, both surface.
+    const COMPLETE_LONG_AD = ['midroll-complete30-2026-12-02.json'];
+    check('every 30.2s fixture but the complete one is truncated mid-ad', () => {
         const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-        let checked = 0;
+        let checked = 0, complete = 0;
         for (const name of names) {
             const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
             const dur = fx.mediaPolls.map(declaredDuration).find((d) => d > 0);
@@ -3418,12 +3421,98 @@ function breakAnatomy() {
             const peakAd = Math.max(...rows.map((r) => r.ad));
             const expected = Math.ceil(dur / rows[0].segSec);
             checked++;
+            if (COMPLETE_LONG_AD.includes(name)) {
+                complete++;
+                assert.strictEqual(peakAd, expected, name + ' should span its whole ' + dur + 's ad');
+                continue;
+            }
             assert.ok(peakAd < expected,
                 name + ' now spans its whole ' + dur + 's ad (' + peakAd + ' of ' + expected
-              + ' segments). That is the complete capture the set has always lacked -- widen this '
-              + 'assertion and use it to validate the pod-end arithmetic, do not revert it.');
+              + ' segments). A second complete capture -- add it to COMPLETE_LONG_AD.');
         }
-        assert.ok(checked >= 5, 'expected the long-ad fixtures, checked ' + checked);
+        assert.strictEqual(complete, COMPLETE_LONG_AD.length, 'a named complete fixture is missing');
+        assert.ok(checked >= 6, 'expected the long-ad fixtures, checked ' + checked);
+    });
+}
+
+// The first complete 30s ad captured contiguously (2026-12-02). Synthetic inputs elsewhere in this
+// file must never borrow from it: it is a real user capture, committed only after redaction.
+function realComplete30() {
+    console.log('--- real captured complete 30s ad (2026-12-02) ---');
+    const fx = require('./fixtures/midroll-complete30-2026-12-02.json');
+    const polls = fx.mediaPolls;
+    const seq = (t) => +(t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1];
+    const count = (t) => {
+        let live = 0, ad = 0;
+        for (const l of t.split('\n')) {
+            if (!l.startsWith('#EXTINF')) { continue; }
+            if (l.includes(',live')) { live++; } else { ad++; }
+        }
+        return { live, ad };
+    };
+    const tagged = (t) => t.includes('twitch-stitched-ad');
+
+    check('complete30: no personal identifier survived, including the twitch-assignment IDs', () => {
+        const blob = JSON.stringify(fx);
+        assert.ok(!/ID=\\"[0-9a-f]{32}\\",CLASS=\\"twitch-assignment/.test(blob), 'an assignment ID survived');
+        assert.ok(!/eyJ[A-Za-z0-9_-]{10,}\./.test(blob), 'a JWT survived');
+        assert.ok(!/[A-Za-z0-9+/=]{200,}/.test(blob), 'a long base64 value survived');
+        for (const k of ['RADS-TOKEN', 'AD-SESSION-ID', 'CLICK-BEACON-ID', 'ADVERIFICATIONS', 'SERVING-ID', 'SESSIONID']) {
+            const vals = [...blob.matchAll(new RegExp(k + '=\\\\"([^\\\\"]*)', 'g'))].map((m) => m[1]);
+            assert.ok(vals.length > 0 && vals.every((v) => v === 'REDACTED'), k + ' not fully redacted');
+        }
+    });
+
+    check('complete30: the marker lands one poll before any ad segment, which is prefetch-only', () => {
+        const first = polls.findIndex(tagged);
+        assert.ok(first >= 1, 'no clean lead-in');
+        assert.strictEqual(seq(polls[first]) - seq(polls[first - 1]), 1, 'gap at onset');
+        assert.strictEqual(count(polls[first]).ad, 0, 'ad segments already present on the marker poll');
+        assert.ok(/#EXT-X-DISCONTINUITY\n#EXT-X-TWITCH-PREFETCH:/.test(polls[first]),
+            'the ad media was expected as prefetch hints after the discontinuity');
+        assert.ok(count(polls[first + 1]).ad > 0, 'no ad segment on the following poll');
+    });
+
+    check('complete30: live drains to zero, then accumulates behind a frozen MEDIA-SEQUENCE', () => {
+        const rows = polls.map(count);
+        assert.strictEqual(Math.max(...rows.map((r) => r.ad)), 16, 'ceil(30.241 / 2) ad segments');
+        assert.ok(rows.some((r) => r.live === 0 && r.ad === 16), 'the window never became all-ads');
+        const frozen = polls.filter((t) => seq(t) === 15303 && tagged(t)).length;
+        assert.ok(frozen >= 15, 'MEDIA-SEQUENCE froze for ' + frozen + ' ad-laden polls');
+        const lastAd = polls.map(tagged).lastIndexOf(true);
+        assert.ok(count(polls[lastAd]).live >= 14, 'live did not refill behind the held ad block');
+    });
+
+    check('complete30: the held ad block is released in one +17 step', () => {
+        const lastAd = polls.map(tagged).lastIndexOf(true);
+        assert.strictEqual(seq(polls[lastAd + 1]) - seq(polls[lastAd]), 17);
+        assert.strictEqual(count(polls[lastAd + 1]).ad, 0, 'ad segments survived the release');
+        assert.ok(polls.slice(lastAd + 1).length >= 3, 'fewer clean tail polls than the 3-poll break end');
+    });
+
+    check('complete30: all five quartiles appear, the last matching the 0.241s final segment', () => {
+        const all = polls.join('\n');
+        for (const q of ['0', '1', '2', '3', '4']) {
+            assert.ok(all.includes('X-TV-TWITCH-AD-QUARTILE="' + q + '"'), 'quartile ' + q + ' missing');
+        }
+        assert.ok(/QUARTILE="4"[^\n]*\n(?:#EXT-X-PROGRAM-DATE-TIME:[^\n]*\n)?#EXTINF:0\.241,/.test(all)
+              || /DURATION=0\.241,X-TV-TWITCH-AD-QUARTILE="4"/.test(all), 'final quartile shape changed');
+        assert.ok(all.includes('#EXTINF:0.241,'), 'final short ad segment missing');
+    });
+
+    check('complete30: the shipped strip path leaks no ad segment on any poll', () => {
+        const w = workerScope();
+        const si = w.streamInfo();
+        let leaked = 0;
+        for (const t of polls) {
+            if (!w.hasAdTags(t)) { continue; }
+            const out = w.stripAdSegments(t, false, si).split('\n');
+            assert.ok(!out.some((l) => l.startsWith('#EXT-X-TWITCH-PREFETCH:')), 'a prefetch hint survived');
+            for (let i = 0; i < out.length - 1; i++) {
+                if (out[i].startsWith('#EXTINF') && !out[i].includes(',live') && !w.cache.has(out[i + 1])) { leaked++; }
+            }
+        }
+        assert.strictEqual(leaked, fx.expect.leakedAdSegments);
     });
 }
 
@@ -4229,6 +4318,7 @@ asyncChecks.then(() => {
     realMidroll();
     fixtureTool();
     uboResourceParse();
+    realComplete30();
     driftGuard();
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
