@@ -1,6 +1,11 @@
 ## Unreleased
 
 ### Changed
+- **vaft 68.5.45 — the fast-autoplay reorder log no longer claims a prior break when it was this one.** `LastBreakUsedEscapeHatch` is set at the autoplay commit and read at the next backup-search entry; on a long break that entry is the *same* break. A field log (channel `warn`, v129, 76.6s CSAI-only break) printed `Fast-autoplay first-try — prior break exhausted Source-tier` directly after `Autoplay backup committed — 360p fallback after 4 Source type(s) ad-laden`.
+
+  Reordering autoplay to the front is right either way — all four Source types are known contaminated — so only the message was wrong, and it was wrong in the way that costs diagnosis: it attributes this break's evidence to a break that may not exist. It now says `Source-tier already exhausted this break` when `LoggedBackupAdsByType` holds four entries, that set being cleared at break teardown and therefore able to tell the two cases apart, which `LastBreakUsedEscapeHatch` cannot.
+
+  No behaviour change. Checked while looking at the same log: `FastAutoplayConsecutive` is **not** inflated by these within-break re-entries, because it only increments when autoplay commits with `sourceTried === 0` and `LoggedBackupAdsByType` keeps its four entries until teardown.
 - **vaft 68.5.44 / video-swap-new 1.98 — `twitch-maf-ad` and `twitch-trigger` are no longer ad signifiers.** Both move from `AdSignifiers` to `KnownNonAdSignifiers`. They are not ad markers: measured over 4,664 real media playlists (fifteen 12-minute single-variant captures, three channels, 2026-12-02), **`twitch-trigger` is present on 4,664 of them — every poll, break or not — and `twitch-maf-ad` on 1,310 of the 4,603 clean ones.**
 
   Nothing changes today, which is the point: both entries were written as `'EXT-X-DATERANGE:CLASS="..."'`, anchoring `CLASS=` straight to the tag, and Twitch emits `ID=` first in **22,247 of 22,247** DATERANGE lines. They have therefore never matched anything, and that made them look like harmless dead weight. They were not. The day Twitch reorders those two attributes — a cosmetic change to its playlist template, nothing it would announce — `hasAdTags` would have returned true on every poll of every channel, and vaft would have behaved as though an ad break never ends: continuous backup swapping and reloads, for every user at once.

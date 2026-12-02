@@ -2963,6 +2963,51 @@ function allFixtures() {
 // at ceil(DURATION / segment duration), so the ad-segment count measures how much of the ad the
 // capture SAW, not how much Twitch stitched. Every 30.2s fixture in the set tops out well short
 // of its 16, which is the same truncation that once read as "Twitch marks one ad per pod".
+// v68.5.45: the fast-autoplay reorder log said "prior break exhausted Source-tier" even when the
+// exhaustion was this break. LastBreakUsedEscapeHatch is set at the autoplay commit and read at
+// the next backup-search entry, and on a long break that is the same break -- a field log on
+// channel `warn` (v129, 76.6s CSAI-only break) printed the line directly after "Autoplay backup
+// committed ... after 4 Source type(s) ad-laden". processM3U8 has no behavioural tests, so this
+// asserts the branch at source level, including the condition, which is what catches a mutation
+// to `if (false)`.
+function fastAutoplayLogAccuracy() {
+    console.log('--- fast-autoplay reorder log names the right break ---');
+    for (const file of VAFT) {
+        check(file + ': the reorder log distinguishes this break from a prior one', () => {
+            const src = read(file);
+            assert.ok(src.includes("'Source-tier already exhausted this break'"),
+                'no same-break wording: the line claims a prior break unconditionally');
+            assert.ok(src.includes("'prior break exhausted Source-tier'"),
+                'the prior-break wording is gone, so a genuine next-break reorder now misreports');
+            // The discriminator has to be state cleared at break teardown, or it cannot tell the
+            // two cases apart. LoggedBackupAdsByType is; LastBreakUsedEscapeHatch is not.
+            assert.ok(/exhaustedThisBreak = \(streamInfo\.LoggedBackupAdsByType\?\.size \|\| 0\) >= 4/.test(src),
+                'the branch is no longer keyed on LoggedBackupAdsByType.size >= 4. That set is '
+              + 'cleared in the break teardown, which is what makes it able to say whether the '
+              + 'Source tier was exhausted THIS break; LastBreakUsedEscapeHatch survives the '
+              + 'teardown and cannot.');
+            assert.ok(!/Fast-autoplay first-try — prior break exhausted Source-tier; probing/.test(src),
+                'the old unconditional message is still present somewhere');
+        });
+    }
+
+    check('the discriminator is cleared at break teardown, or it would latch', () => {
+        // Counted in LINES, not character offsets: an offset window has to be guessed at and
+        // silently widens as the file grows, which is how a proximity check stops checking.
+        const lines = read(VAFT[0]).split('\n');
+        const lineOf = (needle) => lines.findIndex((l) => l.includes(needle)) + 1;
+        const clear = lineOf('if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();');
+        const reset = lineOf('streamInfo.LoggedFastAutoplayThisBreak = false;');
+        assert.ok(clear > 0, 'LoggedBackupAdsByType is no longer cleared at all, so the '
+                           + 'this-break discriminator would latch after the first exhaustion');
+        assert.ok(reset > 0, 'the once-per-break log flag is no longer reset');
+        assert.ok(Math.abs(reset - clear) <= 40,
+            'the LoggedBackupAdsByType clear (line ' + clear + ') and the once-per-break log reset '
+          + '(line ' + reset + ') are no longer in the same teardown block, so the two can '
+          + 'disagree about when a break ended and the log can name the wrong one again');
+    });
+}
+
 function breakAnatomy() {
     console.log('--- SSAI break anatomy: how ad and live segments move ---');
     const fs = require('fs');
@@ -3805,6 +3850,7 @@ asyncChecks.then(() => {
     realLongMarker();
     realFullTail();
     breakAnatomy();
+    fastAutoplayLogAccuracy();
     allFixtures();
     workerBlobNoWindow();
     realMidroll();

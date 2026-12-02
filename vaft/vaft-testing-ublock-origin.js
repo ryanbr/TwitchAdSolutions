@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 716;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 717;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1973,7 +1973,15 @@ twitch-videoad.js text/javascript
                         playerTypesToTry.unshift('autoplay');
                         if (!streamInfo.LoggedFastAutoplayThisBreak) {
                             streamInfo.LoggedFastAutoplayThisBreak = true;
-                            console.log('[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing autoplay first');
+                            // LastBreakUsedEscapeHatch survives the teardown, so on a long break
+                            // it is read in the same break that set it. LoggedBackupAdsByType is
+                            // cleared at teardown, so a set of 4 means exhaustion happened here.
+                            const exhaustedThisBreak = (streamInfo.LoggedBackupAdsByType?.size || 0) >= 4;
+                            console.log('[AD DEBUG] Fast-autoplay first-try — '
+                                + (exhaustedThisBreak
+                                    ? 'Source-tier already exhausted this break'
+                                    : 'prior break exhausted Source-tier')
+                                + '; probing autoplay first');
                         }
                     }
                 }
