@@ -3179,7 +3179,9 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             [['c', 'out.har'],                                                 'out.har', 900, 9222, false],
             [['c'],                                                            'capture.har', 900, 9222, false],
             [['c', '--port', '9240', '--time=90s', 'x.har'],                   'x.har', 90, 9240, false],
-            [['c', '--inject=vaft/vaft.user.js', '--time=30m', 'y.har'],       'y.har', 1800, 9222, false]
+            [['c', '--inject=vaft/vaft.user.js', '--time=30m', 'y.har'],       'y.har', 1800, 9222, false],
+            // The new flag must not be read as the channel or the output file.
+            [['c', '--reload-every=3m', '--time=26m', 'z.har', '--port', '9241'], 'z.har', 1560, 9241, false]
         ];
         for (const [argv, out, secs, port, all] of cases) {
             const r = parseCli(argv);
@@ -3191,7 +3193,31 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             assert.strictEqual(r.channel, 'c', label + ': wrong channel');
             assert.strictEqual(r.inject, argv.includes('--inject=vaft/vaft.user.js') ? 'vaft/vaft.user.js' : null,
                 label + ': wrong --inject');
+            assert.strictEqual(r.reloadEvery, argv.includes('--reload-every=3m') ? 180 : 0, label + ': wrong --reload-every');
         }
+    });
+
+    // Preroll mode reopens the channel as a fresh viewer each interval. Its one decision must
+    // never cut a break short, and must not start a visit too late to play.
+    check('tool: preroll mode reloads on the interval, never mid-break or right before the deadline', () => {
+        const { shouldReload } = require('../tools/capture-har.js');
+        const M = 60000, T0 = 1e6, END = T0 + 30 * M;
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, 0, END, 0), false, 'off when no interval');
+        assert.strictEqual(shouldReload(T0 + 2 * M, T0, 0, END, 3 * M), false, 'before the interval');
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, 0, END, 3 * M), true, 'at the interval');
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, T0 + 3 * M - 30000, END, 3 * M), false, 'an ad 30s ago: break running');
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, T0 + 3 * M - 61000, END, 3 * M), true, 'last ad over a minute ago');
+        assert.strictEqual(shouldReload(END - 40000, T0, 0, END, 3 * M), false, 'too close to the deadline');
+        // A client-side ad marks no playlist; its ad-host request holds reloads for two minutes.
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, 0, END, 3 * M, T0 + 3 * M - 90000), false, 'client-side ad 90s ago');
+        assert.strictEqual(shouldReload(T0 + 3 * M, T0, 0, END, 3 * M, T0 + 3 * M - 121000), true, 'client-side ad over 2 min ago');
+        const src = read('tools/capture-har.js');
+        // A fresh context per visit is what makes it cold; a leftover page would be counted too.
+        assert.ok(src.includes("send('Target.createBrowserContext'"), 'visits must get a fresh browser context');
+        assert.ok(src.includes("send('Target.disposeBrowserContext'"), 'old contexts must be disposed');
+        assert.ok(/if \(RELOAD_MS\) \{\s*for \(const t of otherPages\)/.test(src), 'preroll mode must close pages already open');
+        assert.ok(src.includes('entries.push({ startedDateTime: info.startedDateTime, _load: info.load,'), 'playlists must carry their load');
+        assert.ok(src.includes("if (!allBreaks && !RELOAD_MS && adsSeenAt"), 'preroll mode must not stop at the first break');
     });
 
     // --inject must hand the page JavaScript. A uBlock resource's first line is its resource
@@ -3281,6 +3307,40 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         const out = (r.stderr || '') + (r.stdout || '');
         assert.ok(!/is not defined|TypeError|SyntaxError/.test(out), 'the CLI died before connecting: ' + out.trim());
         assert.ok(/ECONNREFUSED/.test(out), 'expected a refused connection, got: ' + out.trim());
+    });
+
+    check('tool: preroll mode recognises a client-side ad request by host, as vaft does', () => {
+        const { csaiAdRequestKind } = require('../tools/capture-har.js');
+        assert.strictEqual(csaiAdRequestKind('https://edge.ads.twitch.tv/ads?bp=midroll&x=1'), 'midroll');
+        assert.strictEqual(csaiAdRequestKind('https://edge.ads.twitch.tv/ads?bp=preroll'), 'preroll');
+        assert.strictEqual(csaiAdRequestKind('https://EDGE.ADS.TWITCH.TV/ads'), 'unknown');
+        assert.strictEqual(csaiAdRequestKind('https://x.edge.ads.twitch.tv/ads?bp=midroll'), 'midroll');
+        for (const no of ['https://example.com/t?r=edge.ads.twitch.tv', 'https://edge.ads.twitch.tv.evil.example/ads',
+                          'https://edge.ads.twitch.tv/ads?bp=midroll&afmt=DIRECTORY_BANNER', 'not a url', '']) {
+            assert.strictEqual(csaiAdRequestKind(no), null, no);
+        }
+        // One host rule, not two: the tool's pattern must stay vaft's.
+        const tool = read('tools/capture-har.js').match(/const CsaiAdHost = (\/.*\/);/);
+        const vaft = read('vaft/vaft.user.js').match(/const CsaiAdHost = (\/.*\/);/);
+        assert.ok(tool && vaft && tool[1] === vaft[1], 'capture-har.js and vaft disagree on the ad host');
+        assert.ok(/const repeat = kind && m\.params\.request\.url === lastCsaiUrl && Date\.now\(\) - lastCsaiAt < 5000;/.test(read('tools/capture-har.js')),
+            'a request seen by both the page and the service worker must count once');
+        assert.ok(read('tools/capture-har.js').includes("t.type === 'page' && /^https?:/.test(t.url || '')"), 'only website pages count as already open');
+        assert.ok(read('tools/capture-har.js').includes('shouldReload(Date.now(), lastLoadAt, lastAdAt, deadline, RELOAD_MS, lastCsaiAt)'),
+            'the loop must pass the client-side ad time');
+    });
+
+    // An unreadable or too-short interval must fail before connecting, not quietly run without
+    // reloading: NaN is falsy, so a truthiness check turned preroll mode off for --reload-every=abc.
+    check('tool: a bad --reload-every is refused rather than silently ignored', () => {
+        for (const bad of ['--reload-every=abc', '--reload-every=20s']) {
+            const r = require('child_process').spawnSync(process.execPath,
+                [require('path').join(require('./extract.js').ROOT, 'tools/capture-har.js'), 'somechannel', '--time=2s', '--port', '1', bad],
+                { encoding: 'utf8', timeout: 15000 });
+            const out = (r.stderr || '') + (r.stdout || '');
+            assert.strictEqual(r.status, 1, bad + ': expected exit 1, got ' + r.status + ': ' + out.trim());
+            assert.ok(/--reload-every needs at least 45s/.test(out), bad + ': ' + out.trim());
+        }
     });
 
     check('tool: an oversized HAR is refused with guidance, not a V8 error', () => {

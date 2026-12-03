@@ -148,6 +148,28 @@ node tools/capture-har.js <channel> --time=15m capture.har
 node tools/fixture-from-polls.js --break --har capture.har > tests/fixtures/<name>.json
 ```
 
+**Hunting prerolls.** Midrolls depend on the streamer, and a logged-out session gets few: three
+channels watched for 26 minutes each on 2026-12-03 served none. A cold first visit is when Twitch
+most often serves an ad, so `--reload-every=3m` reopens the channel every 3 minutes as a brand-new
+viewer, each visit in a fresh browser context (no cookies, no storage):
+
+```
+node tools/capture-har.js <channel> --time=30m prerolls.har --reload-every=3m --inject=vaft/vaft.user.js
+```
+
+It never reloads while a break is running: it waits until ad-laden playlists have stopped for a
+minute, and for two minutes after a request to Twitch's ad host (`edge.ads.twitch.tv`, matched by
+host exactly as vaft does), because a client-side ad never marks the playlist and a reload would
+otherwise cut it off. That two minutes is a guess sized to a few 30s ads, and the guard has not
+yet been seen firing on a real client-side ad. Each visit's line counts those requests.
+
+It runs to the deadline rather than stopping at the first break, and prints a line per visit plus a summary of which visits drew an ad. Every saved playlist carries `_load`, the visit
+that fetched it. It closes any page already open in that browser first, because auto-attach would
+capture it too and credit its playlists to the current visit -- a tab left playing by an earlier
+run doubled every visit's count in testing -- and closes its own tab when it finishes. With
+`--inject`, the console log marks each visit (`load N (fresh profile)`), so vaft's handling of
+each preroll can be read visit by visit. The minimum interval is 45s.
+
 `--break` is what makes that second step produce something committable: a 15-minute capture holds
 ~1400 polls across several rotating signed variant URLs, and feeding all of them in yields a
 fixture tens of megabytes wide. It narrows to **one** variant's run through the break — one only,
