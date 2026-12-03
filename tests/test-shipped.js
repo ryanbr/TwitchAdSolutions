@@ -629,6 +629,97 @@ check('strip: skipping leaves a newer script\'s version marker untouched', () =>
 });
 
 // ============================================================
+// CSAI page ads (v68.5.63) — browse-page formats are not stream breaks
+// ============================================================
+// On the directory and following pages Twitch requests DIRECTORY_BANNER and
+// OUTSTREAM_BROWSE_PAGE_VIDEO from edge.ads.twitch.tv, both carrying bp=midroll. They were logged
+// as midrolls "vaft never saw" and armed the playlist capture (issue #270 logs; a capture with
+// page-load polls 35 minutes before its break). URLs are shaped like the ones in those logs.
+console.log('--- CSAI page ads (shipped) ---');
+{
+    const U = (q) => 'https://edge.ads.twitch.tv/ads?dur=60&dt=2&' + q + '&pbid=twitch&plat=web';
+    for (const f of VAFT) {
+        check(f + ': csaiAdType tells page ads from stream ads', () => {
+            const { csaiAdType } = load([extractFunction(f, 'csaiAdType')], ['csaiAdType'], QUIET);
+            assert.strictEqual(csaiAdType(U('afmt=DIRECTORY_BANNER&bp=midroll')), 'page ad DIRECTORY_BANNER');
+            assert.strictEqual(csaiAdType(U('afmt=OUTSTREAM_BROWSE_PAGE_VIDEO&bp=midroll')), 'page ad OUTSTREAM_BROWSE_PAGE_VIDEO');
+            // Anything else keeps the bp= classification, afmt or not.
+            assert.strictEqual(csaiAdType(U('bp=midroll')), 'midroll');
+            assert.strictEqual(csaiAdType(U('afmt=VIDEO&bp=preroll')), 'preroll');
+            assert.strictEqual(csaiAdType(U('afmt=STANDARD_VIDEO')), 'unknown');
+            // afmt is read as a parameter, not found anywhere in the URL.
+            assert.strictEqual(csaiAdType(U('xafmt=DIRECTORY_BANNER&bp=midroll')), 'midroll');
+        });
+    }
+    // countCsaiRequest, run against a recording postTwitchWorkerMessage and console.
+    const run = (f, calls) => {
+        const logs = [], sent = [];
+        const PRE = `const console = { log: (m) => __logs.push(m) };
+            let CapturePlaylists = true; let csaiCaptureArmedAt = 0;
+            const csaiRequestCounts = Object.create(null);
+            const playerBufferState = { inAdBreak: false, channelName: 'chan' };
+            function postTwitchWorkerMessage(k) { __sent.push(k); }`;
+        const fn = new Function('__logs', '__sent', PRE + '\n' + extractFunction(f, 'countCsaiRequest')
+            + '\nreturn { countCsaiRequest, setNow: (t) => { csaiCaptureArmedAt = t; } };')(logs, sent);
+        for (const [type, t] of calls) { fn.setNow(-1e12); fn.countCsaiRequest(type, t || 'fetch'); }
+        return { logs, sent };
+    };
+    for (const f of VAFT) {
+        check(f + ': a page ad neither arms the capture nor claims a missed ad', () => {
+            const r = run(f, [['page ad DIRECTORY_BANNER']]);
+            assert.deepStrictEqual(r.sent, [], 'a page ad must not arm the playlist capture');
+            assert.strictEqual(r.logs.length, 1);
+            assert.ok(r.logs[0].includes('page ad DIRECTORY_BANNER'), r.logs[0]);
+            assert.ok(r.logs[0].includes('outside the player'), r.logs[0]);
+            assert.ok(!r.logs[0].includes('vaft never saw'), r.logs[0]);
+        });
+        check(f + ': a stream midroll still arms and still reports the miss', () => {
+            const r = run(f, [['midroll']]);
+            assert.deepStrictEqual(r.sent, ['ArmCapture']);
+            assert.ok(r.logs[0].includes('vaft never saw this ad'), r.logs[0]);
+        });
+        check(f + ': page-ad lines are deduped like the rest (first, then every 10th)', () => {
+            const r = run(f, Array.from({ length: 20 }, () => ['page ad OUTSTREAM_BROWSE_PAGE_VIDEO']));
+            assert.strictEqual(r.logs.length, 3);
+            assert.ok(r.logs[2].includes('20 of this format so far'), r.logs[2]);
+        });
+        check(f + ': both CSAI call sites classify through csaiAdType', () => {
+            assert.strictEqual(read(f).split('const csaiType = csaiAdType(csaiUrl);').length - 1, 2);
+        });
+    }
+}
+
+// ============================================================
+// Ad-detected line leads with the pod's filled length while ads are unmarked (v68.5.63)
+// ============================================================
+// Sliced from processM3U8 by its own boundaries and run with the inputs it reads.
+console.log('--- ad-detected pod line (shipped) ---');
+{
+    const slicePodInfo = (f) => {
+        const src = read(f);
+        const i = src.indexOf('                const podInfo = declaredAds > 0');
+        const j = src.indexOf("                    : ' ad(s), no declared duration';", i);
+        assert.ok(i > 0 && j > i, f + ': podInfo block found');
+        return src.slice(i, j) + "                    : ' ad(s), no declared duration';\n";
+    };
+    const pod = (f, podLength, declaredAds, declaredSec, podSeconds) =>
+        new Function('podLength', 'declaredAds', 'declaredSec', 'declared',
+            slicePodInfo(f) + 'return podInfo;')(podLength, declaredAds, declaredSec, { podSeconds });
+    for (const f of VAFT) {
+        check(f + ': unmarked ads -> the pod filled length leads (the 2-ad, 21s pod)', () => {
+            assert.strictEqual(pod(f, 2, 1, 15.241, 21), ' ad(s), 21s filled (1 of 2 marked so far, 15.2s)');
+        });
+        check(f + ': every ad marked, or no pod length -> the line is as before', () => {
+            assert.strictEqual(pod(f, 2, 2, 21.482, 21), ' ad(s), 21.5s declared');
+            assert.strictEqual(pod(f, 1, 1, 30.241, 30), ' ad(s), 30.2s declared');
+            assert.strictEqual(pod(f, 3, 1, 30.2, 0), ' ad(s), 30.2s declared (1 marked in window)');
+            assert.strictEqual(pod(f, 1, 2, 45.4, 30), ' ad(s), 45.4s declared (2 marked in window)');
+            assert.strictEqual(pod(f, 2, 0, 0, 0), ' ad(s), no declared duration');
+        });
+    }
+}
+
+// ============================================================
 // stripAdSegments — the core strip path, against the shipped source
 // ============================================================
 // test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
@@ -4555,7 +4646,9 @@ function csaiHostMatching() {
             // on a non-string. The branch must consume what the helper returned.
             const src = read(file);
             assert.ok(/const csaiUrl = csaiAdRequestUrl\(/.test(src), 'no csaiUrl binding');
-            assert.ok(/csaiType = csaiUrl\.includes\('bp=midroll'\)/.test(src),
+            // vaft classifies through csaiAdType(csaiUrl) since v68.5.63; the others inline it.
+            assert.ok(/csaiType = csaiUrl\.includes\('bp=midroll'\)/.test(src)
+                   || /csaiType = csaiAdType\(csaiUrl\)/.test(src),
                 'csaiType is still derived from the raw argument, which can be a Request');
         });
     }
