@@ -38,11 +38,14 @@ const QUIET = 'const console = { log: () => {} };';
 // to the release. The sweeps below were written when every multi-ad capture stopped at its first
 // ad; they name these so the truncation claims stay asserted for the rest, and a further whole-pod
 // capture still surfaces as a failure.
-const WHOLE_POD = ['midroll-2adpod-2026-12-03.json', 'midroll-warn-2026-12-03.json', 'midroll-pageopen-2026-12-03.json'];
+const WHOLE_POD = ['midroll-2adpod-2026-12-03.json', 'midroll-warn-2026-12-03.json', 'midroll-pageopen-2026-12-03.json',
+    'midroll-pageopen2-2026-12-03.json'];
 // Captured while vaft ran a ~4s backup search on every ad poll (the behaviour v68.5.74 removed), so
 // polls were held and recorded late: gaps up to 5.8s and one poll out of order. Exempt from the
 // 3500ms contiguity bound by name, still capped, so a real hole cannot hide behind the exemption.
-const SEARCH_DELAYED = { 'midroll-pageopen-2026-12-03.json': 6000 };
+// midroll-pageopen2 is the same with v68.5.74's hold: a full search still runs at break start and
+// each time the 20s hold expires, and those three searches are its 5.4s gaps.
+const SEARCH_DELAYED = { 'midroll-pageopen-2026-12-03.json': 6000, 'midroll-pageopen2-2026-12-03.json': 6000 };
 // A capture can hold polls from more than one playlist session: midroll-pageopen has one poll of a
 // second session (its own trigger URL, MEDIA-SEQUENCE 0) opening on a preroll. Per-pod checks run on
 // the capture's main session, the trigger URL most polls carry; a poll with no trigger line stays in.
@@ -4066,9 +4069,12 @@ function allFixtures() {
                 assert.deepStrictEqual(rows.map((r) => r[1].pos), [...Array(podLen).keys()],
                     'expected positions 0..' + (podLen - 1) + ' once each');
                 for (let i = 1; i < rows.length; i++) {
-                    // The ID carries the duration in nanoseconds; START-DATE is millisecond-precision.
+                    // The ID carries the duration in nanoseconds; START-DATE is truncated to the
+                    // millisecond, so the next ad can read up to 1ms before the computed end
+                    // (midroll-pageopen2: 30.230999985s ends at .267999985, printed .267), and float
+                    // error at ~1.8e12ms decides which side of 1 that lands on.
                     const prevEnd = Date.parse(rows[i - 1][0]) + rows[i - 1][1].durMs;
-                    assert.ok(Math.abs(Date.parse(rows[i][0]) - prevEnd) < 1,
+                    assert.ok(Math.abs(Date.parse(rows[i][0]) - prevEnd) <= 1.01,
                         'ad ' + i + ' does not start where ad ' + (i - 1) + ' ends');
                 }
             });
@@ -4219,12 +4225,17 @@ function allFixtures() {
             const podSec = Number((ads[0].match(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/) || [])[1]);
             const podLen = Number((ads[0].match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/) || [])[1]);
             if (!Number.isFinite(podSec) || podLen < 2) { continue; }
+            // Keyed on the segment's PROGRAM-DATE-TIME, not its URL: a URL can change under the same
+            // segment (midroll-pageopen2's first poll, midroll-rotation mid-break), and counting by
+            // URL would count that segment twice.
             const segs = new Set();
             const whole = WHOLE_POD.includes(name);
             for (const poll of ads) {
                 const lines = poll.split('\n');
                 for (let i = 0; i < lines.length - 1; i++) {
-                    if (lines[i].startsWith('#EXTINF') && !lines[i].includes(',live')) { segs.add(lines[i + 1]); }
+                    if (lines[i].startsWith('#EXTINF') && !lines[i].includes(',live')) {
+                        segs.add(i > 0 && lines[i - 1].startsWith('#EXT-X-PROGRAM-DATE-TIME') ? lines[i - 1] : lines[i + 1]);
+                    }
                 }
             }
             rows.push({ name: name, podSec: podSec, mediaSec: segs.size * 2, whole: whole });
@@ -5262,7 +5273,7 @@ function lastResortHold() {
             // Decided before the reorders, so the logging ones can skip held polls; applied after
             // all of them, so nothing reorders the held list.
             const decl = src.indexOf('const holdingLastResort');
-            const fast = src.indexOf('if (!holdingLastResort && FastAutoplayFirstTry');
+            const fast = src.indexOf('if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry');
             const lastReorder = src.indexOf('if (isDoingMinimalRequests && streamInfo.LastCommittedBackupPlayerType');
             const apply = src.indexOf('if (holdingLastResort) {');
             const loop = src.indexOf('for (let playerTypeIndex = 0; !backupM3u8');
@@ -5313,12 +5324,15 @@ function lastResortHold() {
         });
         check(file + ': a held poll logs no search order, a full search still does', () => {
             const src = fnSrc(file);
-            const run = (holding) => {
+            const run = (holding, extra) => {
                 const logs = [];
-                const blocks = braceBlock(src, 'if (!holdingLastResort && FastAutoplayFirstTry') + '\n'
+                const declAt = src.indexOf('const heldAutoplayTriedLast');
+                const decl = src.slice(declAt, src.indexOf(';', declAt) + 1);
+                const blocks = decl + '\n' + braceBlock(src, 'if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry') + '\n'
                     + braceBlock(src, 'if (!holdingLastResort && streamInfo.LoggedBackupAdsByType');
                 const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
-                const si = { LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0, LoggedBackupAdsByType: new Set(['embed', 'site']) };
+                const si = Object.assign({ LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0, LoggedBackupAdsByType: new Set(['embed', 'site']),
+                    AllBackupsAdLadenAt: 0, LastCommittedBackupPlayerType: null }, extra || {});
                 new Function('streamInfo', 'holdingLastResort', 'playerTypesToTry', 'console', 'FastAutoplayFirstTry', 'PreferLowQualityBackup', blocks)(
                     si, holding, list, { log: (m) => logs.push(String(m)) }, true, true);
                 return { logs, list };
@@ -5328,6 +5342,30 @@ function lastResortHold() {
             const full = run(false);
             assert.ok(full.logs.some((l) => /Fast-autoplay first-try/.test(l)) && full.logs.some((l) => /Contamination-aware reorder/.test(l)), full.logs.join(' | '));
             assert.strictEqual(full.list[0], 'autoplay');
+        });
+        check(file + ': when a hold on autoplay runs out, no "probing autoplay first" line', () => {
+            // The held type is moved last before the search (the block tested above), so the
+            // fast-autoplay move would be undone and its line false. A field log (68.5.76) printed
+            // it on each hold expiry. Held on another type, autoplay first is still true.
+            const src = fnSrc(file);
+            const declAt = src.indexOf('const heldAutoplayTriedLast');
+            const decl = src.slice(declAt, src.indexOf(';', declAt) + 1);
+            const fastAuto = braceBlock(src, 'if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry');
+            const runFast = (committed) => {
+                const logs = [];
+                const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
+                const si = { LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0, LoggedBackupAdsByType: new Set(),
+                    AllBackupsAdLadenAt: Date.now() - 21000, LastCommittedBackupPlayerType: committed };
+                new Function('streamInfo', 'holdingLastResort', 'playerTypesToTry', 'console', 'FastAutoplayFirstTry', 'PreferLowQualityBackup', decl + '\n' + fastAuto)(
+                    si, false, list, { log: (m) => logs.push(String(m)) }, true, true);
+                return { logs, list };
+            };
+            const autoplayHeld = runFast('autoplay');
+            assert.deepStrictEqual(autoplayHeld.logs, []);
+            assert.deepStrictEqual(autoplayHeld.list, ['embed', 'site', 'popout', 'mobile_web', 'autoplay']);
+            const embedHeld = runFast('embed');
+            assert.ok(embedHeld.logs.some((l) => /Fast-autoplay first-try/.test(l)), embedHeld.logs.join(' | '));
+            assert.strictEqual(embedHeld.list[0], 'autoplay');
         });
         const earlyReload = (allAdAt, calls) => {
             const src = fnSrc(file);
@@ -6032,8 +6070,8 @@ function realWarn() {
         assert.ok(marked.length > 0 && marked.every((t) => t.includes('CLASS="twitch-maf-ad"')));
         assert.ok(marked.every((t) => /X-TTV-MAF-AD-SDA-SEQUENCE-LENGTH="/.test(t)));
     });
-    // Five whole captures, one rule nothing reads yet: the release step is the held ad segments
-    // plus one. Asserted so a fifth capture that breaks it surfaces.
+    // Six whole captures, one rule nothing reads yet: the release step is the held ad segments
+    // plus one. Asserted so a seventh capture that breaks it surfaces.
     check('whole captures: the held block is released in one step of (ad segments + 1)', () => {
         const { seq, adSegs } = setup();
         for (const name of ['midroll-complete30-2026-12-02.json', 'midroll-rotation-2026-12-03.json', ...WHOLE_POD]) {

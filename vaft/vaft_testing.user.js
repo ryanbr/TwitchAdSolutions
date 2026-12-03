@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.32
+// @version      715.0.33
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 747;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 748;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2274,11 +2274,15 @@
                 && !!streamInfo.LastCommittedBackupPlayerType
                 && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
             // On a held poll the reorders below are discarded, so they are skipped: their log
-            // lines would describe a search order that is not used.
+            // lines would describe a search order that is not used. The same holds for the
+            // fast-autoplay move on the search after a hold runs out with autoplay held: the
+            // held type is moved last below, so "probing autoplay first" would be false.
+            const heldAutoplayTriedLast = !holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0
+                && streamInfo.LastCommittedBackupPlayerType === 'autoplay';
             // FastAutoplayFirstTry: prepend autoplay when prior break exhausted Source-tier.
             // Periodic re-probe every Nth consecutive fast-autoplay win — catches channel
             // recovery (Twitch reversing CSAI delivery).
-            if (!holdingLastResort && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
+            if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
                 const FastAutoplayReprobeInterval = 5;
                 const consecutive = streamInfo.FastAutoplayConsecutive || 0;
                 if (consecutive >= FastAutoplayReprobeInterval) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.76
+// @version      68.5.77
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 162;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 163;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2373,7 +2373,11 @@
                 && !!streamInfo.LastCommittedBackupPlayerType
                 && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
             // On a held poll the reorders below are discarded, so they are skipped: their log
-            // lines would describe a search order that is not used.
+            // lines would describe a search order that is not used. The same holds for the
+            // fast-autoplay move on the search after a hold runs out with autoplay held: the
+            // held type is moved last below, so "probing autoplay first" would be false.
+            const heldAutoplayTriedLast = !holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0
+                && streamInfo.LastCommittedBackupPlayerType === 'autoplay';
             // FastAutoplayFirstTry: when the immediately prior break committed autoplay via
             // PreferLowQualityBackup escape hatch (all 4 Source types contaminated), this
             // channel is currently SSAI-uniform — Source-tier probes are wasted ~1.5s of
@@ -2389,7 +2393,7 @@
             // 360p for the entire session — Source-tier is never re-tested so we'd miss
             // a Source-clean break. Costs ~1.5-2s of probe-loop once every N breaks; N=5
             // means ~25-50min between re-probes at typical break density.
-            if (!holdingLastResort && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
+            if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
                 const FastAutoplayReprobeInterval = 5;
                 const consecutive = streamInfo.FastAutoplayConsecutive || 0;
                 if (consecutive >= FastAutoplayReprobeInterval) {
