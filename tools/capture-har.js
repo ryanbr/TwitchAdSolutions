@@ -22,6 +22,13 @@
 //
 // Then: node tools/fixture-from-polls.js --break --har out.har > tests/fixtures/<name>.json
 //
+// PREROLL MODE: --reload-every=3m reopens the channel every 3 minutes as a brand-new viewer, in a
+// fresh browser context (no cookies, no storage), because a cold first visit is when Twitch most
+// often serves an ad. Midrolls depend on the streamer: three channels watched for 26 minutes each
+// on 2026-12-03 served none at all. A reload never interrupts a break -- it waits until ad-laden
+// playlists have stopped for a minute -- and every saved playlist carries `_load`, the number of
+// the load that fetched it, so a break can be tied to the visit that got it. Implies --all-breaks.
+//
 // TWO THINGS THAT ARE NOT OBVIOUS, both of which cost a run to find:
 //
 // 1. Twitch fetches media playlists from inside a Web Worker, which is its own CDP target.
@@ -72,8 +79,10 @@ function parseCli(argv) {
     const allBreaks = argv.includes('--all-breaks');
     const timeArg = argv.find((a) => a.startsWith('--time='));
     const injectArg = argv.find((a) => a.startsWith('--inject='));
+    const reloadArg = argv.find((a) => a.startsWith('--reload-every='));
     const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
-        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time=') && !a.startsWith('--inject='));
+        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time=') && !a.startsWith('--inject=')
+            && !a.startsWith('--reload-every='));
     const positionals = rest.slice(1);
     // The legacy positional window is SECONDS and only counts when it is bare digits; --time
     // defaults to MINUTES. The two units differ, which is why the resolved window is echoed.
@@ -86,8 +95,38 @@ function parseCli(argv) {
         port: port,
         allBreaks: allBreaks,
         timeArg: timeArg,
-        inject: injectArg ? injectArg.slice('--inject='.length) : null
+        inject: injectArg ? injectArg.slice('--inject='.length) : null,
+        // Seconds between fresh loads, or 0 when off. Same units as --time (bare number = minutes).
+        reloadEvery: reloadArg ? parseWindow(reloadArg.slice('--reload-every='.length)) : 0
     };
+}
+
+// Preroll mode's one decision, pure so it can be tested. Reload when the interval is up, but
+// never while a break is running (an ad-laden playlist in the last minute), and never so close to
+// the deadline that the new load could not even get its player started (~20s) and polled.
+//
+// A client-side (CSAI) ad never marks the playlist, so the playlist test alone would reload straight
+// through one. Its request to Twitch's ad host is the only sign, and one request can open a pod of
+// several 30s ads, so it holds reloads for longer: 120s, a guess sized to a few ads, not a measurement.
+function shouldReload(now, lastLoadAt, lastAdAt, deadline, everyMs, lastCsaiAt) {
+    if (!everyMs) { return false; }
+    if (now - lastLoadAt < everyMs) { return false; }
+    if (lastAdAt && now - lastAdAt < 60000) { return false; }
+    if (lastCsaiAt && now - lastCsaiAt < 120000) { return false; }
+    return deadline - now > 45000;
+}
+
+// The same host rule as vaft's CsaiAdHost (a test keeps them identical): parsed hostname, never a
+// substring, so '?r=edge.ads.twitch.tv' on someone else's URL is not an ad. Browse-page formats
+// come from the same host but are not player ads (vaft's csaiAdType), so they do not count.
+const CsaiAdHost = /(^|\.)edge\.ads\.twitch\.tv$/;
+function csaiAdRequestKind(url) {
+    let host = '';
+    try { host = new URL(String(url)).hostname; } catch { return null; }
+    if (!CsaiAdHost.test(host)) { return null; }
+    const afmt = (/[?&]afmt=([A-Za-z0-9_]+)/.exec(String(url)) || [])[1] || '';
+    if (/BANNER|OUTSTREAM/i.test(afmt)) { return null; }
+    return /[?&]bp=midroll/.test(url) ? 'midroll' : /[?&]bp=preroll/.test(url) ? 'preroll' : 'unknown';
 }
 
 const argv = process.argv.slice(2);
@@ -132,9 +171,17 @@ if (isCli) {
         process.exitCode = 1;
         process.exit(1);
     }
+    // !== 0, not truthiness: an unreadable value parses to NaN, which is falsy, and would turn
+    // preroll mode silently off rather than fail.
+    if (cli.reloadEvery !== 0 && !(Number.isFinite(cli.reloadEvery) && cli.reloadEvery >= 45)) {
+        process.stderr.write('error: --reload-every needs at least 45s (the player takes ~20s to start), e.g. --reload-every=3m\n');
+        process.exitCode = 1;
+        process.exit(1);
+    }
     if (!CHANNEL) {
         process.stderr.write('usage: capture-har.js <channel> [--time=40m] [out.har] [--port 9222] [--all-breaks]\n'
                            + '       [--inject=vaft/vaft.user.js]  run a script in the page, log its console\n'
+                           + '       [--reload-every=3m]  reopen as a fresh viewer each interval (preroll hunting)\n'
                            + '       (a bare --time=40 means minutes; a POSITIONAL window is seconds)\n'
                            + '       (start Chrome with --remote-debugging-port=<port> first)\n'
                            + '       several channels: one browser and one capture each, on separate\n'
@@ -165,6 +212,10 @@ if (isCli) {
             consoleLines.push(((Date.now() - startedAtMs) / 1000).toFixed(1).padStart(7) + 's ' + kind + ' ' + text);
         };
         let pageSession = null;
+        const RELOAD_MS = (cli.reloadEvery || 0) * 1000;
+        let load = 0, lastLoadAt = 0, context = null, targetId = null;
+        let lastCsaiAt = 0, lastCsaiUrl = '';
+        const csaiByLoad = new Map();
 
         await new Promise((r) => ws.addEventListener('open', r));
 
@@ -205,11 +256,25 @@ if (isCli) {
                 const d = m.params.exceptionDetails || {};
                 note('EXCEPTION', ((d.exception && d.exception.description) || d.text || '').split('\n')[0]);
             }
+            if (m.method === 'Network.requestWillBeSent' && m.params.request) {
+                const kind = csaiAdRequestKind(m.params.request.url);
+                // Every target is attached, Twitch's service worker included, so one request can be
+                // reported by both the page and the worker: the same URL within 5s counts once.
+                const repeat = kind && m.params.request.url === lastCsaiUrl && Date.now() - lastCsaiAt < 5000;
+                if (kind && !repeat) {
+                    lastCsaiUrl = m.params.request.url;
+                    lastCsaiAt = Date.now();
+                    csaiByLoad.set(load, (csaiByLoad.get(load) || 0) + 1);
+                    // The kind only: these URLs carry per-impression identifiers.
+                    note('csai', 'client-side ad request (' + kind + ')');
+                    if (RELOAD_MS) { process.stderr.write('  client-side ad request, ' + kind + ' (load ' + load + ')\n'); }
+                }
+            }
             if (m.method === 'Network.responseReceived' && m.params.response) {
                 const r = m.params.response;
                 const mime = r.mimeType || '';
                 if (r.url.includes('.m3u8') || /mpegurl/i.test(mime)) {
-                    meta.set(m.params.requestId, { url: r.url, mimeType: mime,
+                    meta.set(m.params.requestId, { url: r.url, mimeType: mime, load: load,
                         startedDateTime: new Date().toISOString(), sessionId: m.sessionId });
                 }
             }
@@ -218,7 +283,7 @@ if (isCli) {
                 meta.delete(m.params.requestId);
                 const body = await send('Network.getResponseBody', { requestId: m.params.requestId }, info.sessionId);
                 if (body && typeof body.body === 'string' && body.body) {
-                    entries.push({ startedDateTime: info.startedDateTime,
+                    entries.push({ startedDateTime: info.startedDateTime, _load: info.load,
                         request: { url: info.url },
                         response: { content: { text: body.body, mimeType: info.mimeType,
                             encoding: body.base64Encoded ? 'base64' : undefined } } });
@@ -227,16 +292,60 @@ if (isCli) {
         });
 
         await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-        await send('Target.createTarget', { url: 'https://www.twitch.tv/' + CHANNEL });
+        // One visit. In preroll mode each runs in its own new browser context, which is what makes it
+        // a cold first visit; the previous visit's tab and context go first, so only one page is ever
+        // playing (a second tab in the same browser stops polling -- see the header).
+        const openLoad = async () => {
+            if (targetId) { await send('Target.closeTarget', { targetId }); targetId = null; }
+            if (context) { await send('Target.disposeBrowserContext', { browserContextId: context }); context = null; }
+            if (RELOAD_MS) {
+                const c = await send('Target.createBrowserContext', {});
+                context = (c && c.browserContextId) || null;
+                if (!context) { process.stderr.write('WARNING: could not create a fresh browser context; this load reuses the profile, so it is not a cold visit\n'); }
+            }
+            const t = await send('Target.createTarget', Object.assign({ url: 'https://www.twitch.tv/' + CHANNEL },
+                context ? { browserContextId: context } : {}));
+            targetId = (t && t.targetId) || null;
+            load++;
+            lastLoadAt = Date.now();
+            note('load', 'load ' + load + (context ? ' (fresh profile)' : ''));
+        };
+        // A page already open in this browser is captured too -- auto-attach covers it -- and its
+        // playlists would be credited to whatever load is current. Measured: a tab left playing by an
+        // earlier capture doubled every load's count. Preroll mode needs per-load numbers to mean
+        // something, so it closes them; otherwise this only warns, as it always behaved.
+        const existing = ((await send('Target.getTargets', {})) || {}).targetInfos || [];
+        // Websites only: about:blank and chrome:// pages poll nothing.
+        const otherPages = existing.filter((t) => t.type === 'page' && /^https?:/.test(t.url || ''));
+        if (otherPages.length) {
+            if (RELOAD_MS) {
+                for (const t of otherPages) { await send('Target.closeTarget', { targetId: t.targetId }); }
+                process.stderr.write('note: closed ' + otherPages.length + ' page(s) already open in this browser, so only this capture\'s visits are counted\n');
+            } else {
+                process.stderr.write('WARNING: ' + otherPages.length + ' other page(s) are open in this browser and will be captured too.'
+                    + ' Use a dedicated browser per capture.\n');
+            }
+        }
+        await openLoad();
         process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's ('
-            + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks ? ', every break' : '')
+            + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks || RELOAD_MS ? ', every break' : '')
+            + (RELOAD_MS ? ', fresh viewer every ' + cli.reloadEvery + 's' : '')
             + (INJECT ? ', injecting ' + cli.inject : '') + '\n');
+        const isAdEntry = (e) => decode(e).includes('twitch-stitched-ad');
+        const loadSummary = (n) => {
+            const mine = entries.filter((e) => e._load === n);
+            return 'load ' + n + ': ' + mine.length + ' playlists, ' + mine.filter(isAdEntry).length + ' ad-laden, '
+                + (csaiByLoad.get(n) || 0) + ' client-side ad request(s)'
+                // Seen live: a visit whose page took 34s to load, so the window closed before it played.
+                + (mine.length ? '' : ' -- never started playing (slow page load, or the window ended first)');
+        };
 
-        const adCount = () => entries.filter((e) => decode(e).includes('twitch-stitched-ad')).length;
+        const adCount = () => entries.filter(isAdEntry).length;
         const deadline = Date.now() + SECONDS * 1000;
         let adsSeenAt = 0;
         let reported = 0;
         let lastAdCount = 0;
+        let lastAdAt = 0;
     let warnedQuiet = false;
     const startedAt = Date.now();
         while (Date.now() < deadline) {
@@ -258,6 +367,7 @@ if (isCli) {
                 + ' every target. Restart this capture.\n');
         }
         const ads = adCount();
+            if (ads > lastAdCount) { lastAdAt = Date.now(); }
             if (ads > 0 && !adsSeenAt) {
                 adsSeenAt = Date.now();
                 process.stderr.write('  AD BREAK detected (' + ads + ' ad-laden playlists so far)\n');
@@ -270,16 +380,25 @@ if (isCli) {
             // within ~5 minutes, so the extra window bought nothing. --all-breaks runs to the
             // deadline instead, collecting every break -- more pod shapes per channel, and the only
             // way an anonymous session might catch a full multi-ad pod playing out.
-            if (!allBreaks && adsSeenAt && Date.now() - adsSeenAt > 120000) {
+            if (!allBreaks && !RELOAD_MS && adsSeenAt && Date.now() - adsSeenAt > 120000) {
                 process.stderr.write('  break captured plus 120s of tail, stopping\n');
                 break;
             }
-            if (allBreaks && ads > lastAdCount) {
-                lastAdCount = ads;
-                process.stderr.write('  ad-laden playlists: ' + ads + '\n');
+            if ((allBreaks || RELOAD_MS) && ads > lastAdCount) {
+                process.stderr.write('  ad-laden playlists: ' + ads + (RELOAD_MS ? ' (load ' + load + ')' : '') + '\n');
+            }
+            lastAdCount = ads;
+            if (shouldReload(Date.now(), lastLoadAt, lastAdAt, deadline, RELOAD_MS, lastCsaiAt)) {
+                process.stderr.write('  ' + loadSummary(load) + '; reopening as a fresh viewer\n');
+                await openLoad();
             }
         }
         fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
+        // Preroll mode leaves nothing playing: a tab left behind is captured by the next run.
+        if (RELOAD_MS) {
+            if (targetId) { await send('Target.closeTarget', { targetId }); }
+            if (context) { await send('Target.disposeBrowserContext', { browserContextId: context }); }
+        }
         if (INJECT) {
             fs.writeFileSync(OUT + '.console.log', consoleLines.join('\n') + '\n');
             process.stderr.write('saved ' + consoleLines.length + ' console lines to ' + OUT + '.console.log\n');
@@ -287,6 +406,15 @@ if (isCli) {
                 process.stderr.write('WARNING: the injected script never logged its loading line, so it'
                     + ' probably did not run before Twitch started.\n');
             }
+        }
+        if (RELOAD_MS) {
+            const withAds = [];
+            for (let n = 1; n <= load; n++) {
+                process.stderr.write('  ' + loadSummary(n) + '\n');
+                if (entries.some((e) => e._load === n && isAdEntry(e)) || csaiByLoad.get(n)) { withAds.push(n); }
+            }
+            process.stderr.write(load + ' loads, ' + withAds.length + ' with an ad break'
+                + (withAds.length ? ' (load ' + withAds.join(', ') + ')' : '') + '\n');
         }
         process.stderr.write('saved ' + entries.length + ' playlists to ' + OUT
             + ' (' + adCount() + ' carrying stitched-ad)\n');
@@ -299,11 +427,12 @@ if (isCli) {
                 + ' and nothing in this file is usable.\n');
         } else if (!adCount()) {
             process.stderr.write('no ad break in this window, but ' + entries.length + ' playlists'
-                + ' were captured, so the hooks worked. Midrolls depend on the streamer, so try'
-                + ' again or use a cold load on an unfollowed channel for a preroll.\n');
+                + ' were captured, so the hooks worked. '
+                + (RELOAD_MS ? load + ' fresh visits drew no preroll: try another channel, or a longer window.\n'
+                    : 'Midrolls depend on the streamer, so try again, or use --reload-every for prerolls.\n'));
         }
         process.exit(0);
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
 }
 
-module.exports = { parseWindow, parseCli, injectSource };
+module.exports = { parseWindow, parseCli, injectSource, shouldReload, csaiAdRequestKind };
