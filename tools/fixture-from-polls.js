@@ -16,6 +16,12 @@
 //   node tools/fixture-from-polls.js --har capture.har
 //   node tools/fixture-from-polls.js --har capture.har --master master.m3u8
 //   node tools/fixture-from-polls.js --break --har capture.har   # just the break window
+//   node tools/fixture-from-polls.js --break --har capture.har --variant <part of its URL>
+//
+// A HAR can hold more than one playback session: a 35-minute scan of one channel (2026-12-03)
+// also caught Twitch opening short 360p-only sessions with their own, different ad pods. --break
+// therefore keeps the variant with the MOST ad-laden polls and lists the others on stderr, and
+// --variant picks one by any part of its URL path instead (the label it prints works).
 //
 // The master (the usher.ttvnw.net response, carrying #EXT-X-STREAM-INF) is what
 // getStreamUrlForResolution, the codec-family tiering and the VIDEO-group name matching read,
@@ -121,17 +127,29 @@ function readHar(file) {
     }
     polls.sort((a, b) => a.at - b.at);
     masters.sort((a, b) => a.at - b.at);
-    // The master that served these polls is the last one fetched at or before the first poll. A
-    // session can fetch several (quality changes, channel switches), and picking the wrong one
-    // would pair a variant list with polls it never served.
-    let master = null;
-    if (masters.length && polls.length) {
-        const before = masters.filter((m) => m.at <= polls[0].at);
-        master = (before.length ? before[before.length - 1] : masters[0]).text;
-    } else if (masters.length) {
-        master = masters[0].text;
-    }
-    return { polls: polls, master: master, masterCount: masters.length };
+    return { polls: polls, master: pickMaster(masters, polls), masters: masters, masterCount: masters.length };
+}
+
+// The URL without its query string: a master lists a variant by the same path the polls fetch,
+// but the signed query can differ between the two.
+function urlPath(u) {
+    return String(u || '').split('?')[0].trim();
+}
+
+// The master that served these polls is one that LISTS their variant URL; among those, the last
+// fetched at or before the first poll. Only when no master lists it (raw files, a rotated URL)
+// does the time rule alone decide. Time alone picked wrongly once a HAR held a second session:
+// the warn scan's side session fetched its own 360p-only master minutes into the capture, and the
+// main break's polls were paired with that one -- variants the main stream never served.
+function pickMaster(masters, polls) {
+    if (!masters || !masters.length) { return null; }
+    if (!polls || !polls.length) { return masters[0].text; }
+    const first = polls[0];
+    const variant = urlPath(first.url);
+    const lists = variant ? masters.filter((m) => m.text.split('\n').some((l) => urlPath(l) === variant)) : [];
+    const pool = lists.length ? lists : masters;
+    const before = pool.filter((m) => !Number.isFinite(first.at) || m.at <= first.at);
+    return (before.length ? before[before.length - 1] : pool[0]).text;
 }
 
 function readFiles(files) {
@@ -151,15 +169,58 @@ function readFiles(files) {
 // and splicing two of them together would fabricate a poll sequence that never existed.
 // Lazily built, and separate from build()'s scope so its poll counters stay clean.
 let detectScope = null;
-function breakWindow(polls, lead, trail) {
+// A short label that tells variants apart: the host's first label and the START of the path's
+// last segment. Twitch's signed paths end alike, so their endings do not distinguish sessions.
+function variantLabel(u) {
+    let host = '', seg = '';
+    try { const x = new URL(urlPath(u)); host = x.hostname.split('.')[0]; seg = x.pathname.split('/').pop(); } catch {}
+    return (host ? host + '/' : '') + (seg || urlPath(u)).slice(0, 12);
+}
+
+// The variants that carried ad markers, most ad-laden polls first (ties: the earlier break).
+function breakCandidates(polls) {
+    if (!detectScope) { detectScope = captureScope(); }
+    const byUrl = new Map();
+    for (const p of polls) {
+        if (!detectScope.hasAdTags(p.text)) { continue; }
+        // Grouped by path, as pickMaster matches: a query that varied per poll must not split
+        // one variant into many one-poll candidates.
+        const key = urlPath(p.url);
+        const c = byUrl.get(key) || { url: key, adPolls: 0, firstAt: p.at };
+        c.adPolls++;
+        byUrl.set(key, c);
+    }
+    return [...byUrl.values()].sort((a, b) => (b.adPolls - a.adPolls) || (a.firstAt - b.firstAt));
+}
+
+function isAdPoll(p) {
+    if (!detectScope) { detectScope = captureScope(); }
+    return detectScope.hasAdTags(p.text);
+}
+
+function breakWindow(polls, lead, trail, variant) {
     // The shipped detector, not a copied marker string: a new signifier must not leave this
     // trimming blind to a break the script itself would detect.
     if (!detectScope) { detectScope = captureScope(); }
     const isAd = (p) => detectScope.hasAdTags(p.text);
     const ads = polls.filter(isAd);
     if (!ads.length) { return polls; }
-    const url = ads[0].url;
-    const same = url ? polls.filter((p) => p.url === url) : polls;
+    // The FIRST ad-laden poll's variant used to win, which on the warn scan was an 18-second side
+    // session with a different pod, not the 55-poll break on the stream itself.
+    let url;
+    if (variant) {
+        // Any part of the path, and exactly one match: signed variant paths share their endings
+        // (the region is encoded at the end), so a suffix match can pick the wrong session.
+        const hits = breakCandidates(polls).filter((c) => variantLabel(c.url) === variant || urlPath(c.url).includes(variant));
+        if (hits.length !== 1) {
+            throw new Error('--variant ' + variant + ': ' + (hits.length ? hits.length + ' ad-laden variants match ('
+                + hits.map((c) => variantLabel(c.url)).join(', ') + ')' : 'no ad-laden variant matches'));
+        }
+        url = hits[0].url;
+    } else {
+        url = breakCandidates(polls)[0].url;
+    }
+    const same = url ? polls.filter((p) => urlPath(p.url) === url) : polls;
     const idx = same.map((p, i) => (isAd(p) ? i : -1)).filter((i) => i !== -1);
     if (!idx.length) { return polls; }
     const from = Math.max(0, idx[0] - lead);
@@ -226,11 +287,12 @@ function build(polls, masterText) {
 }
 
 function parseArgs(argv) {
-    const out = { files: [], har: null, master: null, brk: false };
+    const out = { files: [], har: null, master: null, brk: false, variant: null };
     for (let i = 0; i < argv.length; i++) {
         if (argv[i] === '--har') { out.har = argv[++i]; }
         else if (argv[i] === '--master') { out.master = argv[++i]; }
         else if (argv[i] === '--break') { out.brk = true; }
+        else if (argv[i] === '--variant') { out.variant = argv[++i]; }
         else { out.files.push(argv[i]); }
     }
     if (out.brk && !out.har) {
@@ -242,13 +304,15 @@ function parseArgs(argv) {
     if (out.har === undefined || out.master === undefined) {
         throw new Error('--har and --master each need a file argument');
     }
+    if (out.variant === undefined) { throw new Error('--variant needs a variant label or part of its URL path'); }
+    if (out.variant && !out.brk) { throw new Error('--variant only applies with --break'); }
     return out;
 }
 
 function main(argv) {
     if (!argv.length || argv[0] === '-h' || argv[0] === '--help') {
         process.stderr.write('usage: fixture-from-polls.js poll1.m3u8 [poll2.m3u8 ...] [--master master.m3u8]\n'
-                           + '       fixture-from-polls.js [--break] --har capture.har [--master master.m3u8]\n');
+                           + '       fixture-from-polls.js [--break [--variant <label>]] --har capture.har [--master master.m3u8]\n');
         return 1;
     }
     const args = parseArgs(argv);
@@ -258,9 +322,19 @@ function main(argv) {
         polls = har.polls; master = har.master; masterCount = har.masterCount;
         if (args.brk) {
             const all = polls.length;
-            polls = breakWindow(polls, 3, 12);
+            const cands = breakCandidates(polls);
+            polls = breakWindow(polls, 3, 12, args.variant);
+            // Re-pair the master with the window actually kept, not with the whole HAR.
+            master = pickMaster(har.masters, polls);
             process.stderr.write('note: --break kept ' + polls.length + ' of ' + all
                                + ' polls, from one variant around the ad break.\n');
+            if (cands.length > 1) {
+                const kept = cands.find((c) => c.url === urlPath(polls.find(isAdPoll).url)) || cands[0];
+                process.stderr.write('note: ' + cands.length + ' variants carried ad markers; kept '
+                    + variantLabel(kept.url) + ' (' + kept.adPolls + ' ad polls). Others: '
+                    + cands.filter((c) => c !== kept).map((c) => variantLabel(c.url) + ' (' + c.adPolls + ' ad polls)').join(', ')
+                    + '. Pass --variant <label> to pick one.\n');
+            }
         }
     } else {
         polls = readFiles(args.files);
@@ -274,8 +348,8 @@ function main(argv) {
         }
         master = text;
     } else if (masterCount > 1) {
-        process.stderr.write('note: ' + masterCount + ' master playlists in the HAR; used the last'
-                           + ' one fetched at or before the first poll. Pass --master to override.\n');
+        process.stderr.write('note: ' + masterCount + ' master playlists in the HAR; used the one listing'
+                           + ' this variant (else the last fetched before the first poll). Pass --master to override.\n');
     } else if (!master) {
         process.stderr.write('note: no master playlist found. getStreamUrlForResolution and the'
                            + ' codec tiering cannot be exercised without one \u2014 pass --master.\n');
@@ -299,4 +373,4 @@ if (require.main === module) {
 }
 
 module.exports = { build, readHar, readFiles, isMediaPlaylist, isMasterPlaylist, parseArgs,
-                   harSizeProblem, breakWindow };
+                   harSizeProblem, breakWindow, breakCandidates, pickMaster, variantLabel };

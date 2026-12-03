@@ -152,6 +152,10 @@ node tools/fixture-from-polls.js --break --har capture.har > tests/fixtures/<nam
 ~1400 polls across several rotating signed variant URLs, and feeding all of them in yields a
 fixture tens of megabytes wide. It narrows to **one** variant's run through the break — one only,
 because splicing two rotating URLs together would fabricate a poll sequence that never existed.
+When more than one variant carried ad markers -- a HAR can hold a second, short playback session
+with its own pod -- it keeps the one with the most ad-laden polls, lists the others on stderr with
+a label each, and takes `--variant <label>` to choose another. The master is the one that lists
+the kept variant, not merely the last one fetched before it.
 
 It uses a throwaway profile, so the session is logged out and no credentials are involved. That
 also means ad treatment differs from a signed-in viewer. Only `m3u8` responses are saved, never
