@@ -4735,6 +4735,24 @@ function stripFetchHook() {
         const t = build();
         assert.strictEqual(t.hook(new Request(GQL, { method: 'POST', body: pat('embed') })), 'real');
     });
+    // strip 1.15: the picture-by-picture mini player's stream carries its own ad pod and strip
+    // never strips it (its master is skipped), so its token request is emptied, as vaft does.
+    check('strip: a picture-by-picture token request is emptied, with or without a forced player type', () => {
+        for (const player of ['site', '']) {
+            const t = build({ player });
+            const init = { body: pat('picture-by-picture') };
+            assert.strictEqual(t.hook(GQL, init), 'real');
+            assert.strictEqual(init.body, '', 'picture-by-picture token left intact (player ' + JSON.stringify(player) + ')');
+        }
+        // The main player's request is untouched apart from the existing playerType rewrite.
+        const main = { body: pat('site') };
+        build({ player: '' }).hook(GQL, main);
+        assert.strictEqual(JSON.parse(main.body).variables.playerType, 'site');
+        // Off the real endpoint nothing is emptied.
+        const off = { body: pat('picture-by-picture') };
+        build().hook('https://example.com/gql', off);
+        assert.strictEqual(JSON.parse(off.body).variables.playerType, 'picture-by-picture');
+    });
     check('strip: no URL substring test decides what is Twitch GQL', () => {
         assert.ok(!/\.includes\('gql'\)/.test(read(FILE)));
     });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.14
+// @version      1.15
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 31;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 32;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         // Leave the marker alone: it names the script that is running. Lowering it to strip's own
@@ -412,6 +412,14 @@
                 // the caller's own request.
                 if (gqlUrl && gqlUrl.origin === 'https://gql.twitch.tv' && gqlUrl.pathname === '/gql'
                     && !gqlUrl.username && !gqlUrl.password && init && typeof init.body === 'string') {
+                    // The picture-by-picture mini player Twitch opens beside an ad. A capture (2026-12-03)
+                    // showed its stream carries its own stitched ad pod, a different ad decision from the
+                    // main stream's, and nothing here strips it: the playlist hook skips its master, so none of
+                    // its variants reach M3U8Whitelist. Empty the token request so the mini player never
+                    // gets a stream, as vaft and video-swap-new already do.
+                    if (init.body.includes('PlaybackAccessToken') && init.body.includes('picture-by-picture')) {
+                        init.body = '';
+                    }
                     if (ForceAccessTokenPlayerType && init.body.includes('PlaybackAccessToken') && !init.body.includes('picture-by-picture') && !init.body.includes('frontpage')) {
                         let replacedPlayerType = '';
                         let newBody = null;
