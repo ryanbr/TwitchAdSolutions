@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 746;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 747;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -110,7 +110,7 @@ twitch-videoad.js text/javascript
         scope.DisableReloadCap = false;// If true, buffer monitor reloads unlimited times (pre-v47 behavior, risk of cascade)
         scope.DriftCorrectionRate = 1.1;// Playback rate for catching up to live edge after reload (0 = disable drift correction)
         scope.EarlyReloadPollThreshold = 3;// Number of consecutive all-stripped polls before triggering early reload (each poll ~2s, so 3 = ~6s, 5 = ~10s, 10 = ~20s; 0 = disable)
-        scope.LiveMarkerBreakEnd = false;// Opt-in (twitchAdSolutions_liveMarkerBreakEnd=true): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
+        scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF: spoof beacons' always-100%-watched + audible + visible pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI on more tiers). Opt-in by setting twitchAdSolutions_disableAdSpoofing=false to fire the GQL ad-tracking beacons (notifyAdComplete). Was default ON through v68.2.0.
         scope.PinBackupPlayerType = true;// Remember which backup player type worked and try it first on next ad break
         scope.PlayerReloadMinimalRequestsTime = 1500;
@@ -1877,7 +1877,7 @@ twitch-videoad.js text/javascript
             reportUnmarkedAdSegments(textStr);
         }
         let haveAdTags = rawAdTags;
-        // LiveMarkerBreakEnd (opt-in): once Twitch marks the playlist live again after the last ad
+        // LiveMarkerBreakEnd (default on): once Twitch marks the playlist live again after the last ad
         // and live content follows the held ad block, the markers that remain are leftovers, so
         // the poll counts as clean and the usual 3-clean-poll rule ends the break. The same test
         // keeps those leftovers from opening a second break after it ends; a genuinely new ad
@@ -4645,11 +4645,14 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] RecoverFromSilentMute disabled via localStorage — hard-reload backstop respects already-muted state');
         }
         const lsLiveMarkerBreakEnd = localStorage.getItem('twitchAdSolutions_liveMarkerBreakEnd');
-        if (lsLiveMarkerBreakEnd === 'true') {
-            LiveMarkerBreakEnd = true;
-            console.log('[AD DEBUG] LiveMarkerBreakEnd ENABLED via localStorage — a break ends ~3 polls after Twitch marks the playlist live again, not after its held ad markers age out');
-        } else if (lsLiveMarkerBreakEnd !== null) {
-            console.log('[AD DEBUG] twitchAdSolutions_liveMarkerBreakEnd is set to ' + JSON.stringify(lsLiveMarkerBreakEnd) + ' — stays OFF; it must be the exact string true');
+        // On by default since v68.5.76: two field breaks where every backup had ads sat on a
+        // loading circle for 38s and 32s after the ad had ended, waiting for leftover markers.
+        // 'true' (the old opt-in) is accepted silently; 'false' turns it off.
+        if (lsLiveMarkerBreakEnd === 'false') {
+            LiveMarkerBreakEnd = false;
+            console.log('[AD DEBUG] LiveMarkerBreakEnd DISABLED via localStorage — a break ends after its held ad markers age out (~15 polls), not ~3 polls after Twitch marks the playlist live again');
+        } else if (lsLiveMarkerBreakEnd !== null && lsLiveMarkerBreakEnd !== 'true') {
+            console.log('[AD DEBUG] twitchAdSolutions_liveMarkerBreakEnd is set to ' + JSON.stringify(lsLiveMarkerBreakEnd) + ' — stays ON; set it to the exact string false to turn it off');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {

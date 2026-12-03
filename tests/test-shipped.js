@@ -4629,20 +4629,36 @@ function removedSoftReloadOption() {
 // the last stitched ad, yet the playlist keeps the ad markers for many more polls while the ad
 // block is held. v68.5.56 logs that gap; it is a measurement, not a control input. The counts
 // below are read from the committed fixtures, which is the evidence the log line exists for.
-// v68.5.59. LiveMarkerBreakEnd (opt-in): once Twitch's live marker proves the stitched ads are over
+// v68.5.59, on by default since v68.5.76. LiveMarkerBreakEnd: once Twitch's live marker proves the stitched ads are over
 // and live content follows the held ad block, the leftover markers count as clean, so the usual
 // 3-clean-poll rule ends the break ~15 polls sooner -- and the same test stops those leftovers
 // opening a second break. The decision block is sliced out of processM3U8 by its own boundaries and
 // replayed over real captures through a model of the start/end rule, flag on and off.
 function liveMarkerBreakEnd() {
-    console.log('--- opt-in: a break ends on the live marker, not when the held ad markers age out ---');
+    console.log('--- default on: a break ends on the live marker, not when the held ad markers age out ---');
     for (const file of VAFT) {
-        check(file + ': LiveMarkerBreakEnd is off by default, exact-string opt-in, and reaches the worker', () => {
+        check(file + ': LiveMarkerBreakEnd is on by default, off only on the exact string false, and reaches the worker', () => {
             const src = read(file);
-            assert.ok(src.includes('scope.LiveMarkerBreakEnd = false;'), 'default must be off');
+            assert.ok(src.includes('scope.LiveMarkerBreakEnd = true;'), 'default must be on');
             assert.ok(src.includes('LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};'), 'not injected into the worker');
-            assert.ok(src.includes("if (lsLiveMarkerBreakEnd === 'true') {"), 'must enable on the exact string only');
-            assert.ok(src.includes("} else if (lsLiveMarkerBreakEnd !== null) {"), 'an unexpected value must be reported');
+            // Run the shipped parse block against each stored value.
+            const at = src.indexOf("const lsLiveMarkerBreakEnd = localStorage.getItem('twitchAdSolutions_liveMarkerBreakEnd');");
+            const end = src.indexOf('\n        }\n', src.indexOf("} else if (lsLiveMarkerBreakEnd !== null", at)) + 10;
+            assert.ok(at > 0 && end > at, 'parse block not found');
+            const block = src.slice(at, end);
+            const run = (stored) => {
+                const logs = [];
+                const out = new Function('localStorage', 'console', 'let LiveMarkerBreakEnd = true;\n' + block + '\nreturn LiveMarkerBreakEnd;')(
+                    { getItem: () => stored }, { log: (m) => logs.push(String(m)) });
+                return { on: out, logs };
+            };
+            const unset = run(null), opted = run('true'), off = run('false'), typo = run('False');
+            assert.deepStrictEqual([unset.on, unset.logs.length], [true, 0], 'unset: on, silent');
+            assert.deepStrictEqual([opted.on, opted.logs.length], [true, 0], 'the old opt-in value: on, silent');
+            assert.strictEqual(off.on, false, 'false must turn it off');
+            assert.ok(off.logs.some((l) => /DISABLED via localStorage/.test(l)), off.logs.join(' | '));
+            assert.strictEqual(typo.on, true, 'an unexpected value must leave it on');
+            assert.ok(typo.logs.some((l) => /stays ON/.test(l)), 'an unexpected value must be reported');
             assert.ok(src.includes('${getLiveMarkerAdOver.toString()}'), 'helper not serialized into the blob');
             // The recovery snapshot must never be a playlist that still holds ad segments.
             assert.ok(src.includes("if (!rawAdTags && !streamInfo.IsShowingAd && textStr.indexOf('#EXTINF') !== -1) {"),
