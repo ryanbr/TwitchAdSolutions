@@ -4389,8 +4389,8 @@ function liveMarkerBreakEnd() {
             });
         }
     }
-    // An ad's marker leaves the window with its first segment, so on the age-out exit its last
-    // segments can outlive it (midroll-fulltail poll 22: 2 DCM segments, no marker). hasAdTags calls
+    // Twitch can drop an ad's marker while some of its segments remain, so on the age-out exit they
+    // can outlive it (midroll-fulltail poll 22: 2 DCM segments, no marker). hasAdTags calls
     // that poll clean. It must not count toward ending the break, and its ad segments must be
     // cached, because on the backup path nothing stripped the primary and the player is handed it.
     check('helper: getHeldAdSegmentUrls returns exactly the segments not labelled live', () => {
