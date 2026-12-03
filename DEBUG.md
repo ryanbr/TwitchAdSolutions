@@ -99,6 +99,10 @@ Best case — no backup stream switch, no rebuffer gap. The main stream plays un
 | `Video state: readyState=2 networkState=2 ... paused=true` | Player stalled with insufficient data. May self-recover |
 | `Position jumped Xs — starting drift correction` | Player jumped ahead. Drift correction speeds up to catch live edge |
 | `Downgraded reload to pause/play to preserve PiP` | PiP mode active. Using lighter recovery to keep PiP open |
+| `Reloading Twitch player (hard) (FFZ loaded, audio compressor on)` | FrankerFaceZ is running in the page, and whether its audio compressor holds the player. `FFZ loaded` still appears after FFZ is switched off on the extensions page until the Twitch tab is closed or reloaded. Without FFZ there is no note |
+| `FFZ audio compressor replaced the player element on reload — set it to resume` | The compressor swapped the `<video>` during the reload, and vaft set the new one to resume so it does not sit paused |
+| `Post-reload resume — element landed paused after reload (new element, readyState 1, muted, Twitch player reports paused)` | The stream came back paused 3s after a reload and vaft resumed it. The bracket says why: `new element` means something replaced the player (FFZ, or Twitch's hard reload); `Twitch player reports paused` means Twitch itself chose to pause; a low `readyState` means the stream had not loaded yet |
+| `Post-reload resume play() resolved — playing` / `... rejected: NotAllowedError` | Whether that resume worked. `NotAllowedError` is the browser's autoplay policy refusing it, so click play once on the page |
 
 ### Twitch API issues
 

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 145;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 146;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3309,6 +3309,91 @@ twitch-videoad.js text/javascript
         }
         return null;
     }
+    // FFZ's audio compressor replaces the player's <video> on every player.load(), and inside the
+    // setSrc it wraps, carrying volume and mute across but not playback intent. So the element our
+    // reload produces can land paused until the 3000ms post-reload resume finds it. (Not the cause in
+    // issue #270: those logs lack FFZ's "Recreating video element" line, so no swap happened.)
+    // FrankerFaceZ/FrankerFaceZ#1855 fixes that on FFZ's side with one
+    // line, autoplay on the replacement when the old element was playing, and is still unmerged, so
+    // this applies the same thing from ours. Gated on FFZ's own _ffz_compressor marker on the element
+    // being replaced: FFZ only swaps elements that carry it, so without the compressor nothing here
+    // runs. autoplay rather than a bare play(): the new element has no source yet when it appears,
+    // and the media load that follows can abort a play() issued that early, while the autoplay
+    // flag is read when data arrives. Cleared once playing, so a later load cannot override a pause.
+    // Main scope only.
+    function armFfzCompressorResume(oldVideo) {
+        if (!oldVideo || !oldVideo._ffz_compressor || oldVideo.paused || oldVideo.ended) {
+            return false;
+        }
+        // The whole window is watched, not just the first swap: on a hard reload FFZ's setSrc wrapper
+        // replaces the element and then Twitch's new media player instance can replace it again, and
+        // autoplay set on the first one would then sit on a detached element. Each newly mounted
+        // element is handled once.
+        const startedAt = Date.now();
+        let lastSeen = oldVideo;
+        const timer = setInterval(() => {
+            try {
+                if (Date.now() - startedAt > 3000 || playerBufferState.userPauseIntent) {
+                    clearInterval(timer);
+                    return;
+                }
+                const cur = getPlayerVideoElement();
+                if (!cur || cur === lastSeen) {
+                    return;
+                }
+                lastSeen = cur;
+                if (!cur.paused || cur.ended) {
+                    return;
+                }
+                cur.autoplay = true;
+                const clearAutoplay = () => { cur.autoplay = false; };
+                cur.addEventListener('playing', clearAutoplay, { once: true });
+                setTimeout(clearAutoplay, 5000);
+                if (cur.readyState >= 2) {
+                    cur.play()?.catch?.(() => {});
+                }
+                console.log('[AD DEBUG] FFZ audio compressor replaced the player element on reload — set it to resume, as the old one was playing');
+            } catch {
+                clearInterval(timer);
+            }
+        }, 100);
+        return true;
+    }
+    // Reload-log diagnostics. Issue #270 took two rounds to establish that FFZ was still running in
+    // a log labelled "FFZ Off", and a third to establish its audio compressor had not been involved,
+    // so the reload line now states both. window.ffz is FFZ's own instance (src/main.ts) and stays
+    // in the page after the extension is switched off until the tab reloads, which is exactly the
+    // case worth reporting. Main scope only; neither may throw into the reload.
+    function describeFfzForLog(video) {
+        try {
+            if (typeof window === 'undefined' || !window.ffz) {
+                return '';
+            }
+            return ' (FFZ loaded, audio compressor ' + (video ? (video._ffz_compressor ? 'on' : 'off') : 'unknown') + ')';
+        } catch {
+            return '';
+        }
+    }
+    // Why a reloaded element landed paused, for the 3000ms resume's log line: a replaced element
+    // points at whatever swapped it, Twitch's player reporting paused means Twitch chose to, and a
+    // muted element that still has no data points at the load rather than at playback.
+    function describePausedLanding(video, preReloadVideo) {
+        try {
+            let twitchState = 'unknown';
+            try {
+                const twitchPlayer = getPlayerAndState()?.player;
+                if (twitchPlayer && typeof twitchPlayer.isPaused === 'function') {
+                    twitchState = twitchPlayer.isPaused() ? 'paused' : 'playing';
+                }
+            } catch {}
+            return ' (' + (preReloadVideo ? (video === preReloadVideo ? 'same element' : 'new element') : 'pre-reload element unknown')
+                + ', readyState ' + video.readyState
+                + ', ' + (video.muted ? 'muted' : 'unmuted')
+                + ', Twitch player reports ' + twitchState + ')';
+        } catch {
+            return '';
+        }
+    }
     // Ad aria-label on the <video> itself, or a hidden sibling it points at through
     // aria-labelledby — how Twitch labels the side/chat ad players that are not served from the
     // Amazon ad CDN (mirrors TTV-AB 24.0.0 / GosuDRM/TTV-AB#93: "a different video host or a
@@ -3694,7 +3779,11 @@ twitch-videoad.js text/javascript
             if (reloadKind === 'early' && iosSoftReload) {
                 console.log('[AD DEBUG] iOS/iPadOS: downgrading hard reload to soft — keeps media element user-gesture-blessed (avoids black-screen + play-icon stall); access-token refresh is retained, so Source quality can still be restored. Opt-out: twitchAdSolutions_iosSoftReload=false');
             }
-            console.log('[AD DEBUG] Reloading Twitch player' + (hardReload ? ' (hard)' : ' (soft)'));
+            // The element being reloaded, for the FFZ note below, the compressor watch before setSrc and
+            // the 3000ms resume's new-or-same-element report.
+            let preReloadVideo = null;
+            try { preReloadVideo = getPlayerVideoElement(); } catch {}
+            console.log('[AD DEBUG] Reloading Twitch player' + (hardReload ? ' (hard)' : ' (soft)') + describeFfzForLog(preReloadVideo));
             // Pre-mute through hard reload to hide MSE-teardown audio click; restored on
             // `canplay` with 1500ms safety cap. Skipped if user already muted.
             // Gate is hardReload || refreshToken. The restore + 5500ms backstop half of this
@@ -3801,6 +3890,9 @@ twitch-videoad.js text/javascript
             if (hardReload || refreshToken) {
                 playerBufferState.weJustPaused = Date.now();
             }
+            // Before setSrc: FFZ swaps the element inside it. See armFfzCompressorResume.
+            // Guarded: nothing here may stop the reload itself.
+            try { armFfzCompressorResume(preReloadVideo); } catch {}
             playerState.setSrc({ isNewMediaPlayerInstance: hardReload, refreshAccessToken: refreshToken });
             postTwitchWorkerMessage('TriggeredPlayerReload');
             player.play()?.catch?.(() => {});
@@ -3856,8 +3948,8 @@ twitch-videoad.js text/javascript
                         // pause Twitch dispatches during setSrc does not read as the user's.
                         if (postReloadVideo && postReloadVideo.paused && !postReloadVideo.ended
                             && !playerBufferState.userPauseIntent) {
-                            console.log('[AD DEBUG] Post-reload resume — element landed paused after reload');
-                            postReloadVideo.play()?.catch?.((err) => console.log('[AD DEBUG] Post-reload resume play() rejected: ' + (err?.name || err)));
+                            console.log('[AD DEBUG] Post-reload resume — element landed paused after reload' + describePausedLanding(postReloadVideo, preReloadVideo));
+                            postReloadVideo.play()?.then?.(() => console.log('[AD DEBUG] Post-reload resume play() resolved — playing'), (err) => console.log('[AD DEBUG] Post-reload resume play() rejected: ' + (err?.name || err)));
                         }
                         // Correct live drift after reload.
                         // For hard reload with large drift (>5s), hard-seek to live edge to flush
