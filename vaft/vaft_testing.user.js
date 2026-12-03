@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.22
+// @version      715.0.23
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 737;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 738;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -478,6 +478,7 @@
                     ${getWasmWorkerJs.toString()}
                     ${getDeclaredAdWindow.toString()}
                     ${getLiveMarkerAdOver.toString()}
+                    ${getHeldAdSegmentUrls.toString()}
                     ${getPlaylistEdgeMs.toString()}
                     ${redactPlaylistForCapture.toString()}
                     ${capturePostPoll.toString()}
@@ -1095,6 +1096,19 @@
             }
         }
         return { over: liveResumeMs > 0 && trailingLive >= minTrailingLive, liveResumeMs: liveResumeMs, trailingLive: trailingLive };
+    }
+    // URLs of every segment not labelled live. A Twitch segment's EXTINF title is `live` or the ad's
+    // creative (`DCM|...`, `Amazon|...`). The ad's DATERANGE leaves the window with its FIRST
+    // segment, so its last segments can outlive the marker hasAdTags looks for.
+    function getHeldAdSegmentUrls(textStr) {
+        const lines = textStr.split('\n');
+        const urls = [];
+        for (let i = 0; i < lines.length - 1; i++) {
+            if (lines[i].startsWith('#EXTINF') && !lines[i].includes(',live')) {
+                urls.push(lines[i + 1].trim());
+            }
+        }
+        return urls;
     }
     function getPlaylistEdgeMs(textStr) {
         if (typeof textStr !== 'string') { return 0; }
@@ -1878,12 +1892,8 @@
                 // The held ad segments are still in the playlist the player now gets. Nothing was
                 // stripped on the backup path, so none of them are cached: cache them, and the
                 // fetch hook serves blank video for any the player asks for.
-                const heldLines = textStr.split('\n');
-                for (let hi = 0; hi < heldLines.length - 1; hi++) {
-                    if (heldLines[hi].startsWith('#EXTINF') && !heldLines[hi].includes(',live')) {
-                        AdSegmentCache.set(heldLines[hi + 1].trim(), Date.now());
-                    }
-                }
+                const heldAt = Date.now();
+                for (const u of getHeldAdSegmentUrls(textStr)) { AdSegmentCache.set(u, heldAt); }
                 streamInfo.LiveMarkerCleanPolls++;
                 if (streamInfo.LiveMarkerCleanPolls === 1) {
                     console.log('[AD DEBUG] Playlist marked live after the last ad, ' + adOver.trailingLive + ' live segments behind the held ad block — counting its leftover ad markers as clean (LiveMarkerBreakEnd)');
@@ -2518,7 +2528,18 @@
             if (!streamInfo.PendingAdEndAt) {
                 streamInfo.PendingAdEndAt = Date.now();
             }
-            streamInfo.CleanPlaylistCount++;
+            // The ad's marker can age out before its last segments do. Such a poll is not clean:
+            // cache them so the fetch hook blanks them, and keep waiting. PendingAdEndAt is set
+            // above, so the 12s slow path still bounds the break if labels ever stop saying live.
+            // rawAdTags: a poll LiveMarkerBreakEnd counted clean holds ad segments by design.
+            const heldAdUrls = rawAdTags ? [] : getHeldAdSegmentUrls(textStr);
+            if (heldAdUrls.length > 0) {
+                const heldAt = Date.now();
+                for (const u of heldAdUrls) { AdSegmentCache.set(u, heldAt); }
+                console.log('[AD DEBUG] Ad marker gone but ' + heldAdUrls.length + ' ad segment(s) still in the playlist — not counted as clean');
+            } else {
+                streamInfo.CleanPlaylistCount++;
+            }
             // Check if the current playlist has live segments — if not, backup stream is dead
             const hasLiveSegments = textStr.includes(',live');
             const adEndMaxWaitMs = 12000;

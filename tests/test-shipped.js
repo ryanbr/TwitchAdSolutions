@@ -4287,9 +4287,11 @@ function liveMarkerBreakEnd() {
                 'the clean-native snapshot must key on the raw marker test');
         });
     }
-    const fns = load([extractFunction(VAFT[0], 'getDeclaredAdWindow'), extractFunction(VAFT[0], 'getLiveMarkerAdOver')],
-                     ['getDeclaredAdWindow', 'getLiveMarkerAdOver'], QUIET);
+    const fns = load([extractFunction(VAFT[0], 'getDeclaredAdWindow'), extractFunction(VAFT[0], 'getLiveMarkerAdOver'),
+                      extractFunction(VAFT[0], 'getHeldAdSegmentUrls')],
+                     ['getDeclaredAdWindow', 'getLiveMarkerAdOver', 'getHeldAdSegmentUrls'], QUIET);
     const over = fns.getLiveMarkerAdOver;
+    const heldUrls = fns.getHeldAdSegmentUrls;
     const ad = (start, dur) => '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="'
         + start + '",DURATION=' + dur + ',X-TV-TWITCH-AD-POD-POSITION="0"';
     const live = (start) => '#EXT-X-DATERANGE:ID="source-1",CLASS="twitch-stream-source",START-DATE="'
@@ -4316,27 +4318,50 @@ function liveMarkerBreakEnd() {
         const end = src.indexOf(endMark, start);
         assert.ok(start > 0 && end > start, 'decision block not found in processM3U8');
         return new Function('textStr', 'streamInfo', 'LiveMarkerBreakEnd', 'hasAdTags', 'SimulatedAdsDepth',
-            'getLiveMarkerAdOver', 'AdSegmentCache', 'console', src.slice(start, end + endMark.length) + '\nreturn haveAdTags;');
+            'getLiveMarkerAdOver', 'getHeldAdSegmentUrls', 'AdSegmentCache', 'console',
+            src.slice(start, end + endMark.length) + '\nreturn { haveAdTags, rawAdTags };');
+    };
+    // The shipped clean-poll count, sliced out of processM3U8's clean branch: a poll whose marker
+    // has aged out but whose ad segments remain is cached and not counted.
+    const countClean = (src) => {
+        const start = src.indexOf('const heldAdUrls = rawAdTags ? [] : getHeldAdSegmentUrls(textStr);');
+        const endMark = 'streamInfo.CleanPlaylistCount++;\n            }';
+        const end = src.indexOf(endMark, start);
+        assert.ok(start > 0 && end > start, 'clean-poll count not found in processM3U8');
+        return new Function('textStr', 'streamInfo', 'rawAdTags', 'getHeldAdSegmentUrls', 'AdSegmentCache', 'console',
+            src.slice(start, end + endMark.length));
     };
     // hasAdTags fires on exactly the polls containing twitch-stitched-ad (CLAUDE.md, 4,664 polls).
     // The model: a break starts on an ad-tagged poll and ends on the 3rd consecutive clean one.
     const simulate = (file, polls, flag) => {
-        const run = decide(read(file));
-        const cache = new Map(), logs = [], si = { LiveMarkerCleanPolls: 0 };
-        let showing = false, clean = 0, starts = 0, endAt = -1, firstCountedClean = -1;
+        const src = read(file);
+        const run = decide(src), count = countClean(src);
+        const cache = new Map(), logs = [], si = { LiveMarkerCleanPolls: 0, CleanPlaylistCount: 0 };
+        const log = { log: (m) => logs.push(String(m)) };
+        let showing = false, starts = 0, endAt = -1, firstCountedClean = -1, heldPolls = 0, heldRun = 0, maxHeldRun = 0, uncachedServed = 0;
         polls.forEach((t, i) => {
             const raw = t.includes('twitch-stitched-ad');
-            const h = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, cache, { log: (m) => logs.push(String(m)) });
+            const d = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, cache, log);
+            const h = d.haveAdTags;
             if (raw && !h && firstCountedClean < 0) { firstCountedClean = i; }
-            if (h) { clean = 0; if (!showing) { showing = true; starts++; } }
-            else if (showing && ++clean >= 3) { showing = false; clean = 0; endAt = i; }
+            if (h) { si.CleanPlaylistCount = 0; if (!showing) { showing = true; starts++; } }
+            else if (showing) {
+                const before = si.CleanPlaylistCount;
+                count(t, si, d.rawAdTags, heldUrls, cache, log);
+                if (si.CleanPlaylistCount === before) { heldPolls++; heldRun++; } else { heldRun = 0; }
+                maxHeldRun = Math.max(maxHeldRun, heldRun);
+                if (si.CleanPlaylistCount >= 3) { showing = false; si.CleanPlaylistCount = 0; endAt = i; }
+            }
+            // Any poll not on the ad path reaches the player as this playlist, unmodified -- during
+            // the break's clean polls, and after it ends (with the flag, while the held block remains).
+            if (!h && heldUrls(t).some((u) => !cache.has(u))) { uncachedServed++; }
         });
-        return { starts, endAt, cache, logs, firstCountedClean };
+        return { starts, endAt, cache, logs, firstCountedClean, heldPolls, maxHeldRun, uncachedServed };
     };
     // fixture -> [break-end poll without the flag, with it]
     const cases = {
         'midroll-complete30-2026-12-02.json': [38, 25],
-        'midroll-fulltail-2026-12-02.json': [24, 15],
+        'midroll-fulltail-2026-12-02.json': [25, 15],// poll 22 holds 2 ad segments after its marker aged out
         'midroll-longmarker-2026-12-01.json': [-1, 20],// the capture ends before the markers age out
         'midroll-2adpod-2026-12-03.json': [39, 27],// whole 2-ad pod: 12 polls (~24s) sooner
         'midroll-rotation-2026-12-03.json': [44, 32],
@@ -4363,6 +4388,46 @@ function liveMarkerBreakEnd() {
                 assert.strictEqual(on.logs.filter((l) => l.includes('counting its leftover ad markers as clean')).length, 1, on.logs.join('\n'));
             });
         }
+    }
+    // An ad's marker leaves the window with its first segment, so on the age-out exit its last
+    // segments can outlive it (midroll-fulltail poll 22: 2 DCM segments, no marker). hasAdTags calls
+    // that poll clean. It must not count toward ending the break, and its ad segments must be
+    // cached, because on the backup path nothing stripped the primary and the player is handed it.
+    check('helper: getHeldAdSegmentUrls returns exactly the segments not labelled live', () => {
+        const fx = require('./fixtures/midroll-fulltail-2026-12-02.json');
+        const urls = heldUrls(fx.mediaPolls[22]);
+        assert.strictEqual(urls.length, 2);
+        assert.ok(!fx.mediaPolls[22].includes('twitch-stitched-ad'), 'poll 22 should have lost its marker');
+        assert.deepStrictEqual(heldUrls(segs('live', 5).join('\n')), []);
+        assert.deepStrictEqual(heldUrls(segs('live', 2).concat(segs('DCM', 1)).join('\n')), ['https://x.invalid/DCM0.ts']);
+        const fs = require('fs'), path = require('path');
+        for (const name of fs.readdirSync(path.join(__dirname, 'fixtures'))) {
+            for (const t of require('./fixtures/' + name).mediaPolls) {
+                const n = t.split('\n').filter((l) => l.startsWith('#EXTINF') && !l.includes(',live')).length;
+                assert.strictEqual(heldUrls(t).length, n, name);
+            }
+        }
+    });
+    for (const file of VAFT) {
+        check(file + ': on every fixture a break never ends, or hands over, while ad segments remain', () => {
+            const fs = require('fs'), path = require('path');
+            let held = 0;
+            for (const name of fs.readdirSync(path.join(__dirname, 'fixtures'))) {
+                const polls = require('./fixtures/' + name).mediaPolls;
+                for (const flag of [false, true]) {
+                    const r = simulate(file, polls, flag);
+                    if (r.endAt >= 0) {
+                        assert.deepStrictEqual(heldUrls(polls[r.endAt]).filter((u) => !r.cache.has(u)), [],
+                            name + (flag ? ' (flag)' : '') + ': break ended on uncached ad segments');
+                    }
+                    assert.strictEqual(r.uncachedServed, 0, name + (flag ? ' (flag)' : '') + ': uncached ad segments handed to the player');
+                    // The 12s slow path is not modelled; it cannot have decided first while held runs stay short.
+                    assert.ok(r.maxHeldRun < 6, name + ': ' + r.maxHeldRun + ' held polls in a row');
+                    if (!flag) { held += r.heldPolls; }
+                }
+            }
+            assert.ok(held >= 1, 'no fixture exercised a held poll');
+        });
     }
 }
 
