@@ -4865,6 +4865,55 @@ function workerInjectionQuoting() {
     }
 }
 
+// The all-stripped recovery cache. It is refilled only by ad polls that still carry a live segment
+// and was never cleared, so an all-ad poll could replay segments cached in a break hours earlier:
+// 403 per segment, Error #2000. A cache over 30s old is no longer replayed.
+// (xBandaku/TwitchAdSolutions 4ed37b8.) Runs each file's shipped stripAdSegments in a scope built
+// from that file's own declareOptions, since vaft and video-swap-new name their options differently.
+function recoveryCacheAge() {
+    console.log('--- recovery segments: a stale cache is not replayed ---');
+    const scopeFor = (file) => {
+        const decl = extractFunction(file, 'declareOptions');
+        const keys = Object.keys(new Function(decl + '\nconst o = {}; declareOptions(o); return o;')());
+        const logs = [];
+        const body = 'const console = { log: (m) => logs.push(String(m)) };\n'
+            + ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments'].map((n) => extractFunction(file, n)).join('\n')
+            + '\nconst __o = {}; declareOptions(__o);\n'
+            + keys.map((k) => 'let ' + k + ' = __o.' + k + ';').join('\n')
+            + '\nreturn { stripAdSegments, createStreamInfo };';
+        return Object.assign(new Function('logs', 'postMessage', body)(logs, () => {}), { logs });
+    };
+    const AD = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0';
+    const seg = (title, name) => '#EXTINF:2.000,' + title + '\nhttps://x.invalid/' + name + '.ts';
+    const withLive = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:100', AD, seg('live', 'live1'), seg('live', 'live2'), seg('DCM|1', 'ad1')].join('\n');
+    const allAds = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:103', AD, seg('DCM|1', 'ad2'), seg('DCM|1', 'ad3')].join('\n');
+    const run = (file, gapMs) => {
+        const sc = scopeFor(file);
+        const si = sc.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
+        const realNow = Date.now;
+        const T0 = realNow();
+        try {
+            Date.now = () => T0;
+            sc.stripAdSegments(withLive, false, si);
+            Date.now = () => T0 + gapMs;
+            return { out: sc.stripAdSegments(allAds, false, si), logs: sc.logs, si };
+        } finally { Date.now = realNow; }
+    };
+    for (const file of VAFT.concat(VSN)) {
+        check(file + ': an all-ad poll seconds later replays the cached live segments', () => {
+            const r = run(file, 10000);
+            assert.ok(r.out.includes('https://x.invalid/live1.ts') && r.out.includes('https://x.invalid/live2.ts'), 'recovery not replayed');
+        });
+        check(file + ': an all-ad poll after 40s does not replay them, and says why', () => {
+            const r = run(file, 40000);
+            assert.ok(!r.out.includes('https://x.invalid/live1.ts'), 'a stale cache was replayed');
+            assert.ok(r.logs.some((l) => /Recovery segments are 40s old/.test(l)), r.logs.join(' | '));
+            assert.strictEqual(r.si.RecoverySegments.length, 0);
+            assert.strictEqual(r.si.RecoveryStartSeq, undefined);
+        });
+    }
+}
+
 // The 5-minute stream cleanup. A paused player stops polling, so its LastSeenAt stops moving, and
 // after 30 minutes the cleanup deleted the registration of the stream still on screen; on resume
 // its playlists, ads included, went through unprocessed. The most recently seen stream is kept.
@@ -6606,6 +6655,7 @@ asyncChecks.then(() => {
     liveResumeMarker();
     liveMarkerBreakEnd();
     workerInjectionQuoting();
+    recoveryCacheAge();
     pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();

@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 640;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 641;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -123,6 +123,7 @@ twitch-videoad.js text/javascript
             IsStrippingAdSegments: false,
             NumStrippedAdSegments: 0,
             RecoverySegments: [],
+            RecoverySegmentsAt: 0,// when RecoverySegments was last filled; an older cache is never replayed
             RecoveryStartSeq: undefined,// LOAD-BEARING: explicitly checked with `!== undefined` at the recovery injection site. Must stay undefined, not 0.
             LastCleanNativeM3U8: null,// Full-playlist snapshot cached during non-ad polls for all-stripped recovery (mirrors TTV-AB)
             LastCleanNativePlaylistAt: 0,
@@ -720,6 +721,7 @@ twitch-videoad.js text/javascript
         // so the player accepts injected recovery segments as the correct position in the stream)
         if (liveSegments.length > 0) {
             streamInfo.RecoverySegments = liveSegments.slice(-6);
+            streamInfo.RecoverySegmentsAt = Date.now();
             const seq = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
             if (!isNaN(seq)) {
                 streamInfo.RecoveryStartSeq = seq + Math.max(0, liveSegments.length - streamInfo.RecoverySegments.length);
@@ -752,6 +754,18 @@ twitch-videoad.js text/javascript
                 return streamInfo.LastCleanNativeM3U8;
             }
             // Fallback: per-segment recovery cache (existing behavior)
+            // Never replay a stale cache. This script strips every playlist it serves, so the cache
+            // refills on every clean poll and is seconds old when a break starts; the bound only caps
+            // one long all-ad stretch. (vaft strips ad polls alone, so its cache could be hours old:
+            // 403 per segment, Error #2000.) 30s is the fork's field-tested bound. An unstamped cache (0) counts as stale. With nothing
+            // left the cache reads as thin, which brings the early reload forward -- the right
+            // response when there is nothing valid to replay. (xBandaku/TwitchAdSolutions 4ed37b8.)
+            const recoveryAgeMs = Date.now() - (streamInfo.RecoverySegmentsAt || 0);
+            if (streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0 && recoveryAgeMs > 30000) {
+                console.log('[AD DEBUG] Recovery segments are ' + Math.round(recoveryAgeMs / 1000) + 's old — not replaying them (segments that old no longer load)');
+                streamInfo.RecoverySegments = [];
+                streamInfo.RecoveryStartSeq = undefined;
+            }
             if (streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0) {
                 console.log('[AD DEBUG] All segments stripped — restoring ' + streamInfo.RecoverySegments.length + ' recovery segments');
                 if (streamInfo.RecoveryStartSeq !== undefined) {
