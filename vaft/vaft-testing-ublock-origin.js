@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 736;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 737;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2475,7 +2475,9 @@ twitch-videoad.js text/javascript
                     // -- and that number is why AdBreakStartedAt cannot be compared against a
                     // declared length, so losing it costs more than the tail itself.
                     const havePod = streamInfo.AdPodEndAt > 0;
-                    const refEnd = havePod ? streamInfo.AdPodEndAt : streamInfo.AdDeclaredEndAt;
+                    const podFullyMarked = havePod && (streamInfo.PodLength || 0) > 0 && markedAds >= streamInfo.PodLength;
+                    const refEnd = podFullyMarked ? Math.max(streamInfo.AdPodEndAt, streamInfo.AdDeclaredEndAt)
+                        : havePod ? streamInfo.AdPodEndAt : streamInfo.AdDeclaredEndAt;
                     const endLabel = havePod ? 'declared pod end' : 'declared ad end';
                     // Sign phrased, never printed: a break can genuinely end before the declared
                     // end (Twitch truncating a pod, the no-live-segments escape) and detection can

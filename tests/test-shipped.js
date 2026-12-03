@@ -2900,7 +2900,9 @@ function streamInfoFieldCounts() {
             // test passes with that swap in place.
             // The reference end feeds BOTH the tail and the detect-to-end figure, so one
             // assertion covers the arithmetic of both.
-            assert.ok(src.includes('const refEnd = havePod ? streamInfo.AdPodEndAt : streamInfo.AdDeclaredEndAt;'),
+            // The reference end is now chosen by running the shipped block (tailReferenceEnd),
+            // which pins the arithmetic on real values; here, only that the choice exists.
+            assert.ok(src.includes('const refEnd = podFullyMarked ? Math.max(streamInfo.AdPodEndAt, streamInfo.AdDeclaredEndAt)'),
                 f + ': the tail must be measured from the pod end when there is one');
             assert.ok(src.includes('const tailSec = (endEdge - refEnd) / 1000;'),
                 f + ': the tail must come from the reference end');
@@ -5241,6 +5243,54 @@ function realTwoAdPod() {
     });
 }
 
+// The end-of-break tail note, run as shipped. Values are the 2-ad pod fixture's own
+// (midroll-2adpod-2026-12-03): pod end from FILLED-DURATION 04:03:15.524, the last marked ad's end
+// 04:03:16.006, the live marker 04:03:16.005, detection edge 04:02:35.524, break-end edge
+// 04:03:50.005. The field log for that break read 'tail: 34.5s ... (detected 40.0s before it'.
+function tailReferenceEnd() {
+    console.log('--- the tail is measured from the exact end once every pod ad is marked ---');
+    const T = (hms) => Date.parse('2026-12-03T04:' + hms + 'Z');
+    const block = (src) => {
+        const start = src.indexOf("let tailNote = '';");
+        const end = src.indexOf("console.log('[AD DEBUG] Finished blocking ads", start);
+        assert.ok(start > 0 && end > start, 'tail-note block not found');
+        return new Function('streamInfo', 'textStr', 'getPlaylistEdgeMs',
+                            src.slice(start, end) + '\nreturn tailNote;');
+    };
+    const si = (over) => Object.assign({
+        AdDeclaredEndAt: T('03:16.006'), AdPodEndAt: T('03:15.524'), PodLength: 2,
+        AdDeclaredStarts: new Set(['a', 'b']), AdDetectEdgeAt: T('02:35.524'),
+        AdLiveResumeAt: T('03:16.005'), AdPollsAfterLiveResume: 16,
+    }, over);
+    const edge = () => T('03:50.005');
+    for (const file of VAFT) {
+        check(file + ': a fully marked pod is measured from its last ad\'s end', () => {
+            const note = block(read(file))(si({}), '', edge);
+            assert.ok(note.includes('tail: 34.0s past declared pod end'), note);
+            assert.ok(note.includes('detected 40.5s before it'), note);
+            assert.ok(note.includes('2 of 2 ads marked'), note);
+            // ...so on a fully stitched pod the tail and the live-marker figure agree.
+            assert.ok(note.includes('playlist marked live 34.0s before break end'), note);
+            assert.ok(!note.includes('marked ads alone'), 'no contrast when nothing is unmarked');
+        });
+        check(file + ': a partly marked pod keeps the pod end', () => {
+            const note = block(read(file))(si({ AdDeclaredEndAt: T('03:09.765'), AdDeclaredStarts: new Set(['a']) }), '', edge);
+            assert.ok(note.includes('tail: 34.5s past declared pod end'), note);
+            assert.ok(note.includes('detected 40.0s before it'), note);
+            assert.ok(note.includes('1 of 2 ads marked') && note.includes('marked ads alone would have read 40.2s past'), note);
+        });
+        check(file + ': the pod end is never moved earlier', () => {
+            // A marked end short of the pod end (cannot happen with whole ads, guarded anyway).
+            const note = block(read(file))(si({ AdDeclaredEndAt: T('03:10.000') }), '', edge);
+            assert.ok(note.includes('tail: 34.5s past declared pod end'), note);
+        });
+        check(file + ': with no pod end the marked-ads end is used, as before', () => {
+            const note = block(read(file))(si({ AdPodEndAt: 0 }), '', edge);
+            assert.ok(note.includes('tail: 34.0s past declared ad end'), note);
+        });
+    }
+}
+
 function realFullTail() {
     console.log('--- real captured break with a clean tail (2026-12-02) ---');
     const fx = require('./fixtures/midroll-fulltail-2026-12-02.json');
@@ -6069,6 +6119,7 @@ asyncChecks.then(() => {
     realRotation();
     realComplete30();
     realTwoAdPod();
+    tailReferenceEnd();
     minimalRequestsOrder();
     teardownReadAfterReset();
     restoreOriginalMaster();
