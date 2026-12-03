@@ -481,6 +481,116 @@ console.log('--- startDriftCorrection rate read-back (shipped) ---');
 }
 
 // ============================================================
+// localStorage hook — writes that bypass setItem (FFZ scroll volume) are adopted
+// ============================================================
+// The hook lives inside onContentLoaded, so its block is sliced out by its own boundaries and run
+// against a fake Storage that, like the real one, turns a plain property write into a stored item.
+console.log('--- localStorage hook (shipped) ---');
+{
+    const sliceHook = (f) => {
+        const src = read(f);
+        const A = '        // Hooks for preserving volume / resolution\n';
+        const B = "            localStorageHookFailed = true;\n        }\n";
+        const i = src.indexOf(A);
+        const j = src.indexOf(B, i);
+        assert.ok(i > 0 && j > i, f + ': hook block found');
+        return src.slice(i, j + B.length);
+    };
+    const METHODS = ['getItem', 'setItem', 'removeItem'];
+    const makeStorage = (init) => {
+        const data = new Map(Object.entries(init || {}));
+        const methods = {
+            getItem(k) { return data.has(k) ? data.get(k) : null; },
+            setItem(k, v) { data.set(k, String(v)); },
+            removeItem(k) { data.delete(k); },
+        };
+        const target = Object.assign({}, methods);
+        const proxy = new Proxy(target, {
+            get(t, k) { return k in t ? t[k] : (data.has(k) ? data.get(k) : undefined); },
+            // Assigning a method name replaces the method (Chrome lets the hook install);
+            // anything else is a stored item, which is what `localStorage.volume = x` does.
+            set(t, k, v) { if (METHODS.includes(k)) t[k] = v; else data.set(k, String(v)); return true; },
+        });
+        return { proxy, data };
+    };
+    const run = (f, init) => {
+        const st = makeStorage(init);
+        const listeners = {};
+        const win = { addEventListener: (type, fn) => { listeners[type] = fn; } };
+        const body = 'let localStorageHookFailed = false;\n' + sliceHook(f) + '\nreturn localStorageHookFailed;';
+        const logs = [];
+        const failed = new Function('localStorage', 'window', 'maskAsNative', 'console', body)(st.proxy, win, (fn) => fn, { log: (m) => logs.push(m) });
+        assert.strictEqual(failed, false);
+        return { ls: st.proxy, data: st.data, logs, fire: (e) => listeners.storage(Object.assign({ storageArea: st.proxy }, e)) };
+    };
+    check('ls hook: a property write to volume (FFZ scroll) is seen by getItem', () => {
+        for (const f of VAFT) {
+            const t = run(f, { volume: '0.5' });
+            assert.strictEqual(t.ls.getItem('volume'), '0.5');
+            t.ls.volume = 0.3;
+            assert.strictEqual(t.ls.getItem('volume'), '0.3', f);
+            assert.strictEqual(t.logs.filter((m) => m.includes('"volume" was changed without setItem')).length, 1, f);
+            t.ls.volume = 0.2;
+            assert.strictEqual(t.ls.getItem('volume'), '0.2', f);
+            assert.strictEqual(t.logs.filter((m) => m.includes('was changed without setItem')).length, 1, f + ': once per key');
+        }
+    });
+    check('ls hook: nothing is logged when every write goes through setItem', () => {
+        const t = run(VAFT[0], { volume: '0.5' });
+        t.ls.setItem('volume', '0.4');
+        t.ls.getItem('volume');
+        assert.strictEqual(t.logs.length, 0);
+    });
+    check('ls hook: the reload restore no longer writes the stale volume back', () => {
+        const t = run(VAFT[0], { volume: '0.5' });
+        t.ls.volume = 0.3;
+        const captured = t.ls.getItem('volume');// what doTwitchPlayerTask reads before setSrc
+        t.ls.setItem('volume', captured);// the 3000ms restore
+        assert.strictEqual(t.data.get('volume'), '0.3');
+    });
+    check('ls hook: setItem behaves as before (cache serves the written value)', () => {
+        const t = run(VAFT[0], { 'video-quality': '{"default":"1080p60"}' });
+        t.ls.setItem('video-quality', '{"default":"720p60"}');
+        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"720p60"}');
+        assert.strictEqual(t.ls.getItem('volume'), null);
+        t.ls.setItem('volume', 0.7);// non-string: cache keeps it raw, as before
+        assert.strictEqual(t.ls.getItem('volume'), 0.7);
+    });
+    check('ls hook: another tab\'s write (storage event) is still not adopted', () => {
+        const t = run(VAFT[0], { 'video-quality': '{"default":"1080p60"}' });
+        t.data.set('video-quality', '{"default":"160p30"}');
+        t.fire({ key: 'video-quality', newValue: '{"default":"160p30"}' });
+        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"1080p60"}');
+        // A later same-tab bypass write is adopted again.
+        t.ls['video-quality'] = '{"default":"480p30"}';
+        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"480p30"}');
+    });
+    check('ls hook: another tab clearing storage is not adopted either', () => {
+        const t = run(VAFT[0], { volume: '0.5' });
+        t.data.clear();
+        t.fire({ key: null, newValue: null });
+        assert.strictEqual(t.ls.getItem('volume'), '0.5');
+    });
+    check('ls hook: sessionStorage events are ignored', () => {
+        const t = run(VAFT[0], { volume: '0.5' });
+        t.fire({ storageArea: {}, key: 'volume', newValue: '0.9' });
+        t.ls.volume = 0.9;// same-tab write of that same value must still be adopted
+        assert.strictEqual(t.ls.getItem('volume'), '0.9');
+    });
+    check('ls hook: a same-tab removeItem is adopted (null), uncached keys pass through', () => {
+        const t = run(VAFT[0], { volume: '0.5', other: 'x' });
+        t.ls.removeItem('volume');
+        assert.strictEqual(t.ls.getItem('volume'), null);
+        assert.strictEqual(t.ls.getItem('other'), 'x');
+    });
+    check('ls hook: byte-identical in all four vaft files', () => {
+        const ref = sliceHook(VAFT[0]);
+        assert.ok(ref.includes('syncedRealValues'));
+        for (const f of VAFT) assert.strictEqual(sliceHook(f), ref, f);
+    });
+}
+
+// ============================================================
 // stripAdSegments — the core strip path, against the shipped source
 // ============================================================
 // test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
