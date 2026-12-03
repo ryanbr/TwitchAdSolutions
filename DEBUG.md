@@ -170,6 +170,21 @@ run doubled every visit's count in testing -- and closes its own tab when it fin
 `--inject`, the console log marks each visit (`load N (fresh profile)`), so vaft's handling of
 each preroll can be read visit by visit. The minimum interval is 45s.
 
+**Testing vaft's blocking, not just its prevention.** vaft rewrites the player's access token to
+`popout` by default, and for a logged-out viewer that alone stops Twitch serving ads: on
+2026-12-03, 30 fresh visits with vaft injected got none, against 5 of 30 without vaft. So an
+injected scan never reaches vaft's backup search, stripping or break-end logic. Turn the rewrite
+off for the scan with a localStorage preset, which is set in every page before anything else runs:
+
+```
+node tools/capture-har.js <channel> --time=30m test.har --reload-every=3m --inject=vaft/vaft.user.js \
+  --local-storage=twitchAdSolutions_playerType=site
+```
+
+vaft's config line then reads `ForceAccessTokenPlayerType = site` and no `Replaced ... player
+type` line appears. `--local-storage=KEY=VALUE` can be repeated for any of the keys in the
+localStorage section below.
+
 `--break` is what makes that second step produce something committable: a 15-minute capture holds
 ~1400 polls across several rotating signed variant URLs, and feeding all of them in yields a
 fixture tens of megabytes wide. It narrows to **one** variant's run through the break — one only,
