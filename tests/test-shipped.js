@@ -5311,6 +5311,71 @@ function lastResortHold() {
     }
 }
 
+// strip's banner lookup. The worker listener cached the banner element once, so after Twitch
+// rebuilt the player (channel change, reload) it kept writing to a detached element and the banner
+// never showed again until a page reload. It now looks it up again once the kept one is gone.
+// Runs the shipped listener and getAdBlockDiv against a fake page whose player is rebuilt.
+function stripBannerReconnect() {
+    console.log('--- strip: the banner survives a rebuilt player ---');
+    const braceAt = (src, at) => {
+        let depth = 0;
+        for (let i = src.indexOf('{', at); i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}' && --depth === 0) return i + 1;
+        }
+        throw new Error('unbalanced');
+    };
+    const run = () => {
+        const src = read('strip/strip.user.js');
+        const lAt = src.indexOf("this.addEventListener('message', (e) => {");
+        const listener = src.slice(lAt, braceAt(src, lAt)) + ');';
+        const gAt = src.indexOf('function getAdBlockDiv() {');
+        const getter = src.slice(gAt, braceAt(src, gAt));
+        const makeRoot = () => {
+            const root = { connected: true, kids: [] };
+            root.querySelector = (sel) => sel === '.tas-adblock-overlay' ? (root.kids.find((k) => k.className === 'tas-adblock-overlay') || null) : null;
+            root.appendChild = (el) => { el.parent = root; root.kids.push(el); };
+            return root;
+        };
+        const page = { root: makeRoot() };
+        const document = {
+            querySelector: (sel) => sel === '.video-player' ? page.root : null,
+            createElement: () => {
+                const p = { textContent: '' };
+                const el = { style: {}, set innerHTML(v) {}, querySelector: (sel) => sel === 'p' ? p : null };
+                Object.defineProperty(el, 'isConnected', { get: () => !!(el.parent && el.parent.connected) });
+                return el;
+            },
+        };
+        let handler = null;
+        const target = { addEventListener: (k, f) => { handler = f; } };
+        new Function('document', 'target',
+            'let adBlockDiv = null; const reloadTwitchPlayer = () => {};\n' + getter
+            + '\n(function () { ' + listener + ' }).call(target);')(document, target);
+        return { page, makeRoot, send: (d) => handler({ data: Object.assign({ key: 'UpdateAdBlockBannerStripping' }, d) }) };
+    };
+    const banner = (root) => root.kids.find((k) => k.className === 'tas-adblock-overlay');
+    check('strip: after the player is rebuilt, the banner is created on the new one and shown', () => {
+        const r = run();
+        r.send({ isStrippingAdSegments: true, isMidroll: true, numStrippedAdSegments: 3 });
+        assert.strictEqual(banner(r.page.root).P.textContent, 'Stripping midroll ads (3)');
+        r.page.root.connected = false;
+        r.page.root = r.makeRoot();
+        r.send({ isStrippingAdSegments: true, isMidroll: true, numStrippedAdSegments: 5 });
+        const b = banner(r.page.root);
+        assert.ok(b, 'no banner on the rebuilt player');
+        assert.strictEqual(b.P.textContent, 'Stripping midroll ads (5)');
+        assert.strictEqual(b.style.display, 'block');
+    });
+    check('strip: while the player stays, the same banner is reused', () => {
+        const r = run();
+        r.send({ isStrippingAdSegments: true, isMidroll: false, numStrippedAdSegments: 1 });
+        r.send({ isStrippingAdSegments: false });
+        assert.strictEqual(r.page.root.kids.length, 1);
+        assert.strictEqual(banner(r.page.root).style.display, 'none');
+    });
+}
+
 function recoveryCacheAge() {
     console.log('--- recovery segments: a stale cache is not replayed ---');
     const scopeFor = (file) => {
@@ -7115,6 +7180,7 @@ asyncChecks.then(() => {
     streamInfoFieldsDeclared();
     bannerWriteGuard();
     lastResortHold();
+    stripBannerReconnect();
     pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();
