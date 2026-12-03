@@ -5165,6 +5165,137 @@ function bannerWriteGuard() {
     });
 }
 
+// All backup types ad-laden. A field log (page opened mid-break, 2026-12-04) ran 22 full backup
+// searches in an 86s break, ~100 fresh access tokens, each search holding the playlist ~4s, and
+// sat on a loading circle for 83s; both early reloads came back "still ads". Two changes: after a
+// full search finds every type ad-laden, only the committed backup is fetched for 20s on its
+// cached token (a fresh token is a new session Twitch can give its own ad), and no early reload
+// fires while that is so. processM3U8 has no harness, so each block is sliced out of the shipped
+// source by its own braces and run.
+function lastResortHold() {
+    console.log('--- all backups ad-laden: hold the backup, no early reload ---');
+    const braceBlock = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    const fnSrc = (file) => extractFunction(file, 'processM3U8');
+    for (const file of VAFT) {
+        const holdBlock = () => {
+            const src = fnSrc(file);
+            const from = src.indexOf('            const lastResortHoldMs');
+            // Declarations, then the if/else that applies them, cut at the else's own brace.
+            const elseAt = src.indexOf('} else if (streamInfo.AllBackupsAdLadenAt > 0', from);
+            return src.slice(from, elseAt) + '} else ' + braceBlock(src.slice(elseAt), 'if (streamInfo.AllBackupsAdLadenAt > 0');
+        };
+        const runHold = (si) => {
+            const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
+            const held = new Function('streamInfo', 'playerTypesToTry', holdBlock() + '\nreturn holdingLastResort;')(si, list);
+            return { held, list };
+        };
+        const base = () => ({ AllBackupsAdLadenAt: Date.now() - 5000, LastCommittedBackupPlayerType: 'autoplay', BackupEncodingsM3U8Cache: { autoplay: '#EXTM3U' } });
+        check(file + ': after every type had ads, only the committed backup is fetched', () => {
+            const r = runHold(base());
+            assert.strictEqual(r.held, true);
+            assert.deepStrictEqual(r.list, ['autoplay']);
+        });
+        check(file + ': the hold ends after 20s, without a cached token, or with no all-ad search', () => {
+            const expired = Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 21000 });
+            const noCache = Object.assign(base(), { BackupEncodingsM3U8Cache: {} });
+            const none = Object.assign(base(), { AllBackupsAdLadenAt: 0 });
+            const noCommit = Object.assign(base(), { LastCommittedBackupPlayerType: null });
+            for (const si of [expired, noCache, none, noCommit]) {
+                const r = runHold(si);
+                assert.strictEqual(r.held, false);
+                assert.strictEqual(r.list.length, 5);
+            }
+        });
+        check(file + ': when the hold runs out, the held backup is tried last, so it stays the last resort', () => {
+            const expired = Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 21000, LastCommittedBackupPlayerType: 'embed' });
+            const r = runHold(expired);
+            assert.strictEqual(r.held, false);
+            assert.deepStrictEqual(r.list, ['site', 'popout', 'mobile_web', 'autoplay', 'embed']);
+            const none = runHold(Object.assign(base(), { AllBackupsAdLadenAt: 0, LastCommittedBackupPlayerType: 'embed' }));
+            assert.deepStrictEqual(none.list, ['embed', 'site', 'popout', 'mobile_web', 'autoplay'], 'reordered outside an all-ad break');
+        });
+        check(file + ': the hold is applied after every reorder and before the search loop', () => {
+            const src = fnSrc(file);
+            const hold = src.indexOf('const holdingLastResort');
+            const lastReorder = src.indexOf('if (isDoingMinimalRequests && streamInfo.LastCommittedBackupPlayerType');
+            const loop = src.indexOf('for (let playerTypeIndex = 0; !backupM3u8');
+            assert.ok(lastReorder > 0 && hold > lastReorder && loop > hold, [lastReorder, hold, loop].join(' '));
+        });
+        check(file + ': holdingLastResort is in scope at every use', () => {
+            // It is declared before the search loop and read inside it and in the commit block
+            // after it; a ReferenceError there would only show at runtime, mid-break.
+            const src = fnSrc(file);
+            const decl = src.indexOf('const holdingLastResort');
+            const last = src.lastIndexOf('holdingLastResort');
+            let depth = 0;
+            for (let i = decl; i < last; i++) {
+                if (src[i] === '{') depth++;
+                else if (src[i] === '}') { depth--; assert.ok(depth >= 0, 'the declaring block closes before a use'); }
+            }
+        });
+        const lastResort = (holding) => {
+            // The guard itself: the testing scripts choose the last resort under a different
+            // condition, and the guard is what must hold in all four.
+            const block = braceBlock(fnSrc(file), 'if (!holdingLastResort) {');
+            const logs = [];
+            const si = { AllBackupsAdLadenAt: 0 };
+            new Function('streamInfo', 'holdingLastResort', 'console', 'playerType', block)(
+                si, holding, { log: (m) => logs.push(String(m)) }, 'embed');
+            return { si, logs };
+        };
+        check(file + ': a full search ending all-ad starts the hold and says so', () => {
+            const r = lastResort(false);
+            assert.ok(r.si.AllBackupsAdLadenAt > 0);
+            assert.ok(r.logs.some((l) => /holding it for 20s/.test(l)), r.logs.join(' | '));
+        });
+        check(file + ': a held poll neither renews the hold nor repeats the line', () => {
+            const r = lastResort(true);
+            assert.strictEqual(r.si.AllBackupsAdLadenAt, 0);
+            assert.deepStrictEqual(r.logs, []);
+        });
+        check(file + ': a full search committing a clean backup ends the hold; a held one does not', () => {
+            const block = braceBlock(fnSrc(file), 'if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !hasAdTags(backupM3u8)) {');
+            const run = (holding, ads) => {
+                const si = { AllBackupsAdLadenAt: 123 };
+                new Function('streamInfo', 'holdingLastResort', 'hasAdTags', 'backupM3u8', block)(si, holding, () => ads, 'x');
+                return si.AllBackupsAdLadenAt;
+            };
+            assert.strictEqual(run(false, false), 0);
+            assert.strictEqual(run(true, false), 123);
+            assert.strictEqual(run(false, true), 123);
+        });
+        const earlyReload = (allAdAt, calls) => {
+            const src = fnSrc(file);
+            const from = src.indexOf('            const recoveryThin = (streamInfo.RecoverySegments?.length || 0) < 3;');
+            const block = src.slice(from, src.indexOf('if (!allBackupsAdLaden && EarlyReloadPollThreshold', from)) + braceBlock(src.slice(from), 'if (!allBackupsAdLaden && EarlyReloadPollThreshold');
+            const logs = [], posted = [];
+            const si = { AllBackupsAdLadenAt: allAdAt, RecoverySegments: [], ConsecutiveAllStrippedPolls: 1, PodLength: 2,
+                EarlyReloadTriggered: false, EarlyReloadCount: 0, LoggedEarlyReloadSkipThisBreak: false };
+            const f = new Function('streamInfo', 'EarlyReloadPollThreshold', 'postMessage', 'console', block);
+            for (let i = 0; i < calls; i++) { f(si, 3, (m) => posted.push(m), { log: (m) => logs.push(String(m)) }); }
+            return { logs, posted };
+        };
+        check(file + ': no early reload while every backup type had ads, logged once', () => {
+            const r = earlyReload(Date.now(), 3);
+            assert.deepStrictEqual(r.posted, []);
+            assert.strictEqual(r.logs.filter((l) => /Early reload skipped/.test(l)).length, 1, r.logs.join(' | '));
+        });
+        check(file + ': otherwise the thin-cache early reload still fires', () => {
+            const r = earlyReload(0, 1);
+            assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer', kind: 'early' }]);
+        });
+    }
+}
+
 function recoveryCacheAge() {
     console.log('--- recovery segments: a stale cache is not replayed ---');
     const scopeFor = (file) => {
@@ -6962,6 +7093,7 @@ asyncChecks.then(() => {
     adUrlRewrite();
     streamInfoFieldsDeclared();
     bannerWriteGuard();
+    lastResortHold();
     pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();

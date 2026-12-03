@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.73
+// @version      68.5.74
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 159;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 160;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -226,6 +226,8 @@
             ActiveBackupPlayerType: null,
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
+            AllBackupsAdLadenAt: 0,
+            LoggedEarlyReloadSkipThisBreak: false,
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
@@ -2075,6 +2077,8 @@
                 streamInfo.HasConfirmedAdAttrs = textStr.includes('X-TV-TWITCH-AD-AD-SESSION-ID') || textStr.includes('X-TV-TWITCH-AD-RADS-TOKEN');
                 streamInfo.CycleRescuedThisBreak = false;
                 streamInfo.LastCommittedBackupPlayerType = null;
+                streamInfo.AllBackupsAdLadenAt = 0;
+                streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.FreezeStartedAt = 0;
                 streamInfo.CsaiOnlyThisBreak = false;// Reset sticky CSAI flag for new break
                 // Twitch declares the real length on the stitched-ad DATERANGE
@@ -2446,6 +2450,32 @@
                     playerTypesToTry.unshift(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
+            // Every backup type had ads on the last full search. Searching again on every poll
+            // fetches a fresh access token per type, and a fresh token is a new viewer session
+            // that Twitch can serve its own ad (a captured one opened on a 30s PREROLL), so a
+            // backup that is never kept never gets to finish its ad. Each search also holds the
+            // playlist for ~4s: a field log ran 22 searches in an 86s break and sat on a loading
+            // circle for 83s of it. So for 20s after such a search only the committed backup is
+            // fetched, on its cached token; if its ad ends it is taken as clean like any type.
+            // An expired token fails the fetch, which clears the cache and ends the hold.
+            const lastResortHoldMs = 20000;
+            const holdingLastResort = streamInfo.AllBackupsAdLadenAt > 0
+                && (Date.now() - streamInfo.AllBackupsAdLadenAt) < lastResortHoldMs
+                && !!streamInfo.LastCommittedBackupPlayerType
+                && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
+            if (holdingLastResort) {
+                playerTypesToTry.length = 0;
+                playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
+            } else if (streamInfo.AllBackupsAdLadenAt > 0 && streamInfo.LastCommittedBackupPlayerType) {
+                // The hold ran out with every type ad-laden last time: search in full, but try
+                // the committed backup last. If every type still has ads it is the last resort
+                // again, on its own token, rather than a fresh session whose ad starts over.
+                const heldIndex = playerTypesToTry.indexOf(streamInfo.LastCommittedBackupPlayerType);
+                if (heldIndex !== -1 && heldIndex !== playerTypesToTry.length - 1) {
+                    playerTypesToTry.splice(heldIndex, 1);
+                    playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
+                }
+            }
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
                 const playerType = playerTypesToTry[playerTypeIndex];
                 const realPlayerType = playerType.replace('-CACHED', '');
@@ -2573,7 +2603,10 @@
                                     // loop would engage even when a clean alternate was available on another
                                     // player type.
                                     if (hasAdTags(m3u8Text) && playerTypeIndex >= playerTypesToTry.length - 1) {
-                                        console.log('[AD DEBUG] All backup player types ad-laden — taking ' + playerType + ' as last-resort fallback (strip+recovery path will engage)');
+                                        if (!holdingLastResort) {
+                                            console.log('[AD DEBUG] All backup player types ad-laden — taking ' + playerType + ' as last-resort fallback, holding it for 20s instead of searching every poll');
+                                            streamInfo.AllBackupsAdLadenAt = Date.now();
+                                        }
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
                                         break;
@@ -2615,6 +2648,9 @@
             // causing buffer reconciliation failures and a forced reload. Check IsShowingAd
             // here to discard stale results.
             if (backupM3u8 && streamInfo.IsShowingAd) {
+                if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !hasAdTags(backupM3u8)) {
+                    streamInfo.AllBackupsAdLadenAt = 0;
+                }
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
@@ -2702,7 +2738,16 @@
             const recoveryThin = (streamInfo.RecoverySegments?.length || 0) < 3;
             const maxEarlyReloads = recoveryThin ? Math.max(2, streamInfo.PodLength || 1) : Math.max(1, streamInfo.PodLength || 1);
             const effectiveThreshold = recoveryThin ? 1 : EarlyReloadPollThreshold;
-            if (EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < maxEarlyReloads) {
+            // No early reload while every backup type had ads on the last full search. A reload
+            // asks Twitch for a new session for the main stream: one more fresh token like the
+            // ones that all just came back with ads. In the field log above both reloads came
+            // back "still ads" within seconds; holding the backup is what lets that recover.
+            const allBackupsAdLaden = streamInfo.AllBackupsAdLadenAt > 0;
+            if (allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.LoggedEarlyReloadSkipThisBreak) {
+                streamInfo.LoggedEarlyReloadSkipThisBreak = true;
+                console.log('[AD DEBUG] Early reload skipped — every backup type had ads, so a new session would too; holding the backup instead');
+            }
+            if (!allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < maxEarlyReloads) {
                 streamInfo.EarlyReloadTriggered = true;
                 streamInfo.EarlyReloadAwaitingResult = true;
                 streamInfo.EarlyReloadCount = (streamInfo.EarlyReloadCount || 0) + 1;
@@ -2862,6 +2907,8 @@
                 streamInfo.FailedBackupPlayerTypes?.clear?.();
                 if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();
                 streamInfo.LoggedContamReorderThisBreak = false;
+                streamInfo.AllBackupsAdLadenAt = 0;
+                streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedCodecMismatchThisBreak = false;
                 streamInfo.LoggedCodecUnknownThisBreak = false;
                 streamInfo.CleanPlaylistCount = 0;
