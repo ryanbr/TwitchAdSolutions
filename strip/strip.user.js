@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.15
+// @version      1.16
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 32;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 33;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         // Leave the marker alone: it names the script that is running. Lowering it to strip's own
@@ -29,7 +29,6 @@
         scope.ForceAccessTokenPlayerType = 'site';
         scope.DisableMatureConentPopup = false;// If true this avoids having to log in to watch age gated content
         scope.AdSegmentCache = new Map();
-        scope.AllSegmentsAreAdSegments = false;
         scope.NumStrippedSegments = 0;
         scope.M3U8Whitelist = new Set();
         scope.M3U8ChannelCache = new Map();
@@ -148,12 +147,6 @@
                     ${replaceServerTimeInM3u8.toString()}
                     const workerString = getWasmWorkerJs('${twitchBlobUrl.replaceAll("'", "%27")}');
                     declareOptions(self);
-                    self.addEventListener('message', function(e) {
-                        if (e.data.key == 'AllSegmentsAreAdSegments') {
-                            AllSegmentsAreAdSegments = !AllSegmentsAreAdSegments;
-                            console.log('AllSegmentsAreAdSegments: ' + AllSegmentsAreAdSegments);
-                        }
-                    });
                     hookWorkerFetch();
                     eval(workerString);
                 `;
@@ -340,7 +333,7 @@
             // Remove tracking urls which appear in the overlay UI
             lines[i] = line
                 .replaceAll(/(X-TV-TWITCH-AD(?:-[A-Z]+)*-URLS?=")[^"]*(")/g, `$1${newAdUrl}$2`);
-            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments || AllSegmentsAreAdSegments)) {
+            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments)) {
                 const segmentUrl = lines[i + 1];
                 if (!AdSegmentCache.has(segmentUrl)) {
                     NumStrippedSegments++;
@@ -658,9 +651,6 @@
         }
     }
     window.reloadTwitchPlayer = reloadTwitchPlayer;
-    window.allSegmentsAreAdSegments = () => {
-        postTwitchWorkerMessage('AllSegmentsAreAdSegments');
-    };
     declareOptions(window);
     try {
         const lsPlayerType = localStorage.getItem('twitchAdSolutions_playerType');

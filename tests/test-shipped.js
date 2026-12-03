@@ -4999,6 +4999,50 @@ function workerInjectionQuoting() {
     }
 }
 
+// Only a clean backup is pinned (xBandaku/TwitchAdSolutions 9f6f399, 1ecc961). Right after a reload,
+// for a fully cached type, and for the last resort, the first answer is committed even with ads, and
+// pinning it made the next break start on a type that had just served ads. The 360p shortcut is left
+// alone on purpose. The pin block is sliced out of processM3U8 and run as shipped.
+function pinCleanOnly() {
+    console.log('--- backup pin: only a clean commit is pinned ---');
+    const START = "                    if ((PinBackupPlayerType && backupPlayerType !== 'autoplay') || sourceQualityTypes.includes(backupPlayerType)) {";
+    const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXTINF:2.000,DCM|1\nad.ts\n';
+    const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nlive.ts\n';
+    for (const file of VAFT) {
+        const run = (type, m3u8, pinSetting, previousPin) => {
+            const src = read(file);
+            const a = src.indexOf(START);
+            const b = src.indexOf('\n                    }\n', a);
+            assert.ok(a > 0 && b > a, 'pin block not found');
+            const logs = [];
+            const si = { PinnedBackupPlayerType: previousPin || null };
+            new Function('streamInfo', 'backupPlayerType', 'backupM3u8', 'PinBackupPlayerType', 'sourceQualityTypes', 'hasAdTags', 'console',
+                src.slice(a, b + '\n                    }'.length))(
+                si, type, m3u8, pinSetting, ['embed', 'site', 'popout'], (t) => t.includes('twitch-stitched-ad'), { log: (m) => logs.push(String(m)) });
+            return { pin: si.PinnedBackupPlayerType, logs };
+        };
+        check(file + ': a clean Source backup is pinned, as before', () => {
+            assert.strictEqual(run('site', CLEAN, true).pin, 'site');
+            assert.strictEqual(run('embed', CLEAN, false).pin, 'embed', 'Source types pin even with the setting off, as before');
+        });
+        check(file + ': an ad-laden backup is not pinned, and the previous pin is kept', () => {
+            const r = run('site', AD, true, 'popout');
+            assert.strictEqual(r.pin, 'popout');
+            assert.strictEqual(r.logs.length, 1);
+            assert.ok(/Backup \(site\) carried ads — not pinning it/.test(r.logs[0]), r.logs[0]);
+        });
+        check(file + ': autoplay is still never pinned', () => {
+            assert.strictEqual(run('autoplay', CLEAN, true).pin, null);
+        });
+    }
+    check('strip: no call to a function strip does not define', () => {
+        const src = read('strip/strip.user.js');
+        assert.ok(!src.includes('allSegmentsAreAdSegments') && !src.includes('AllSegmentsAreAdSegments'), 'the dead toggle is back');
+        assert.ok(!src.includes('postTwitchWorkerMessage(') || src.includes('function postTwitchWorkerMessage('),
+            'strip calls postTwitchWorkerMessage without defining it');
+    });
+}
+
 // The all-stripped recovery cache. It is refilled only by ad polls that still carry a live segment
 // and was never cleared, so an all-ad poll could replay segments cached in a break hours earlier:
 // 403 per segment, Error #2000. A cache over 30s old is no longer replayed.
@@ -6796,6 +6840,7 @@ asyncChecks.then(() => {
     liveResumeMarker();
     liveMarkerBreakEnd();
     workerInjectionQuoting();
+    pinCleanOnly();
     recoveryCacheAge();
     pruneKeepsNewest();
     vsnBackupToken();

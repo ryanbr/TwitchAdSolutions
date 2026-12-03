@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 156;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 157;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2452,8 +2452,19 @@ twitch-videoad.js text/javascript
                     // so the iteration-end last-resort branch commits it when all Source types
                     // are ad-laden (intended 360p clean fallback). Pinning would move it to
                     // position 0 and a different ad-laden Source type would be committed instead.
+                    // Only a clean backup is pinned. Right after a reload (minimal requests) and for a
+                    // fully cached type, the first answer is committed even when it carries ads, and so
+                    // is the last resort when every type does; pinning those made the next break start
+                    // by probing a type that had just served ads. Keeping the previous pin instead is
+                    // harmless: the search moves past an ad-laden first type as it already does. The
+                    // 360p shortcut below is deliberately left as it was.
+                    // (xBandaku/TwitchAdSolutions 9f6f399, 1ecc961.)
                     if ((PinBackupPlayerType && backupPlayerType !== 'autoplay') || sourceQualityTypes.includes(backupPlayerType)) {
-                        streamInfo.PinnedBackupPlayerType = backupPlayerType;
+                        if (!hasAdTags(backupM3u8)) {
+                            streamInfo.PinnedBackupPlayerType = backupPlayerType;
+                        } else {
+                            console.log('[AD DEBUG] Backup (' + backupPlayerType + ') carried ads — not pinning it for the next break');
+                        }
                     }
                     console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}`);
                     if (streamInfo.EscapeHatchFired) {
