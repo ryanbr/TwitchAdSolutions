@@ -50,7 +50,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.60/146, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.3. Testing: vaft 715.0.17/732, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.61/147, video-swap-new 1.103/71, strip 1.13/30, twitch-brave-fix 1.3.3. Testing: vaft 715.0.18/733, video-swap-new -/636. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -61,7 +61,7 @@ All read at init, injected into worker blob:
 - `twitchAdSolutions_hideAdOverlay` — `true` to hide the internal `.tas-adblock-overlay` banner (SDA wrapper hide always runs), default not set
 - `twitchAdSolutions_reloadCooldownSeconds` — number, default `30` (0 to disable)
 - `twitchAdSolutions_disableReloadCap` — `true` to revert to unlimited reloads
-- `twitchAdSolutions_driftCorrectionRate` — number, default `1.1` (0 to disable)
+- `twitchAdSolutions_driftCorrectionRate` — number, default `1.1` (0 to disable). FFZ with "Allow the player to speed up" off silently drops any rate above 1 and below 1.1 (its `playbackRate` setter keeps the old value), so a custom rate such as 1.05 does nothing there. Since v68.5.61 `startDriftCorrection` reads the rate back and logs `Drift correction rate Xx was not applied` once per page; it keeps its timers regardless, since they are what restore 1.0
 - `twitchAdSolutions_earlyReloadPollThreshold` — number, default `3` (0 to disable; thin cache overrides to 1)
 - `twitchAdSolutions_preferLowQualityBackup` — hybrid mode (sticky escape hatch + autoplay last-resort backup), default `true`; set to `false` to disable (vaft only)
 - `twitchAdSolutions_backupSwapFirst` — on ad detect, immediately swap to backup player-type m3u8 (TTV-AB-style) instead of sticky CSAI strip. Default `true` as of v63.0.0; set to `false` for legacy strip-first path (vaft only)

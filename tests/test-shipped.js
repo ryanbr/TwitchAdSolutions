@@ -420,6 +420,67 @@ console.log('--- reload diagnostics (shipped) ---');
 }
 
 // ============================================================
+// startDriftCorrection — a refused playbackRate is reported (FFZ "Allow the player to speed up")
+// ============================================================
+console.log('--- startDriftCorrection rate read-back (shipped) ---');
+{
+    const PRELUDE = `
+        const __logs = []; const console = { log: (m) => __logs.push(m) };
+        let DriftCorrectionRate = 1.1; let driftCatchUpInterval = null; let driftCatchUpTimeout = null; let driftVideoElement = null;
+        let __timers = [];
+        function setInterval(fn, ms) { const t = { fn, ms }; __timers.push(t); return t; }
+        function setTimeout(fn, ms) { const t = { fn, ms }; __timers.push(t); return t; }
+        function clearInterval() {} function clearTimeout() {}
+        function getPlayerVideoElement() { return null; }
+        function __reset(rate) { DriftCorrectionRate = rate; __logs.length = 0; __timers = []; }
+        function __restoreTimer() { return __timers.find(t => t.ms === 30000); }`;
+    const L = load([extractFunction(VAFT[0], 'startDriftCorrection')],
+        ['startDriftCorrection', '__reset', '__restoreTimer', '__logs'], PRELUDE);
+    // FFZ's installPlaybackRate with allow-catchup off (src/sites/shared/player.jsx), reduced to
+    // its accept/refuse rule: 1, below 1, or 1.1 and above are applied; the rest are dropped.
+    const ffzVideo = () => {
+        let rate = 1;
+        return { get playbackRate() { return rate; },
+                 set playbackRate(v) { if (v === 1 || v < 1 || v >= 1.1) rate = v; } };
+    };
+    const plainVideo = () => ({ playbackRate: 1 });
+    const refusals = () => L.__logs.filter((m) => m.includes('was not applied')).length;
+    check('drift rate: an accepted rate logs no refusal (plain element, and FFZ at the default 1.1)', () => {
+        L.__reset(1.1);
+        L.startDriftCorrection(plainVideo());
+        L.startDriftCorrection(ffzVideo());
+        assert.strictEqual(refusals(), 0);
+        L.__reset(1.05);
+        L.startDriftCorrection(plainVideo());
+        assert.strictEqual(refusals(), 0);
+    });
+    check('drift rate: FFZ refusing 1.05 is reported once, naming the rate and what it reads back', () => {
+        L.__reset(1.05);
+        const v = ffzVideo();
+        L.startDriftCorrection(v);
+        assert.strictEqual(v.playbackRate, 1, 'the fake must actually refuse');
+        assert.strictEqual(refusals(), 1);
+        assert.ok(L.__logs.find((m) => m.includes('was not applied')).includes('rate 1.05x was not applied (the player reads back 1x)'));
+        L.startDriftCorrection(ffzVideo());
+        assert.strictEqual(refusals(), 1, 'once per page, not per correction');
+    });
+    check('drift rate: a refusal still arms the 30s restore to 1.0', () => {
+        L.__reset(1.05);
+        const v = ffzVideo();
+        L.startDriftCorrection(v);
+        const t = L.__restoreTimer();
+        assert.ok(t, '30s restore armed');
+        t.fn();
+        assert.strictEqual(v.playbackRate, 1);
+    });
+    check('drift rate: read-back byte-identical in all four vaft files', () => {
+        const ref = extractFunction(VAFT[0], 'startDriftCorrection');
+        assert.ok(ref.includes('videoElement.playbackRate !== DriftCorrectionRate'));
+        for (const f of VAFT) assert.strictEqual(extractFunction(f, 'startDriftCorrection'), ref, f);
+    });
+}
+
+// ============================================================
 // stripAdSegments — the core strip path, against the shipped source
 // ============================================================
 // test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
