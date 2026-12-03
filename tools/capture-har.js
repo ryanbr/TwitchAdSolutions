@@ -29,6 +29,13 @@
 // playlists have stopped for a minute -- and every saved playlist carries `_load`, the number of
 // the load that fetched it, so a break can be tied to the visit that got it. Implies --all-breaks.
 //
+// --local-storage=KEY=VALUE (repeatable) sets a localStorage key in every page before anything
+// else runs, the injected script included -- how a scan runs vaft with a setting changed. The
+// one it exists for: twitchAdSolutions_playerType=site. vaft's default rewrites the player's
+// token to 'popout', and on 2026-12-03 that alone kept ads away from 30 of 30 logged-out fresh
+// visits while 5 of 30 without vaft got one -- so an injected scan never exercised vaft's
+// blocking at all. With the rewrite off, Twitch serves the ads and vaft has to deal with them.
+//
 // TWO THINGS THAT ARE NOT OBVIOUS, both of which cost a run to find:
 //
 // 1. Twitch fetches media playlists from inside a Web Worker, which is its own CDP target.
@@ -80,9 +87,10 @@ function parseCli(argv) {
     const timeArg = argv.find((a) => a.startsWith('--time='));
     const injectArg = argv.find((a) => a.startsWith('--inject='));
     const reloadArg = argv.find((a) => a.startsWith('--reload-every='));
+    const storageArgs = argv.filter((a) => a.startsWith('--local-storage='));
     const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
         .filter((a) => a !== '--all-breaks' && !a.startsWith('--time=') && !a.startsWith('--inject=')
-            && !a.startsWith('--reload-every='));
+            && !a.startsWith('--reload-every=') && !a.startsWith('--local-storage='));
     const positionals = rest.slice(1);
     // The legacy positional window is SECONDS and only counts when it is bare digits; --time
     // defaults to MINUTES. The two units differ, which is why the resolved window is echoed.
@@ -97,8 +105,25 @@ function parseCli(argv) {
         timeArg: timeArg,
         inject: injectArg ? injectArg.slice('--inject='.length) : null,
         // Seconds between fresh loads, or 0 when off. Same units as --time (bare number = minutes).
-        reloadEvery: reloadArg ? parseWindow(reloadArg.slice('--reload-every='.length)) : 0
+        reloadEvery: reloadArg ? parseWindow(reloadArg.slice('--reload-every='.length)) : 0,
+        // [key, value] pairs, split at the FIRST '=' so a value may contain one. null marks a
+        // malformed entry (no '=', or an empty key) for the CLI to refuse.
+        localStorage: storageArgs.map((a) => {
+            const kv = a.slice('--local-storage='.length);
+            const at = kv.indexOf('=');
+            return at > 0 ? [kv.slice(0, at), kv.slice(at + 1)] : null;
+        })
     };
+}
+
+// The script that applies --local-storage, registered before the injected one so the script
+// reads the value at start-up. Values pass through JSON.stringify, never into the source raw, so
+// a quote in a value cannot break or extend the script. try/catch: an opaque-origin frame
+// (about:blank, sandboxed iframes) throws on localStorage, and that must not stop the page.
+function localStorageSource(pairs) {
+    if (!pairs || !pairs.length) { return null; }
+    return 'try {\n' + pairs.map(([k, v]) => '    localStorage.setItem(' + JSON.stringify(k) + ', ' + JSON.stringify(v) + ');').join('\n')
+        + '\n} catch (e) {}\n';
 }
 
 // Preroll mode's one decision, pure so it can be tested. Reload when the interval is up, but
@@ -173,6 +198,11 @@ if (isCli) {
     }
     // !== 0, not truthiness: an unreadable value parses to NaN, which is falsy, and would turn
     // preroll mode silently off rather than fail.
+    if (cli.localStorage.some((p) => !p)) {
+        process.stderr.write('error: --local-storage needs KEY=VALUE, e.g. --local-storage=twitchAdSolutions_playerType=site\n');
+        process.exitCode = 1;
+        process.exit(1);
+    }
     if (cli.reloadEvery !== 0 && !(Number.isFinite(cli.reloadEvery) && cli.reloadEvery >= 45)) {
         process.stderr.write('error: --reload-every needs at least 45s (the player takes ~20s to start), e.g. --reload-every=3m\n');
         process.exitCode = 1;
@@ -182,6 +212,8 @@ if (isCli) {
         process.stderr.write('usage: capture-har.js <channel> [--time=40m] [out.har] [--port 9222] [--all-breaks]\n'
                            + '       [--inject=vaft/vaft.user.js]  run a script in the page, log its console\n'
                            + '       [--reload-every=3m]  reopen as a fresh viewer each interval (preroll hunting)\n'
+                           + '       [--local-storage=KEY=VALUE]  set before the page runs, repeatable\n'
+                           + '                     (e.g. twitchAdSolutions_playerType=site: let ads through to test vaft)\n'
                            + '       (a bare --time=40 means minutes; a POSITIONAL window is seconds)\n'
                            + '       (start Chrome with --remote-debugging-port=<port> first)\n'
                            + '       several channels: one browser and one capture each, on separate\n'
@@ -206,6 +238,7 @@ if (isCli) {
         const entries = [];
         const meta = new Map();
         const INJECT = cli.inject ? injectSource(cli.inject) : null;
+        const PRESET = localStorageSource(cli.localStorage);
         const consoleLines = [];
         const startedAtMs = Date.now();
         const note = (kind, text) => {
@@ -230,10 +263,13 @@ if (isCli) {
                     // Workers too: vaft's ad detection runs inside the player's worker, so its
                     // most useful lines are only ever logged there.
                     await send('Runtime.enable', {}, s);
-                    if (m.params.targetInfo.type === 'page') {
-                        await send('Page.enable', {}, s);
-                        await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s);
-                    }
+                }
+                if ((INJECT || PRESET) && m.params.targetInfo.type === 'page') {
+                    await send('Page.enable', {}, s);
+                    // The preset first: scripts run in the order they were added, and the injected
+                    // script reads its settings as it starts.
+                    if (PRESET) { await send('Page.addScriptToEvaluateOnNewDocument', { source: PRESET }, s); }
+                    if (INJECT) { await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s); }
                 }
                 // Re-arm on every target: a worker attaches from the page's session, not the browser's.
                 await send('Target.setAutoAttach',
@@ -330,7 +366,8 @@ if (isCli) {
         process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's ('
             + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks || RELOAD_MS ? ', every break' : '')
             + (RELOAD_MS ? ', fresh viewer every ' + cli.reloadEvery + 's' : '')
-            + (INJECT ? ', injecting ' + cli.inject : '') + '\n');
+            + (INJECT ? ', injecting ' + cli.inject : '')
+            + (PRESET ? ', localStorage ' + cli.localStorage.map(([k, v]) => k + '=' + v).join(', ') : '') + '\n');
         const isAdEntry = (e) => decode(e).includes('twitch-stitched-ad');
         const loadSummary = (n) => {
             const mine = entries.filter((e) => e._load === n);
@@ -435,4 +472,4 @@ if (isCli) {
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
 }
 
-module.exports = { parseWindow, parseCli, injectSource, shouldReload, csaiAdRequestKind };
+module.exports = { parseWindow, parseCli, injectSource, shouldReload, csaiAdRequestKind, localStorageSource };

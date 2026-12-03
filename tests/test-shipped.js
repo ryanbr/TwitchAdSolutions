@@ -3330,6 +3330,42 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             'the loop must pass the client-side ad time');
     });
 
+    // --local-storage presets a key before the page runs: how a scan runs vaft with its player-type
+    // rewrite off, so Twitch serves ads and vaft's blocking is exercised (2026-12-03: with the
+    // rewrite on, 0 of 30 logged-out fresh visits got an ad; without vaft, 5 of 30 did).
+    check('tool: --local-storage parses repeatable KEY=VALUE pairs without moving the output file', () => {
+        const { parseCli } = require('../tools/capture-har.js');
+        const r = parseCli(['c', '--local-storage=twitchAdSolutions_playerType=site', '--time=30m', 'o.har',
+                            '--local-storage=k=a=b', '--port', '9241']);
+        assert.strictEqual(r.out, 'o.har');
+        assert.strictEqual(r.channel, 'c');
+        assert.deepStrictEqual(r.localStorage, [['twitchAdSolutions_playerType', 'site'], ['k', 'a=b']]);
+        assert.deepStrictEqual(parseCli(['c', '--local-storage=novalue', '--local-storage==x']).localStorage, [null, null]);
+        assert.deepStrictEqual(parseCli(['c']).localStorage, []);
+    });
+    check('tool: the --local-storage script sets hostile values exactly, and never breaks out', () => {
+        const { localStorageSource } = require('../tools/capture-har.js');
+        assert.strictEqual(localStorageSource([]), null);
+        const pairs = [['a', "x'); alert(1); ('"], ['b"\n', 'line1\nline2'], ['c', '</script>']];
+        const store = {};
+        new Function('localStorage', localStorageSource(pairs))({ setItem: (k, v) => { store[k] = v; } });
+        assert.deepStrictEqual(store, { a: pairs[0][1], ['b"\n']: 'line1\nline2', c: '</script>' });
+        // An opaque-origin frame throws on localStorage; that must not escape the script.
+        new Function('localStorage', localStorageSource([['a', 'b']]))({ setItem: () => { throw new Error('SecurityError'); } });
+        const src = read('tools/capture-har.js');
+        const pre = src.indexOf("if (PRESET) { await send('Page.addScriptToEvaluateOnNewDocument', { source: PRESET }, s); }");
+        const inj = src.indexOf("if (INJECT) { await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s); }");
+        assert.ok(pre > 0 && inj > pre, 'the preset must be registered before the injected script, which reads it at start-up');
+    });
+    check('tool: a malformed --local-storage is refused', () => {
+        const r = require('child_process').spawnSync(process.execPath,
+            [require('path').join(require('./extract.js').ROOT, 'tools/capture-har.js'), 'somechannel', '--time=2s', '--port', '1', '--local-storage=novalue'],
+            { encoding: 'utf8', timeout: 15000 });
+        const out = (r.stderr || '') + (r.stdout || '');
+        assert.strictEqual(r.status, 1, out.trim());
+        assert.ok(/--local-storage needs KEY=VALUE/.test(out), out.trim());
+    });
+
     // An unreadable or too-short interval must fail before connecting, not quietly run without
     // reloading: NaN is falsy, so a truthiness check turned preroll mode off for --reload-every=abc.
     check('tool: a bad --reload-every is refused rather than silently ignored', () => {
