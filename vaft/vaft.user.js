@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.60
+// @version      68.5.61
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 146;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 147;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2983,6 +2983,16 @@
         if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
         if (driftCatchUpTimeout) { clearTimeout(driftCatchUpTimeout); driftCatchUpTimeout = null; }
         videoElement.playbackRate = DriftCorrectionRate;
+        // A page script can refuse the rate. FFZ with "Allow the player to speed up" off replaces
+        // playbackRate with a setter that drops anything above 1 and below 1.1 and keeps reporting
+        // the old value, so a custom twitchAdSolutions_driftCorrectionRate such as 1.05 makes every
+        // drift correction a silent no-op (the default 1.1 is accepted). Read back and say so once
+        // per page. Carry on regardless: the timers below are what restore 1.0, and a script that
+        // substituted some other rate must not be left without them.
+        if (videoElement.playbackRate !== DriftCorrectionRate && !startDriftCorrection.loggedRefusal) {
+            startDriftCorrection.loggedRefusal = true;
+            console.log('[AD DEBUG] Drift correction rate ' + DriftCorrectionRate + 'x was not applied (the player reads back ' + videoElement.playbackRate + 'x) — another script controls the speed, e.g. FFZ with "Allow the player to speed up" off, which only accepts 1.1x or more');
+        }
         driftVideoElement = videoElement;
         console.log('[AD DEBUG] Drift correction: catching up at ' + DriftCorrectionRate + 'x');
         driftCatchUpInterval = setInterval(() => {
