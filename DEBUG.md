@@ -338,6 +338,11 @@ CSAI arm covers a window of polls around each ad request, so a break whose ad re
 than that window is captured in patches; the poll cap can also truncate one mid-break. A gapped
 capture is still useful as a record, but do not commit it as a sequence.
 
+Since v68.5.64 `tasCaptureFixture()` splits the capture wherever two polls are more than 10s apart
+and keeps only the run with the ad break (or the last run, if no poll had ad markers), logging
+`Capture held N separate runs of polls ... leaves out M` when it drops any. Gaps under 10s, such as
+a missed poll, are still reported in `maxPollGapMs` and still mean the run is not a clean sequence.
+
 Three things to fix by hand before committing a fixture:
 
 - **`description`** is a placeholder. Say what it is: roll type, logged in or out, pod length, and

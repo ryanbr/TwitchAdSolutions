@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 149;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 150;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -4484,11 +4484,47 @@ twitch-videoad.js text/javascript
     // Assemble the captured polls into the shape tests/fixtures/<name>.json uses. The `expect` values
     // are what this run actually did, not what it should have done — review them before committing
     // a fixture, or a bug gets locked in as the expectation.
+    // A capture can hold more than one run of polls. The trailing window can be armed again long
+    // after the last one closed, and the variant URL can go quiet mid-break. A fixture that spans
+    // such a gap presents polls minutes apart as consecutive, which is exactly the premise a
+    // fixture must not lock in (one capture spanned 35 minutes). So the polls are split wherever two
+    // are more than 10s apart, the same threshold as tools/fixture-from-polls.js --break, and the
+    // last run holding an ad-laden poll is kept; with none (a CSAI-armed capture), the last run.
+    // Main scope only.
+    function pickCaptureRun(cap) {
+        const runs = [];
+        let run = [];
+        for (let i = 0; i < cap.length; i++) {
+            const prev = cap[i - 1];
+            if (prev && Number.isFinite(prev.at) && Number.isFinite(cap[i].at) && cap[i].at - prev.at > 10000) {
+                runs.push(run);
+                run = [];
+            }
+            run.push(cap[i]);
+        }
+        if (run.length) {
+            runs.push(run);
+        }
+        let kept = runs.length ? runs[runs.length - 1] : [];
+        for (let r = runs.length - 1; r >= 0; r--) {
+            if (runs[r].some((c) => c.rawHasAds)) {
+                kept = runs[r];
+                break;
+            }
+        }
+        return { kept: kept, dropped: cap.length - kept.length, runs: runs.length };
+    }
     window.tasCaptureFixture = () => {
-        const cap = window.__tasCapture || [];
-        if (!cap.length) {
+        const all = window.__tasCapture || [];
+        if (!all.length) {
             console.log('[AD DEBUG] Nothing captured. Set localStorage.twitchAdSolutions_capturePlaylists = "true" and reload, then watch an ad break.');
             return null;
+        }
+        // Only the contiguous run around the break: see pickCaptureRun.
+        const picked = pickCaptureRun(all);
+        const cap = picked.kept;
+        if (picked.dropped > 0) {
+            console.log('[AD DEBUG] Capture held ' + picked.runs + ' separate runs of polls (gaps over 10s) — the fixture keeps the ' + cap.length + ' polls of ' + (cap.some((c) => c.rawHasAds) ? 'the run with the ad break' : 'the last run') + ' and leaves out ' + picked.dropped);
         }
         const withAds = cap.filter((c) => c.rawHasAds);
         return {

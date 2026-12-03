@@ -720,6 +720,85 @@ console.log('--- ad-detected pod line (shipped) ---');
 }
 
 // ============================================================
+// tasCaptureFixture keeps only the contiguous run around the break (v68.5.64)
+// ============================================================
+// A real capture held 5 page-load polls, then nothing for 35 minutes, then the break, and the
+// fixture reported maxPollGapMs 2089138. Split at >10s gaps (tools/fixture-from-polls.js --break).
+console.log('--- capture fixture run selection (shipped) ---');
+{
+    const P = (at, ads, raw) => ({ at, rawHasAds: !!ads, raw: raw || ('poll@' + at), signifiers: ads ? ['stitched-ad'] : [] });
+    const seq = (start, n, adsFrom, adsTo) => Array.from({ length: n }, (_, i) =>
+        P(start + i * 2000, i >= (adsFrom ?? n) && i < (adsTo ?? n)));
+    for (const f of VAFT) {
+        // Loaded inside each check: a missing helper must fail its tests, not crash the suite.
+        const pick = (cap) => load([extractFunction(f, 'pickCaptureRun')], ['pickCaptureRun'], QUIET).pickCaptureRun(cap);
+        check(f + ': a contiguous capture is kept whole', () => {
+            const cap = seq(0, 10, 3, 7);
+            const r = pick(cap);
+            assert.strictEqual(r.kept.length, 10);
+            assert.strictEqual(r.dropped, 0);
+            assert.strictEqual(r.runs, 1);
+        });
+        check(f + ': page-load polls 35 minutes before the break are left out', () => {
+            const early = seq(0, 5);
+            const brk = seq(2089138, 35, 3, 30);
+            const r = pick(early.concat(brk));
+            assert.strictEqual(r.kept.length, 35);
+            assert.strictEqual(r.kept[0], brk[0]);
+            assert.strictEqual(r.dropped, 5);
+            assert.strictEqual(r.runs, 2);
+        });
+        check(f + ': the run with the break wins over a later clean run', () => {
+            const brk = seq(0, 8, 2, 6);
+            const later = seq(600000, 4);
+            const r = pick(brk.concat(later));
+            assert.strictEqual(r.kept[0], brk[0]);
+            assert.strictEqual(r.kept.length, 8);
+        });
+        check(f + ': two breaks -> the last one; no break (CSAI-armed) -> the last run', () => {
+            const a = seq(0, 6, 1, 4), b = seq(900000, 6, 1, 4);
+            assert.strictEqual(pick(a.concat(b)).kept[0], b[0]);
+            const c = seq(0, 4), d = seq(900000, 3);
+            assert.strictEqual(pick(c.concat(d)).kept[0], d[0]);
+        });
+        check(f + ': exactly 10s is still one run, just over splits; a missing timestamp never splits', () => {
+            assert.strictEqual(pick([P(0, 1), P(10000, 1)]).runs, 1);
+            assert.strictEqual(pick([P(0, 1), P(10001, 1)]).runs, 2);
+            assert.strictEqual(pick([P(0, 1), { rawHasAds: true }, P(999999, 1)]).runs, 1);
+            assert.deepStrictEqual(pick([]), { kept: [], dropped: 0, runs: 0 });
+        });
+        // The builder end to end: sliced out of the IIFE and run against a stub window.
+        check(f + ': the fixture describes only the kept run, and says what it left out', () => {
+            const src = read(f);
+            const i = src.indexOf('    window.tasCaptureFixture = () => {');
+            const j = src.indexOf('\n    };\n', i);
+            assert.ok(i > 0 && j > i, 'builder found');
+            const logs = [];
+            const win = { __tasCapture: seq(0, 5).concat(seq(2089138, 12, 2, 9)) };
+            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win, { log: (m) => logs.push(m) });
+            const fx = win.tasCaptureFixture();
+            assert.strictEqual(fx.polls, 12);
+            assert.strictEqual(fx.mediaPolls.length, 12);
+            assert.strictEqual(fx.pollsWithAds, 7);
+            assert.strictEqual(fx.maxPollGapMs, 2000);
+            assert.strictEqual(fx.trigger, 'ssai');
+            assert.strictEqual(logs.length, 1);
+            assert.ok(logs[0].includes('2 separate runs') && logs[0].includes('leaves out 5'), logs[0]);
+            // A contiguous capture logs nothing extra.
+            const logs2 = [];
+            const win2 = { __tasCapture: seq(0, 6, 1, 4) };
+            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win2, { log: (m) => logs2.push(m) });
+            assert.strictEqual(win2.tasCaptureFixture().polls, 6);
+            assert.strictEqual(logs2.length, 0);
+        });
+    }
+    check('capture run selection: byte-identical in all four vaft files', () => {
+        const ref = extractFunction(VAFT[0], 'pickCaptureRun');
+        for (const f of VAFT) assert.strictEqual(extractFunction(f, 'pickCaptureRun'), ref, f);
+    });
+}
+
+// ============================================================
 // stripAdSegments — the core strip path, against the shipped source
 // ============================================================
 // test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
