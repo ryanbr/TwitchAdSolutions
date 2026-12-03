@@ -5203,10 +5203,13 @@ function lastResortHold() {
     for (const file of VAFT) {
         const holdBlock = () => {
             const src = fnSrc(file);
+            // The declarations (computed before the reorders), then the if/else that applies them
+            // just before the search loop, cut at the else's own brace.
             const from = src.indexOf('            const lastResortHoldMs');
-            // Declarations, then the if/else that applies them, cut at the else's own brace.
-            const elseAt = src.indexOf('} else if (streamInfo.AllBackupsAdLadenAt > 0', from);
-            return src.slice(from, elseAt) + '} else ' + braceBlock(src.slice(elseAt), 'if (streamInfo.AllBackupsAdLadenAt > 0');
+            const declEnd = src.indexOf('BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];', from) + 'BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];'.length;
+            const applyAt = src.indexOf('            if (holdingLastResort) {', declEnd);
+            const elseAt = src.indexOf('} else if (streamInfo.AllBackupsAdLadenAt > 0', applyAt);
+            return src.slice(from, declEnd) + '\n' + src.slice(applyAt, elseAt) + '} else ' + braceBlock(src.slice(elseAt), 'if (streamInfo.AllBackupsAdLadenAt > 0');
         };
         const runHold = (si) => {
             const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
@@ -5240,10 +5243,14 @@ function lastResortHold() {
         });
         check(file + ': the hold is applied after every reorder and before the search loop', () => {
             const src = fnSrc(file);
-            const hold = src.indexOf('const holdingLastResort');
+            // Decided before the reorders, so the logging ones can skip held polls; applied after
+            // all of them, so nothing reorders the held list.
+            const decl = src.indexOf('const holdingLastResort');
+            const fast = src.indexOf('if (!holdingLastResort && FastAutoplayFirstTry');
             const lastReorder = src.indexOf('if (isDoingMinimalRequests && streamInfo.LastCommittedBackupPlayerType');
+            const apply = src.indexOf('if (holdingLastResort) {');
             const loop = src.indexOf('for (let playerTypeIndex = 0; !backupM3u8');
-            assert.ok(lastReorder > 0 && hold > lastReorder && loop > hold, [lastReorder, hold, loop].join(' '));
+            assert.ok(decl > 0 && fast > decl && lastReorder > fast && apply > lastReorder && loop > apply, [decl, fast, lastReorder, apply, loop].join(' '));
         });
         check(file + ': holdingLastResort is in scope at every use', () => {
             // It is declared before the search loop and read inside it and in the commit block
@@ -5287,6 +5294,24 @@ function lastResortHold() {
             assert.strictEqual(run(false, false), 0);
             assert.strictEqual(run(true, false), 123);
             assert.strictEqual(run(false, true), 123);
+        });
+        check(file + ': a held poll logs no search order, a full search still does', () => {
+            const src = fnSrc(file);
+            const run = (holding) => {
+                const logs = [];
+                const blocks = braceBlock(src, 'if (!holdingLastResort && FastAutoplayFirstTry') + '\n'
+                    + braceBlock(src, 'if (!holdingLastResort && streamInfo.LoggedBackupAdsByType');
+                const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
+                const si = { LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0, LoggedBackupAdsByType: new Set(['embed', 'site']) };
+                new Function('streamInfo', 'holdingLastResort', 'playerTypesToTry', 'console', 'FastAutoplayFirstTry', 'PreferLowQualityBackup', blocks)(
+                    si, holding, list, { log: (m) => logs.push(String(m)) }, true, true);
+                return { logs, list };
+            };
+            const held = run(true);
+            assert.deepStrictEqual(held.logs, []);
+            const full = run(false);
+            assert.ok(full.logs.some((l) => /Fast-autoplay first-try/.test(l)) && full.logs.some((l) => /Contamination-aware reorder/.test(l)), full.logs.join(' | '));
+            assert.strictEqual(full.list[0], 'autoplay');
         });
         const earlyReload = (allAdAt, calls) => {
             const src = fnSrc(file);
