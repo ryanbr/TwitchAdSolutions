@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 77;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 78;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -103,6 +103,10 @@ twitch-videoad.js text/javascript
             HasConfirmedAdAttrs: false,
             HasLoggedAdAttributes: false,
             HasLoggedUnknownSignifiers: false,
+            HasLoggedCsaiFastPath: false,
+            HasLoggedCsaiToSsaiTransition: false,
+            LastAdCachePruneAt: 0,
+            LoggedAdCacheSize1k: false,
             IsMovingOffBackupEncodings: false,
             IsMidroll: false,
             IsStrippingAdSegments: false,
@@ -705,7 +709,7 @@ twitch-videoad.js text/javascript
                 inCueOut = false;
             }
             // Remove tracking urls which appear in the overlay UI
-            lines[i] = line.replaceAll(TWITCH_AD_URL_REWRITE_REGEX, `$1${newAdUrl}$2`);
+            if (line.includes('X-TV-TWITCH-AD')) { lines[i] = line.replaceAll(TWITCH_AD_URL_REWRITE_REGEX, `$1${newAdUrl}$2`); }
             if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
                 const segmentUrl = lines[i + 1];
                 if (!AdSegmentCache.has(segmentUrl)) {
