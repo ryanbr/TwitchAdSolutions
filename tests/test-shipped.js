@@ -1160,8 +1160,53 @@ const asyncChecks = (async () => {
     })();
     await braveFixRetryHeaders();
     await braveFixRetryFailure();
+    await vsnCachedBackupAfterFullSearch();
     return logs;
 })();
+
+// video-swap-new's backup search stops at the first clean type, so when that is the LAST one tried
+// every type has a status. The "all tried" exit ran before the cached-backup shortcut and served the
+// ad playlist for the rest of the break. Unreachable while every token request threw (see
+// vsnBackupToken), and the first thing a working search would hit. Runs the shipped onFoundAd.
+async function vsnCachedBackupAfterFullSearch() {
+    // The other half of the token request: the main thread fetches it and posts the answer back.
+    // Dormant for the same six months, so it is run here too rather than assumed.
+    for (const file of VSN) {
+        let r = null, err = null;
+        try {
+            const handle = new Function('window', extractFunction(file, 'handleWorkerFetchRequest') + '\nreturn handleWorkerFetchRequest;')({
+                realFetch: async (u) => ({ status: 200, statusText: 'OK', ok: true, url: u, headers: new Map([['content-type', 'application/json']]),
+                                           text: async () => '{"data":{"streamPlaybackAccessToken":{"value":"v","signature":"s"}}}' }) });
+            r = await handle({ id: 'r1', url: 'https://gql.twitch.tv/gql', options: { method: 'POST', body: '{}', headers: {} } });
+        } catch (e) { err = e; }
+        check(file + ': the main thread relays a backup token request and returns the answer', () => {
+            assert.ok(!err, err && err.message);
+            assert.strictEqual(r.id, 'r1');
+            assert.strictEqual(r.status, 200);
+            assert.ok(!r.error, r.error);
+            assert.ok(r.body.includes('streamPlaybackAccessToken'));
+        });
+    }
+    for (const file of VSN) {
+        let out = null, fetched = [], err = null;
+        try {
+            const onFoundAd = new Function('OPT_BACKUP_PLAYER_TYPES', 'PinBackupPlayerType', 'getStreamUrlForResolution',
+                'fetchWithTimeout', 'absolutizePlaylistUris', 'getAccessToken', 'console',
+                extractFunction(file, 'onFoundAd') + '\nreturn onFoundAd;')(
+                ['popout', 'mobile_web', 'embed'], false, () => 'https://backup.example/variant.m3u8',
+                async (fetchFn, url) => { fetched.push(url); return { status: 200, text: async () => '#EXTM3U\nBACKUP' }; },
+                (t) => t, () => { throw new Error('searched again'); }, { log() {}, error() {} });
+            const si = { BackupEncodingsStatus: new Map([['popout', 0], ['mobile_web', 0], ['embed', 1]]),
+                         BackupEncodings: '#EXTM3U\nhttps://backup.example/variant.m3u8', ChannelName: 'c' };
+            out = await onFoundAd(si, '#EXTM3U\nAD PLAYLIST', false, null, 'https://primary.example/variant.m3u8', {});
+        } catch (e) { err = e; }
+        check(file + ': with every type tried, the cached backup is served, not the ad playlist', () => {
+            assert.ok(!err, err && err.message);
+            assert.strictEqual(out, '#EXTM3U\nBACKUP', 'served ' + JSON.stringify(out));
+            assert.deepStrictEqual(fetched, ['https://backup.example/variant.m3u8']);
+        });
+    }
+}
 
 // ============================================================
 // Synced-pair parity: the shipped copies must be byte-identical
@@ -4801,6 +4846,40 @@ function workerInjectionQuoting() {
     }
 }
 
+// video-swap-new's backup token request. #210 (2026-05-14) dropped gqlRequest's playerType parameter
+// as unused while the body still read it, so every backup token request threw a ReferenceError and
+// video-swap-new found no backup for six months. The blob checks did not catch it: they cover calls
+// between serialized functions and reads of top-level constants, not every free name. So these RUN
+// the shipped functions. Found via xBandaku/TwitchAdSolutions b8c5023.
+function vsnBackupToken() {
+    console.log('--- video-swap-new: backup token requests and the cached backup ---');
+    const token = (file) => {
+        const posted = [];
+        const fns = new Function('postMessage', 'setTimeout',
+            'let gql_device_id = "", CLIENT_ID = "cid", AuthorizationHeader = "OAuth viewer", ClientIntegrityHeader;\n'
+            + 'const pendingFetchRequests = new Map();\n'
+            + extractFunction(file, 'getAccessToken') + '\n' + extractFunction(file, 'gqlRequest')
+            + '\nreturn getAccessToken;')((m) => posted.push(m), () => 0);
+        return { getAccessToken: fns, posted };
+    };
+    for (const file of VSN) {
+        check(file + ': a backup token request runs, carrying the viewer headers', () => {
+            const t = token(file);
+            assert.ok(t.getAccessToken('somechannel', 'popout') instanceof Promise, 'getAccessToken threw instead of returning a request');
+            const req = t.posted[0].value;
+            assert.strictEqual(JSON.parse(req.options.body).variables.playerType, 'popout');
+            assert.strictEqual(req.options.headers.Authorization, 'OAuth viewer');
+        });
+        check(file + ': an -ALT player type is requested anonymously, under its real name', () => {
+            const t = token(file);
+            t.getAccessToken('somechannel', 'embed-ALT');
+            const req = t.posted[0].value;
+            assert.strictEqual(JSON.parse(req.options.body).variables.playerType, 'embed');
+            assert.ok(!('Authorization' in req.options.headers), 'anonymous request carried the viewer token');
+        });
+    }
+}
+
 // strip's main-thread fetch hook. Until strip 1.13 it treated any URL containing "gql" as
 // Twitch's GQL endpoint, read init.body without checking init existed (ForceAccessTokenPlayerType
 // defaults to 'site', so that read always ran and a bare fetch() threw out of the hook), parsed
@@ -6462,6 +6541,7 @@ asyncChecks.then(() => {
     liveResumeMarker();
     liveMarkerBreakEnd();
     workerInjectionQuoting();
+    vsnBackupToken();
     stripFetchHook();
     braveFixMatching();
     driftGuard();
