@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.108
+// @version      1.109
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 76;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 77;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -94,6 +94,7 @@
         scope.ReloadCooldownSeconds = 30;// Minimum seconds between reloads — breaks CSAI cascades triggered by reload
         scope.EarlyReloadPollThreshold = 5;// All-stripped polls before early reload (~2s each, so 5 = ~10s; 0 = disable)
         scope.PinBackupPlayerType = false;// If true, remember which backup player type worked and try it first on next ad break
+        scope.DisableBackupSearch = false;// twitchAdSolutions_disableBackupSearch='true': never search for a backup stream, strip ads only
         scope.StreamInfoMaxAgeMs = 30 * 60 * 1000;
     }
     function createStreamInfo(channelName, usherParams) {
@@ -326,6 +327,7 @@
                     ReloadCooldownSeconds = ${ReloadCooldownSeconds};
                     EarlyReloadPollThreshold = ${EarlyReloadPollThreshold};
                     PinBackupPlayerType = ${PinBackupPlayerType};
+                    DisableBackupSearch = ${DisableBackupSearch};
                     OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = ${JSON.stringify(OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE)};
                     gql_device_id = ${gql_device_id ? JSON.stringify(gql_device_id) : null};
                     AuthorizationHeader = ${AuthorizationHeader ? JSON.stringify(AuthorizationHeader) : undefined};
@@ -534,6 +536,11 @@
         // type, so when that is the last one tried every type has a status, and an early return
         // here served the ad playlist for the rest of the break instead of the cached backup.
         if (streamInfo.BackupEncodingsStatus.size >= playerTypes.length) {
+            return textStr;
+        }
+        // Opt-out: no search, and so no player reload after one either. The cached shortcut above
+        // never applies when this is on, since no backup is ever stored.
+        if (DisableBackupSearch) {
             return textStr;
         }
         const backupSearchStart = Date.now();
@@ -1992,6 +1999,16 @@
         const lsPlayerType = localStorage.getItem('twitchAdSolutions_playerType');
         if (lsPlayerType !== null) {
             OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = lsPlayerType;
+        }
+        // A way back to stripping only, the behaviour from 2026-05-14 until backups were repaired in
+        // 1.105, for anyone the working backup search causes trouble. Exact string; anything else
+        // is reported rather than silently ignored.
+        const lsDisableBackup = localStorage.getItem('twitchAdSolutions_disableBackupSearch');
+        if (lsDisableBackup === 'true') {
+            DisableBackupSearch = true;
+            console.log('[AD DEBUG] Backup search disabled via localStorage — ads are stripped only, no backup stream');
+        } else if (lsDisableBackup !== null) {
+            console.log('[AD DEBUG] twitchAdSolutions_disableBackupSearch is ' + JSON.stringify(lsDisableBackup) + ' — only \'true\' turns it on, so the backup search stays on');
         }
         const lsPinBackup = localStorage.getItem('twitchAdSolutions_pinBackupPlayerType');
         if (lsPinBackup !== null) {
