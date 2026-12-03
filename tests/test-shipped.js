@@ -34,6 +34,11 @@ const VSN = ['video-swap-new/video-swap-new.user.js',
              'video-swap-new/video-swap-new-ublock-origin.js',
              'video-swap-new/video-swap-new-ublock-origin-testing.js'];
 const QUIET = 'const console = { log: () => {} };';
+// Fixtures that span a WHOLE multi-ad pod, every ad disclosed and stitched, from the first marker
+// to the release. The sweeps below were written when every multi-ad capture stopped at its first
+// ad; they name these so the truncation claims stay asserted for the rest, and a further whole-pod
+// capture still surfaces as a failure.
+const WHOLE_POD = ['midroll-2adpod-2026-12-03.json'];
 
 // ============================================================
 // videoCodecFamily — v68.5.6 (CODECS may be absent; must never throw)
@@ -3619,7 +3624,8 @@ function realLongMarker() {
 // Every fixture, swept. New captures land here without anyone writing a new test, and the
 // invariants that matter are checked on all of them: nothing sensitive, a contiguous sequence,
 // and -- the finding this sweep makes executable -- exactly ONE ad marked per pod, whatever the
-// pod declares. Six channels, pods of 1/1/2/4/5/5, not one of them discloses position 1.
+// pod declares. Six channels, pods of 1/1/2/4/5/5, not one of them discloses position 1; that is
+// truncation, and the WHOLE_POD fixtures (which do disclose every position) are checked instead.
 function allFixtures() {
     console.log('--- every fixture in tests/fixtures/ ---');
     const fs = require('fs');
@@ -3679,7 +3685,30 @@ function allFixtures() {
         // So Twitch discloses each ad as it starts, and a fixture that spanned a whole pod would
         // show several. If this check fails, such a fixture has landed -- update it rather than
         // treating the extra ads as wrong.
-        check(name + ': this truncated capture shows only the ad that was playing', () => {
+        if (WHOLE_POD.includes(name)) {
+            check(name + ': the whole pod is disclosed, one position per ad, chained end to start', () => {
+                const ads = new Map();   // START-DATE -> { pos, durMs }
+                for (const poll of fx.mediaPolls) {
+                    for (const line of poll.split('\n')) {
+                        if (!line.includes('CLASS="twitch-stitched-ad"')) { continue; }
+                        const st = (line.match(/START-DATE="([^"]+)"/) || [])[1];
+                        const pos = Number((line.match(/POD-POSITION="(\d+)"/) || [])[1]);
+                        const nanos = Number((line.match(/ID="stitched-ad-\d+-(\d+)"/) || [])[1]);
+                        ads.set(st, { pos: pos, durMs: nanos / 1e6 });
+                    }
+                }
+                const podLen = Number((fx.mediaPolls.join('\n').match(/POD-LENGTH="(\d+)"/) || [])[1]);
+                const rows = [...ads.entries()].sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+                assert.deepStrictEqual(rows.map((r) => r[1].pos), [...Array(podLen).keys()],
+                    'expected positions 0..' + (podLen - 1) + ' once each');
+                for (let i = 1; i < rows.length; i++) {
+                    // The ID carries the duration in nanoseconds; START-DATE is millisecond-precision.
+                    const prevEnd = Date.parse(rows[i - 1][0]) + rows[i - 1][1].durMs;
+                    assert.ok(Math.abs(Date.parse(rows[i][0]) - prevEnd) < 1,
+                        'ad ' + i + ' does not start where ad ' + (i - 1) + ' ends');
+                }
+            });
+        } else check(name + ': this truncated capture shows only the ad that was playing', () => {
             const starts = new Set();
             for (const poll of ads) {
                 const d = win(poll);
@@ -3797,7 +3826,7 @@ function allFixtures() {
         const epochs = new Set();
         const positions = new Set();
         const creatives = new Set();
-        for (const name of names) {
+        for (const name of names.filter((n) => !WHOLE_POD.includes(n))) {
             const fx = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
             const all = fx.mediaPolls.join('\n');
             for (const m of all.matchAll(/ID="stitched-ad-(\d+)-/g)) { epochs.add(name + ':' + m[1]); }
@@ -3813,7 +3842,7 @@ function allFixtures() {
           + 'pod looks like: ' + [...positions].join(',') + ' -- widen this, do not revert it');
         assert.strictEqual(epochs.size, names.filter((n) => {
             const fx = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
-            return fx.mediaPolls.some((t) => t.includes('twitch-stitched-ad'));
+            return !WHOLE_POD.includes(n) && fx.mediaPolls.some((t) => t.includes('twitch-stitched-ad'));
         }).length, 'more than one ad epoch in some fixture: ' + [...epochs].join(' '));
     });
 
@@ -3827,13 +3856,14 @@ function allFixtures() {
             const podLen = Number((ads[0].match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/) || [])[1]);
             if (!Number.isFinite(podSec) || podLen < 2) { continue; }
             const segs = new Set();
+            const whole = WHOLE_POD.includes(name);
             for (const poll of ads) {
                 const lines = poll.split('\n');
                 for (let i = 0; i < lines.length - 1; i++) {
                     if (lines[i].startsWith('#EXTINF') && !lines[i].includes(',live')) { segs.add(lines[i + 1]); }
                 }
             }
-            rows.push({ name: name, podSec: podSec, mediaSec: segs.size * 2 });
+            rows.push({ name: name, podSec: podSec, mediaSec: segs.size * 2, whole: whole });
         }
         assert.ok(rows.length >= 3, 'expected several multi-ad pods, got ' + rows.length);
         // This is the caveat on measuring the tail against the pod end: POD-FILLED-DURATION is the
@@ -3842,7 +3872,14 @@ function allFixtures() {
         // pod-end arithmetic end to end, and their large negative tails follow from that rather
         // than from a bug. A logged-in session's break duration does track the full pod (field
         // logs: 74.3/83.8/67.8s for pods of 3/2/2), which is why the reference is still right.
-        for (const r of rows) {
+        // A whole-pod capture is the convergence this message predicts: every ad stitched, so the
+        // stitched media covers the declared pod (FILLED-DURATION floors each ad to whole seconds,
+        // and the count here rounds each short final segment up to 2s, so media >= pod).
+        for (const r of rows.filter((x) => x.whole)) {
+            assert.ok(r.mediaSec >= r.podSec && r.mediaSec <= r.podSec + 8,
+                r.name + ': a whole pod should stitch about its declared ' + r.podSec + 's, got ' + r.mediaSec + 's');
+        }
+        for (const r of rows.filter((x) => !x.whole)) {
             assert.ok(r.podSec > r.mediaSec * 2,
                 r.name + ': the declared pod (' + r.podSec + 's) no longer dwarfs the stitched ad '
               + 'media (' + r.mediaSec + 's). If these have converged, an anonymous capture now '
@@ -4299,11 +4336,12 @@ function liveMarkerBreakEnd() {
         'midroll-complete30-2026-12-02.json': [38, 25],
         'midroll-fulltail-2026-12-02.json': [24, 15],
         'midroll-longmarker-2026-12-01.json': [-1, 20],// the capture ends before the markers age out
+        'midroll-2adpod-2026-12-03.json': [39, 27],// whole 2-ad pod: 12 polls (~24s) sooner
     };
     for (const [name, [offEnd, onEnd]] of Object.entries(cases)) {
-        const polls = require('./fixtures/' + name).mediaPolls;
         for (const file of VAFT) {
             check(file + ': ' + name + ' ends at poll ' + onEnd + ' with the flag, ' + offEnd + ' without, and opens one break', () => {
+                const polls = require('./fixtures/' + name).mediaPolls;
                 const off = simulate(file, polls, false);
                 const on = simulate(file, polls, true);
                 assert.strictEqual(off.starts, 1);
@@ -4334,7 +4372,12 @@ function liveResumeMarker() {
         'midroll-complete30-2026-12-02.json': 16,
         'midroll-fulltail-2026-12-02.json': 13,
         'midroll-longmarker-2026-12-01.json': 21,
+        'midroll-2adpod-2026-12-03.json': 16,
     };
+    // DURATION is printed to the millisecond and rounds: the 2-ad pod's second ad is 6.240999997s
+    // (its ID carries nanoseconds) but reads DURATION=6.241, so the computed end lands 1ms after
+    // the live marker that Twitch places at the true end. Equal "to the millisecond" means within 1.
+    const sameMs = (a, b) => Math.abs(a - b) <= 1;
     // The shipped per-poll update, sliced out of processM3U8 by its own boundaries and run as is.
     const updateBlock = (src) => {
         const start = src.indexOf('const liveResume = declaredNow.liveResumeMs || 0;');
@@ -4348,21 +4391,22 @@ function liveResumeMarker() {
             const fx = require('./fixtures/' + name);
             const first = fx.mediaPolls.map((t) => win(t)).find((d) => d.liveResumeMs > 0);
             assert.ok(first, 'no poll carried a live-resume marker');
-            assert.strictEqual(first.liveResumeMs, first.endMs);
+            assert.ok(sameMs(first.liveResumeMs, first.endMs),
+                'live marker ' + first.liveResumeMs + ' vs declared end ' + first.endMs);
         });
         check(name + ': ' + expected + ' ad-marked polls follow the live marker', () => {
             const fx = require('./fixtures/' + name);
             const run = updateBlock(read(VAFT[0]));
             const si = { AdLiveResumeAt: 0, AdPollsAfterLiveResume: 0 };
-            let firstEnd = 0;
+            let firstLive = 0;
             for (const t of fx.mediaPolls) {
                 if (!t.includes('twitch-stitched-ad')) { continue; }
                 const d = win(t);
-                if (d.liveResumeMs > 0 && !firstEnd) { firstEnd = d.endMs; }
+                if (d.liveResumeMs > 0 && !firstLive) { firstLive = d.liveResumeMs; }
                 run(si, d);
             }
             assert.strictEqual(si.AdPollsAfterLiveResume, expected);
-            assert.strictEqual(si.AdLiveResumeAt, firstEnd);
+            assert.strictEqual(si.AdLiveResumeAt, firstLive);
         });
     }
     check('no fixture reports a live return before its ad has ended', () => {
@@ -4371,7 +4415,7 @@ function liveResumeMarker() {
             const fx = require('./fixtures/' + name);
             for (const t of fx.mediaPolls || []) {
                 const d = win(t);
-                if (d.liveResumeMs > 0) { assert.ok(d.liveResumeMs >= d.endMs, name + ': live before the ad end'); }
+                if (d.liveResumeMs > 0) { assert.ok(d.liveResumeMs >= d.endMs - 1, name + ': live before the ad end'); }
             }
         }
     });
@@ -4873,9 +4917,10 @@ function breakAnatomy() {
     });
 
     // The truncation, stated as an assertion so a further complete long-ad capture breaks it loudly.
-    // midroll-complete30 is the one capture that spans a whole 30.2s ad (2026-12-02); it is named
+    // midroll-complete30 spans a whole 30.2s ad (2026-12-02), and the WHOLE_POD fixtures span every
+    // ad of their pod; they are named
     // here so that a SECOND complete capture, or this one being trimmed, both surface.
-    const COMPLETE_LONG_AD = ['midroll-complete30-2026-12-02.json'];
+    const COMPLETE_LONG_AD = ['midroll-complete30-2026-12-02.json', ...WHOLE_POD];
     check('every 30.2s fixture but the complete one is truncated mid-ad', () => {
         const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
         let checked = 0, complete = 0;
@@ -4885,7 +4930,19 @@ function breakAnatomy() {
             if (!dur || dur < 25) { continue; }
             const rows = fx.mediaPolls.map(census);
             const peakAd = Math.max(...rows.map((r) => r.ad));
-            const expected = Math.ceil(dur / rows[0].segSec);
+            // Every stitched ad in the window counts, each rounded up to whole segments -- a
+            // whole-pod capture holds all of its ads at once (16 + 4 for 30.241s + 6.241s).
+            // Per line and per attribute, never by attribute order (CLAUDE.md: it is not stable).
+            const durs = new Map();
+            for (const t of fx.mediaPolls) {
+                for (const line of t.split('\n')) {
+                    if (!line.includes('CLASS="twitch-stitched-ad"')) { continue; }
+                    const id = (line.match(/[:,]ID="([^"]+)"/) || [])[1];
+                    const d = Number((line.match(/[:,]DURATION=([0-9.]+)/) || [])[1]);
+                    if (id && d > 0) { durs.set(id, d); }
+                }
+            }
+            const expected = [...durs.values()].reduce((n, d) => n + Math.ceil(d / rows[0].segSec), 0);
             checked++;
             if (COMPLETE_LONG_AD.includes(name)) {
                 complete++;
@@ -4979,6 +5036,120 @@ function realComplete30() {
             }
         }
         assert.strictEqual(leaked, fx.expect.leakedAdSegments);
+    });
+}
+
+// The first WHOLE multi-ad pod captured contiguously (2026-12-03): a 30.241s ad then a 6.241s ad,
+// both stitched, from the marker to the release. Like complete30 it is a real user capture,
+// committed only after redaction -- synthetic inputs elsewhere must never borrow from it.
+function realTwoAdPod() {
+    console.log('--- real captured whole 2-ad pod (2026-12-03) ---');
+    // Everything that can throw (the require, the parse) runs inside check(), built once.
+    let memo = null;
+    const setup = () => {
+        if (memo) { return memo; }
+        const fx = require('./fixtures/midroll-2adpod-2026-12-03.json');
+        const polls = fx.mediaPolls;
+        const win = load([extractFunction(VAFT[0], 'getDeclaredAdWindow')],
+                         ['getDeclaredAdWindow'], QUIET).getDeclaredAdWindow;
+        const seq = (t) => +(t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1];
+        const headerLiveSeq = (t) => {
+            const cut = t.indexOf('#EXT-X-DATERANGE');
+            const head = cut === -1 ? t : t.slice(0, cut);
+            const m = head.match(/#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)/);
+            return m ? +m[1] : null;
+        };
+        const count = (t) => {
+            let live = 0, ad = 0;
+            for (const l of t.split('\n')) {
+                if (!l.startsWith('#EXTINF')) { continue; }
+                if (l.includes(',live')) { live++; } else { ad++; }
+            }
+            return { live, ad };
+        };
+        // Every stitched-ad DATERANGE in the capture, keyed by its START-DATE.
+        const ads = new Map();
+        for (const t of polls) {
+            for (const line of t.split('\n')) {
+                if (!line.includes('CLASS="twitch-stitched-ad"')) { continue; }
+                const attr = (k) => (line.match(new RegExp('[:,]' + k + '="?([^",]+)')) || [])[1];
+                ads.set(attr('START-DATE'), {
+                    pos: +attr('X-TV-TWITCH-AD-POD-POSITION'),
+                    filled: +attr('X-TV-TWITCH-AD-POD-FILLED-DURATION'),
+                    media: +attr('X-TV-TWITCH-AD-AF-ICR-MEDIA-DURATION'),
+                    nanos: +(line.match(/ID="stitched-ad-\d+-(\d+)"/) || [])[1],
+                });
+            }
+        }
+        const byPos = [...ads.entries()].sort((a, b) => a[1].pos - b[1].pos);
+        memo = { polls, win, seq, headerLiveSeq, count, byPos };
+        return memo;
+    };
+
+    check('2adpod: FILLED-DURATION is the sum of the ads\' whole-second media durations', () => {
+        const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
+        assert.strictEqual(byPos.length, 2);
+        assert.deepStrictEqual(byPos.map((r) => r[1].media), [30, 6]);
+        const sum = byPos.reduce((n, r) => n + r[1].media, 0);
+        for (const [, a] of byPos) {
+            // Position 1 carries the same pod length: the first fixture to show a later position
+            // has it at all, which getDeclaredAdWindow deliberately does not rely on.
+            assert.strictEqual(a.filled, sum, 'position ' + a.pos + ' disagrees on FILLED-DURATION');
+        }
+    });
+
+    check('2adpod: Twitch\'s live marker sits at the last ad\'s true end, to the millisecond', () => {
+        const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
+        const [lastStart, last] = byPos[byPos.length - 1];
+        // Whole milliseconds first: at ~1.8e12ms a double cannot hold 6240.999997ms of fraction,
+        // and adding it as a float rounds the end up to the next millisecond.
+        const trueEndMs = Date.parse(lastStart) + Math.floor(last.nanos / 1e6);
+        const d = win(polls.find((t) => win(t).liveResumeMs > 0));
+        assert.strictEqual(d.liveResumeMs, trueEndMs);
+        // ...while the end computed from the printed DURATION rounds 1ms late, which is why the
+        // live-marker checks compare within 1ms.
+        assert.strictEqual(d.endMs - d.liveResumeMs, 1);
+    });
+
+    check('2adpod: getDeclaredAdWindow tracks the pod as Twitch discloses it', () => {
+        const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
+        const rows = polls.map(win);
+        const firstMarked = rows.findIndex((r) => r.ads > 0);
+        const firstBoth = rows.findIndex((r) => r.ads === 2);
+        // One ad disclosed for the whole first ad, both from the poll the second one starts.
+        assert.ok(firstMarked > 0 && firstBoth > firstMarked);
+        assert.ok(rows.slice(firstMarked, firstBoth).every((r) => r.ads === 1));
+        // The pod end comes from position 0 and FILLED-DURATION, so it sits under the true end by
+        // the pod's floored fractions (0.241 + 0.241s): a whole pod still needs the declared ads
+        // for the exact end, which the per-poll endMs refresh supplies.
+        const last = rows[firstBoth];
+        assert.strictEqual(last.podSeconds, 36);
+        assert.ok(last.endMs > last.podEndMs && last.endMs - last.podEndMs < 1000);
+        // No live marker until the last ad has been announced and ended.
+        assert.ok(rows.slice(0, firstBoth).every((r) => r.liveResumeMs === 0));
+    });
+
+    check('2adpod: the window holds both ads whole, then releases them in one step', () => {
+        const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
+        const rows = polls.map(count);
+        assert.strictEqual(Math.max(...rows.map((r) => r.ad)), 16 + 4);
+        const marker = polls.findIndex((t) => t.includes('twitch-stitched-ad'));
+        assert.strictEqual(rows[marker].ad, 0, 'the marker should land a poll before the first ad segment');
+        const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
+        const frozen = polls.slice(0, lastAd + 1).filter((t) => seq(t) === seq(polls[lastAd])).length;
+        assert.ok(frozen >= 15, 'MEDIA-SEQUENCE held for ' + frozen + ' polls');
+        assert.strictEqual(seq(polls[lastAd + 1]) - seq(polls[lastAd]), 21);
+        assert.strictEqual(rows[lastAd + 1].ad, 0);
+    });
+
+    check('2adpod: TWITCH-LIVE-SEQUENCE leaves the header during the hold and trails by 2 after', () => {
+        const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
+        // complete30 (one ad) trails by 1 afterwards. Whether the lag equals the ad count is a
+        // hypothesis from two captures, not a rule -- nothing reads this field.
+        const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
+        assert.ok(polls.slice(0, lastAd + 1).some((t) => headerLiveSeq(t) === null));
+        const after = polls[lastAd + 1];
+        assert.strictEqual(seq(after) - headerLiveSeq(after), 2);
     });
 }
 
@@ -5808,6 +5979,7 @@ asyncChecks.then(() => {
     fixtureTool();
     uboResourceParse();
     realComplete30();
+    realTwoAdPod();
     minimalRequestsOrder();
     teardownReadAfterReset();
     restoreOriginalMaster();

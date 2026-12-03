@@ -160,9 +160,12 @@ video, which is what keeps the HAR to tens of megabytes.
 #### Capturing a whole pod on one variant, with `tools/capture-pod.js`
 
 `capture-har.js` watches the player, and Twitch's **signed variant URL rotates at the break** — so
-the player's own requests can never span a pod on a single URL. That is why every passively
-captured fixture is truncated, and that truncation was briefly mistaken for Twitch never
-disclosing a pod's later ads.
+the player's own requests can never span a pod on a single URL. All five multi-ad pods captured
+that way with `capture-har.js` stop at their first ad, and that truncation was briefly mistaken
+for Twitch never disclosing a pod's later ads. (Its complete captures, `fulltail` and
+`longmarker`, are one-ad pods.) The one whole multi-ad pod, `midroll-2adpod`, came from the
+in-page `twitchAdSolutions_capturePlaylists` flag, contiguously on one variant -- one capture, so
+not yet evidence that the flag reliably spans a pod.
 
 `capture-pod.js` learns a variant URL from the player, then polls **that one URL** every 2s via
 `fetch()` from inside the page (same origin and cookies as player traffic), straight through the
