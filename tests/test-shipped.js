@@ -38,7 +38,21 @@ const QUIET = 'const console = { log: () => {} };';
 // to the release. The sweeps below were written when every multi-ad capture stopped at its first
 // ad; they name these so the truncation claims stay asserted for the rest, and a further whole-pod
 // capture still surfaces as a failure.
-const WHOLE_POD = ['midroll-2adpod-2026-12-03.json', 'midroll-warn-2026-12-03.json'];
+const WHOLE_POD = ['midroll-2adpod-2026-12-03.json', 'midroll-warn-2026-12-03.json', 'midroll-pageopen-2026-12-03.json'];
+// Captured while vaft ran a ~4s backup search on every ad poll (the behaviour v68.5.74 removed), so
+// polls were held and recorded late: gaps up to 5.8s and one poll out of order. Exempt from the
+// 3500ms contiguity bound by name, still capped, so a real hole cannot hide behind the exemption.
+const SEARCH_DELAYED = { 'midroll-pageopen-2026-12-03.json': 6000 };
+// A capture can hold polls from more than one playlist session: midroll-pageopen has one poll of a
+// second session (its own trigger URL, MEDIA-SEQUENCE 0) opening on a preroll. Per-pod checks run on
+// the capture's main session, the trigger URL most polls carry; a poll with no trigger line stays in.
+function mainSessionPolls(polls) {
+    const trig = (t) => (t.match(/TRIGGER-URL="([^"]+)"/) || [])[1] || null;
+    const counts = new Map();
+    for (const t of polls) { const k = trig(t); if (k) { counts.set(k, (counts.get(k) || 0) + 1); } }
+    const main = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    return main ? polls.filter((t) => { const k = trig(t); return !k || k === main[0]; }) : polls;
+}
 
 // ============================================================
 // videoCodecFamily — v68.5.6 (CODECS may be absent; must never throw)
@@ -4015,7 +4029,7 @@ function allFixtures() {
                 'the description placeholder was never filled in');
             // Only on fixtures built by the tool; the 2026-11-08 preroll was shaped by hand.
             if (typeof fx.maxPollGapMs === 'number') {
-                assert.ok(fx.maxPollGapMs < 3500,// 3500: ~2s cadence plus round-trip jitter (2620ms seen); a MISSING poll shows ~4000ms
+                assert.ok(fx.maxPollGapMs < (SEARCH_DELAYED[name] || 3500),// 3500: ~2s cadence plus round-trip jitter (2620ms seen); a MISSING poll shows ~4000ms
             
                     'a committed fixture must be contiguous, got ' + fx.maxPollGapMs + 'ms');
             }
@@ -4037,7 +4051,8 @@ function allFixtures() {
         if (WHOLE_POD.includes(name)) {
             check(name + ': the whole pod is disclosed, one position per ad, chained end to start', () => {
                 const ads = new Map();   // START-DATE -> { pos, durMs }
-                for (const poll of fx.mediaPolls) {
+                const session = mainSessionPolls(fx.mediaPolls);
+                for (const poll of session) {
                     for (const line of poll.split('\n')) {
                         if (!line.includes('CLASS="twitch-stitched-ad"')) { continue; }
                         const st = (line.match(/START-DATE="([^"]+)"/) || [])[1];
@@ -4046,7 +4061,7 @@ function allFixtures() {
                         ads.set(st, { pos: pos, durMs: nanos / 1e6 });
                     }
                 }
-                const podLen = Number((fx.mediaPolls.join('\n').match(/POD-LENGTH="(\d+)"/) || [])[1]);
+                const podLen = Number((session.join('\n').match(/POD-LENGTH="(\d+)"/) || [])[1]);
                 const rows = [...ads.entries()].sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
                 assert.deepStrictEqual(rows.map((r) => r[1].pos), [...Array(podLen).keys()],
                     'expected positions 0..' + (podLen - 1) + ' once each');
@@ -5838,7 +5853,8 @@ function breakAnatomy() {
             // whole-pod capture holds all of its ads at once (16 + 4 for 30.241s + 6.241s).
             // Per line and per attribute, never by attribute order (CLAUDE.md: it is not stable).
             const durs = new Map();
-            for (const t of fx.mediaPolls) {
+            const session = mainSessionPolls(fx.mediaPolls);
+            for (const t of session) {
                 for (const line of t.split('\n')) {
                     if (!line.includes('CLASS="twitch-stitched-ad"')) { continue; }
                     const id = (line.match(/[:,]ID="([^"]+)"/) || [])[1];
@@ -5849,7 +5865,7 @@ function breakAnatomy() {
             // The LONGEST ad decides, not the first: midroll-warn's pod opens with a 20.235s ad.
             const dur = Math.max(0, ...durs.values());
             if (dur < 25) { continue; }
-            const rows = fx.mediaPolls.map(census);
+            const rows = session.map(census);
             const peakAd = Math.max(...rows.map((r) => r.ad));
             const expected = [...durs.values()].reduce((n, d) => n + Math.ceil(d / rows[0].segSec), 0);
             checked++;
@@ -5910,15 +5926,20 @@ function realWarn() {
         assert.ok(marked.length > 0 && marked.every((t) => t.includes('CLASS="twitch-maf-ad"')));
         assert.ok(marked.every((t) => /X-TTV-MAF-AD-SDA-SEQUENCE-LENGTH="/.test(t)));
     });
-    // Four whole captures, one rule nothing reads yet: the release step is the held ad segments
+    // Five whole captures, one rule nothing reads yet: the release step is the held ad segments
     // plus one. Asserted so a fifth capture that breaks it surfaces.
     check('whole captures: the held block is released in one step of (ad segments + 1)', () => {
         const { seq, adSegs } = setup();
         for (const name of ['midroll-complete30-2026-12-02.json', 'midroll-rotation-2026-12-03.json', ...WHOLE_POD]) {
-            const p = require('./fixtures/' + name).mediaPolls;
+            const p = mainSessionPolls(require('./fixtures/' + name).mediaPolls);
             const last = p.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
             const peak = Math.max(...p.map(adSegs));
-            assert.strictEqual(seq(p[last + 1]) - seq(p[last]), peak + 1, name);
+            // A poll missed across the release (midroll-pageopen: TOTAL-SECS advances 4s, not 2s)
+            // ages one more segment out; every other whole capture steps exactly 2s.
+            const total = (t) => Number((t.match(/#EXT-X-TWITCH-TOTAL-SECS:([\d.]+)/) || [])[1]);
+            const missed = Math.round((total(p[last + 1]) - total(p[last])) / 2) - 1;
+            assert.ok(missed >= 0 && missed <= (SEARCH_DELAYED[name] ? 1 : 0), name + ': ' + missed + ' poll(s) missed across the release');
+            assert.strictEqual(seq(p[last + 1]) - seq(p[last]), peak + 1 + missed, name);
         }
     });
 }
