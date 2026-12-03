@@ -286,7 +286,12 @@ if (isCli) {
             }
             if (INJECT && m.method === 'Runtime.consoleAPICalled') {
                 const text = (m.params.args || []).map((a) => (a.value !== undefined ? String(a.value) : (a.description || ''))).join(' ');
-                if (text.includes('[AD DEBUG]') || text.includes('TwitchAdSolutions')) { note('log', text); }
+                // video-swap-new's two key lines carry no [AD DEBUG] prefix, and errors caught in its
+                // backup search are printed with console.error -- dropping either hid exactly what a
+                // video-swap-new scan exists to see.
+                if (text.includes('[AD DEBUG]') || text.includes('TwitchAdSolutions')
+                    || /^(Found ads, switch to backup|No more ads on main stream)/.test(text)) { note('log', text); }
+                else if (m.params.type === 'error') { note('error', text); }
             }
             if (INJECT && m.method === 'Runtime.exceptionThrown') {
                 const d = m.params.exceptionDetails || {};

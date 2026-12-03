@@ -3551,6 +3551,19 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         assert.ok(/--local-storage needs KEY=VALUE/.test(out), out.trim());
     });
 
+    // The --inject console log kept only [AD DEBUG] lines. video-swap-new's two key lines carry no
+    // prefix, and errors caught in its backup search go to console.error, so a video-swap-new scan
+    // recorded neither -- exactly what such a scan exists to see.
+    check('tool: the --inject log keeps video-swap-new\'s unprefixed lines and console errors', () => {
+        const src = read('tools/capture-har.js');
+        assert.ok(src.includes("/^(Found ads, switch to backup|No more ads on main stream)/.test(text)"), 'video-swap-new key lines dropped');
+        assert.ok(src.includes("else if (m.params.type === 'error') { note('error', text); }"), 'console errors dropped');
+        // The prefixes it matches must still be the ones video-swap-new prints.
+        const vsn = read('video-swap-new/video-swap-new.user.js');
+        assert.ok(vsn.includes("console.log('Found ads, switch to backup'") && vsn.includes("console.log('No more ads on main stream."),
+            'video-swap-new no longer prints the lines the filter keeps');
+    });
+
     // An unreadable or too-short interval must fail before connecting, not quietly run without
     // reloading: NaN is falsy, so a truthiness check turned preroll mode off for --reload-every=abc.
     check('tool: a bad --reload-every is refused rather than silently ignored', () => {
