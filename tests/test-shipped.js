@@ -175,6 +175,251 @@ console.log('--- getPlayerVideoElement (shipped) ---');
 }
 
 // ============================================================
+// armFfzCompressorResume — FFZ's compressor swaps the <video> on reload (#270, FFZ#1855)
+// ============================================================
+console.log('--- armFfzCompressorResume (shipped) ---');
+{
+    // Fake clock and timers, so the 100ms poll and the 3000ms window run deterministically.
+    const PRELUDE = `
+        const __logs = []; const console = { log: (m) => __logs.push(m) };
+        let __now = 0; let __timers = []; let __cur = null;
+        const Date = { now: () => __now };
+        const playerBufferState = { userPauseIntent: false };
+        function getPlayerVideoElement() { return __cur; }
+        function setInterval(fn, ms) { const t = { fn, ms, every: true, live: true }; __timers.push(t); return t; }
+        function setTimeout(fn, ms) { const t = { fn, ms, every: false, live: true, at: __now + ms }; __timers.push(t); return t; }
+        function clearInterval(t) { if (t) t.live = false; }
+        function __advance(ms) {
+            const end = __now + ms;
+            while (__now < end) {
+                __now += 100;
+                for (const t of __timers.slice()) {
+                    if (!t.live) continue;
+                    if (t.every) t.fn();
+                    else if (__now >= t.at) { t.live = false; t.fn(); }
+                }
+            }
+        }
+        function __reset(cur) { __now = 0; __timers = []; __cur = cur; __logs.length = 0; playerBufferState.userPauseIntent = false; }
+        function __setCur(v) { __cur = v; }
+        function __liveIntervals() { return __timers.filter(t => t.every && t.live).length; }`;
+    const L = load([extractFunction(VAFT[0], 'armFfzCompressorResume')],
+        ['armFfzCompressorResume', '__advance', '__reset', '__setCur', '__liveIntervals', '__logs', 'playerBufferState'], PRELUDE);
+    const vid = (o) => {
+        const v = Object.assign({ paused: false, ended: false, readyState: 0, autoplay: false, plays: 0, listeners: {} }, o);
+        v.play = () => { v.plays++; return Promise.resolve(); };
+        v.addEventListener = (type, fn) => { v.listeners[type] = fn; };
+        return v;
+    };
+    check('ffz resume: no-op without the compressor marker (non-FFZ users unaffected)', () => {
+        const old = vid({});
+        L.__reset(old);
+        assert.strictEqual(L.armFfzCompressorResume(old), false);
+        assert.strictEqual(L.__liveIntervals(), 0);
+        const fresh = vid({ paused: true });
+        L.__setCur(fresh);
+        L.__advance(3500);
+        assert.strictEqual(fresh.autoplay, false);
+        assert.strictEqual(fresh.plays, 0);
+    });
+    check('ffz resume: no-op when the old element was paused or ended, or is missing', () => {
+        for (const old of [vid({ _ffz_compressor: {}, paused: true }), vid({ _ffz_compressor: {}, ended: true }), null]) {
+            L.__reset(old);
+            assert.strictEqual(L.armFfzCompressorResume(old), false);
+            assert.strictEqual(L.__liveIntervals(), 0);
+        }
+    });
+    check('ffz resume: replacement that lands paused gets autoplay, cleared once playing', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        assert.strictEqual(L.armFfzCompressorResume(old), true);
+        L.__advance(300);
+        const fresh = vid({ paused: true, readyState: 0 });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.autoplay, true);
+        assert.strictEqual(fresh.plays, 0, 'play() before the source loads would be aborted by the load');
+        assert.strictEqual(L.__logs.length, 1);
+        L.__advance(500);
+        assert.strictEqual(L.__logs.length, 1, 'the same element must be handled only once');
+        fresh.listeners.playing();
+        assert.strictEqual(fresh.autoplay, false);
+    });
+    check('ffz resume: replacement that already has data is also played', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        const fresh = vid({ paused: true, readyState: 2 });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.plays, 1);
+    });
+    check('ffz resume: autoplay is cleared after 5s even if playing never fires', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        const fresh = vid({ paused: true });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.autoplay, true);
+        L.__advance(5000);
+        assert.strictEqual(fresh.autoplay, false);
+    });
+    check('ffz resume: leaves a replacement that is already playing alone', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        const fresh = vid({ paused: false, readyState: 4 });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.autoplay, false);
+        assert.strictEqual(fresh.plays, 0);
+        assert.strictEqual(L.__logs.length, 0);
+    });
+    // Hard reload with the compressor: FFZ swaps inside its setSrc wrapper, then the new media
+    // player instance can swap again. Autoplay left on the first, now detached, would do nothing.
+    check('ffz resume: a second swap inside the window is handled too', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        const first = vid({ paused: true });
+        L.__setCur(first);
+        L.__advance(200);
+        const second = vid({ paused: true });
+        L.__setCur(second);
+        L.__advance(100);
+        assert.strictEqual(first.autoplay, true);
+        assert.strictEqual(second.autoplay, true);
+        assert.strictEqual(L.__logs.length, 2);
+    });
+    check('ffz resume: a user pause during the window stops the watch', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        L.__advance(200);
+        L.playerBufferState.userPauseIntent = true;
+        L.__advance(100);
+        assert.strictEqual(L.__liveIntervals(), 0);
+    });
+    check('ffz resume: respects a user pause seen before the replacement', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        L.playerBufferState.userPauseIntent = true;
+        const fresh = vid({ paused: true, readyState: 4 });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.autoplay, false);
+        assert.strictEqual(fresh.plays, 0);
+    });
+    check('ffz resume: gives up after 3s with no replacement, and acts on nothing later', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        L.__advance(3200);
+        assert.strictEqual(L.__liveIntervals(), 0);
+        const late = vid({ paused: true, readyState: 4 });
+        L.__setCur(late);
+        L.__advance(500);
+        assert.strictEqual(late.autoplay, false);
+        assert.strictEqual(late.plays, 0);
+    });
+    check('ffz resume: no element mounted mid-swap keeps polling', () => {
+        const old = vid({ _ffz_compressor: {} });
+        L.__reset(old);
+        L.armFfzCompressorResume(old);
+        L.__setCur(null);
+        L.__advance(500);
+        assert.strictEqual(L.__liveIntervals(), 1);
+        const fresh = vid({ paused: true });
+        L.__setCur(fresh);
+        L.__advance(100);
+        assert.strictEqual(fresh.autoplay, true);
+    });
+    check('ffz resume: byte-identical in all four vaft files', () => {
+        const ref = extractFunction(VAFT[0], 'armFfzCompressorResume');
+        for (const f of VAFT) assert.strictEqual(extractFunction(f, 'armFfzCompressorResume'), ref, f);
+    });
+    // The swap happens inside setSrc, so arming after it would capture the replacement as "old".
+    check('ffz resume: armed once per file, guarded, immediately before setSrc', () => {
+        const CALL = '            try { armFfzCompressorResume(preReloadVideo); } catch {}\n';
+        const SET = '            playerState.setSrc({ isNewMediaPlayerInstance: hardReload, refreshAccessToken: refreshToken });';
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.strictEqual(src.split('armFfzCompressorResume(').length - 1, 2, f + ': expected definition + one call');
+            assert.ok(src.includes(CALL + SET), f + ': call not directly before setSrc');
+        }
+    });
+}
+
+// ============================================================
+// Reload diagnostics — describeFfzForLog / describePausedLanding (issue #270)
+// ============================================================
+console.log('--- reload diagnostics (shipped) ---');
+{
+    const PRELUDE = QUIET + `
+        let window = undefined; let __player = null; let __throwLookup = false;
+        function getPlayerAndState() { if (__throwLookup) throw new Error('x'); return __player ? { player: __player, state: {} } : null; }
+        function __set(w, p, t) { window = w; __player = p; __throwLookup = !!t; }`;
+    const L = load([extractFunction(VAFT[0], 'describeFfzForLog'), extractFunction(VAFT[0], 'describePausedLanding')],
+        ['describeFfzForLog', 'describePausedLanding', '__set'], PRELUDE);
+    check('ffz note: nothing without FFZ in the page (non-FFZ log lines unchanged)', () => {
+        L.__set(undefined); assert.strictEqual(L.describeFfzForLog({}), '');
+        L.__set({}); assert.strictEqual(L.describeFfzForLog({ _ffz_compressor: {} }), '');
+    });
+    check('ffz note: loaded, compressor on / off / unknown', () => {
+        L.__set({ ffz: {} });
+        assert.strictEqual(L.describeFfzForLog({ _ffz_compressor: {} }), ' (FFZ loaded, audio compressor on)');
+        assert.strictEqual(L.describeFfzForLog({}), ' (FFZ loaded, audio compressor off)');
+        assert.strictEqual(L.describeFfzForLog(null), ' (FFZ loaded, audio compressor unknown)');
+    });
+    check('ffz note: a throwing window getter yields nothing rather than throwing into the reload', () => {
+        L.__set(Object.defineProperty({}, 'ffz', { get() { throw new Error('x'); } }));
+        assert.strictEqual(L.describeFfzForLog({}), '');
+    });
+    const v = (o) => Object.assign({ readyState: 0, muted: false }, o);
+    check('paused landing: new element, Twitch paused', () => {
+        L.__set(undefined, { isPaused: () => true });
+        const old = v({}); const cur = v({ readyState: 1, muted: true });
+        assert.strictEqual(L.describePausedLanding(cur, old), ' (new element, readyState 1, muted, Twitch player reports paused)');
+    });
+    check('paused landing: same element, Twitch playing', () => {
+        L.__set(undefined, { isPaused: () => false });
+        const cur = v({ readyState: 4 });
+        assert.strictEqual(L.describePausedLanding(cur, cur), ' (same element, readyState 4, unmuted, Twitch player reports playing)');
+    });
+    check('paused landing: unknowns are stated, not guessed', () => {
+        L.__set(undefined, null);
+        assert.strictEqual(L.describePausedLanding(v({}), null), ' (pre-reload element unknown, readyState 0, unmuted, Twitch player reports unknown)');
+        L.__set(undefined, null, true);
+        assert.strictEqual(L.describePausedLanding(v({}), null), ' (pre-reload element unknown, readyState 0, unmuted, Twitch player reports unknown)');
+        L.__set(undefined, { isPaused: () => { throw new Error('x'); } });
+        assert.ok(L.describePausedLanding(v({}), null).endsWith('Twitch player reports unknown)'));
+    });
+    check('reload diagnostics: byte-identical in all four vaft files', () => {
+        for (const name of ['describeFfzForLog', 'describePausedLanding']) {
+            const ref = extractFunction(VAFT[0], name);
+            for (const f of VAFT) assert.strictEqual(extractFunction(f, name), ref, f + ' ' + name);
+        }
+    });
+    // preReloadVideo is read by the setTimeout(…, 3000) closure, so it must be declared in the
+    // reload branch before the log line, and every use must sit after that declaration.
+    check('reload diagnostics: wired into the reload line and the 3000ms resume line', () => {
+        for (const f of VAFT) {
+            const src = read(f);
+            const decl = src.indexOf('            let preReloadVideo = null;\n            try { preReloadVideo = getPlayerVideoElement(); } catch {}\n');
+            assert.ok(decl > 0, f + ': preReloadVideo declaration');
+            assert.strictEqual(src.split('let preReloadVideo').length - 1, 1, f);
+            const logLine = src.indexOf("console.log('[AD DEBUG] Reloading Twitch player' + (hardReload ? ' (hard)' : ' (soft)') + describeFfzForLog(preReloadVideo));");
+            const arm = src.indexOf('try { armFfzCompressorResume(preReloadVideo); } catch {}');
+            const landed = src.indexOf("element landed paused after reload' + describePausedLanding(postReloadVideo, preReloadVideo));");
+            assert.ok(decl < logLine && logLine < arm && arm < landed, f + ': order decl < log < arm < resume');
+            assert.strictEqual(src.slice(decl).split('preReloadVideo').length - 1, 5, f + ': no other use of preReloadVideo');
+        }
+    });
+}
+
+// ============================================================
 // stripAdSegments — the core strip path, against the shipped source
 // ============================================================
 // test.js also exercises stripAdSegments, but against a 68-line hand-reduced copy of a function
@@ -685,9 +930,12 @@ function postReloadResume() {
             const block = src.slice(i, j);
             // Release logs the rejection inline; the testing pair routes through playPlayer(),
             // which logs it too. Either is fine — a silent catch is not.
-            assert.ok(block.includes("postReloadVideo.play()?.catch?.((err)")
+            assert.ok(block.includes("postReloadVideo.play()?.then?.(() => console.log('[AD DEBUG] Post-reload resume play() resolved")
                    || block.includes('playPlayer(postReloadVideo,'),
                 f + ' resumes a paused element after reload');
+            assert.ok(block.includes("(err) => console.log('[AD DEBUG] Post-reload resume play() rejected: '")
+                   || block.includes('playPlayer(postReloadVideo,'),
+                f + ' logs the post-reload play() rejection');
             assert.ok(!block.includes('postReloadVideo.play()?.catch?.(() => {})'),
                 f + ' does not swallow the post-reload play() rejection — whether the browser '
                   + 'refused it is the whole diagnostic for a "still paused" report');
