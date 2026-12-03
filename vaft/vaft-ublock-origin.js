@@ -1045,8 +1045,8 @@ twitch-videoad.js text/javascript
         return { over: liveResumeMs > 0 && trailingLive >= minTrailingLive, liveResumeMs: liveResumeMs, trailingLive: trailingLive };
     }
     // URLs of every segment not labelled live. A Twitch segment's EXTINF title is `live` or the ad's
-    // creative (`DCM|...`, `Amazon|...`). The ad's DATERANGE leaves the window with its FIRST
-    // segment, so its last segments can outlive the marker hasAdTags looks for.
+    // creative (`DCM|...`, `Amazon|...`). Twitch can drop the ad's DATERANGE while some of its
+    // segments are still in the window, so they can outlive the marker hasAdTags looks for.
     function getHeldAdSegmentUrls(textStr) {
         const lines = textStr.split('\n');
         const urls = [];
