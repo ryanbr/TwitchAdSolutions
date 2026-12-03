@@ -1462,6 +1462,25 @@ function fetchHook(file) {
         assert.strictEqual(t.got('UpdateAuthorizationHeader'), 'OAuth tok');
     });
 
+    // A body that names PlaybackAccessToken but is not JSON threw out of the hook and failed
+    // Twitch's own request (xBandaku/TwitchAdSolutions 949850b, f53a643). It must go out unchanged.
+    check(file + ': a PlaybackAccessToken body that is not JSON still reaches the real fetch, unchanged', () => {
+        const t = build();
+        for (const bad of ['PlaybackAccessToken', '{"operationName":"PlaybackAccessToken",', '[PlaybackAccessToken}']) {
+            const init = { body: bad };
+            let out;
+            assert.doesNotThrow(() => { out = t.hook(GQL, init); }, 'threw on ' + JSON.stringify(bad));
+            assert.ok(out instanceof Promise, 'did not reach the real fetch for ' + JSON.stringify(bad));
+            assert.strictEqual(init.body, bad, 'a body it could not parse was altered');
+        }
+    });
+    check(file + ': a well-formed PlaybackAccessToken body is still rewritten', () => {
+        const t = build();
+        const init = { body: JSON.stringify({ operationName: 'PlaybackAccessToken', variables: { playerType: 'site' } }) };
+        t.hook(GQL, init);
+        assert.strictEqual(JSON.parse(init.body).variables.playerType, 'popout');
+    });
+
     // 2. Finding (2): a Headers instance read as a plain object yields undefined, so we would
     //    capture nothing and every backup token fetch would fail.
     check(file + ': captures GQL headers from a Headers instance', () => {
