@@ -13,7 +13,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 637;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 638;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -455,9 +455,6 @@ twitch-videoad.js text/javascript
                 playerTypes.unshift(streamInfo.PinnedBackupPlayerType);
             }
         }
-        if (streamInfo.BackupEncodingsStatus.size >= playerTypes.length) {
-            return textStr;
-        }
         if (streamInfo.BackupEncodings && !streamInfo.BackupEncodings.includes(url)) {
             // Local catch as well as the timeout: this sits outside the search loop's try, and the
             // caller chain (processM3U8 -> processAfter) has none either, so a throw would leave the
@@ -470,6 +467,12 @@ twitch-videoad.js text/javascript
                     return absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                 }
             } catch {}
+        }
+        // After the cached-backup shortcut, not before it: the search stops at the first clean
+        // type, so when that is the last one tried every type has a status, and an early return
+        // here served the ad playlist for the rest of the break instead of the cached backup.
+        if (streamInfo.BackupEncodingsStatus.size >= playerTypes.length) {
+            return textStr;
         }
         const backupSearchStart = Date.now();
         let backupPlayerTypeInfo = '';
@@ -1215,9 +1218,12 @@ twitch-videoad.js text/javascript
                 }
             }
         };
-        return gqlRequest(body);
+        // Whether to send the request without the viewer's headers. gqlRequest used to read
+        // playerType itself, which is not in its scope: #210 (2026-05-14) dropped the parameter
+        // as unused, and every backup token request has thrown a ReferenceError since.
+        return gqlRequest(body, playerType !== realPlayerType);
     }
-    function gqlRequest(body) {
+    function gqlRequest(body, anonymousRequest = false) {
         if (!gql_device_id) {
             gql_device_id = '';
             const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -1231,7 +1237,7 @@ twitch-videoad.js text/javascript
             'Authorization': AuthorizationHeader,
             ...(ClientIntegrityHeader && {'Client-Integrity': ClientIntegrityHeader})
         };
-        if (playerType.includes('-ALT')) {
+        if (anonymousRequest) {
             headers = {
                 'Client-Id': CLIENT_ID,
                 'X-Device-Id': gql_device_id
