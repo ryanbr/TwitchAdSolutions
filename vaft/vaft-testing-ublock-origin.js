@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 738;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 739;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -454,6 +454,7 @@ twitch-videoad.js text/javascript
                     ${getDeclaredAdWindow.toString()}
                     ${getLiveMarkerAdOver.toString()}
                     ${getHeldAdSegmentUrls.toString()}
+                    ${reportUnmarkedAdSegments.toString()}
                     ${getPlaylistEdgeMs.toString()}
                     ${redactPlaylistForCapture.toString()}
                     ${capturePostPoll.toString()}
@@ -1076,6 +1077,39 @@ twitch-videoad.js text/javascript
             }
         }
         return urls;
+    }
+    // Log-only canary for a renamed ad marker. Detection rests on the stitched-ad DATERANGE alone,
+    // so if Twitch renamed it, ads would play with nothing logged: the first-poll tag check has run
+    // and the candidate logger only runs inside the strip path. Every segment still carries its own
+    // label, `live` or the ad's `Name|id` (`DCM|...`, `Amazon|...`), so ad-labelled segments
+    // on an unmarked poll are reported, with the DATERANGE classes present to name the new marker.
+    // Never acted on: if Twitch stopped labelling live segments `live`, acting would make every
+    // poll an ad. Leftovers of a detected break are already in AdSegmentCache and are skipped.
+    // 0 of 9126 unmarked captured polls contained a '|' at all (2026-12-03), hence the prefilter.
+    function reportUnmarkedAdSegments(textStr) {
+        if (typeof textStr !== 'string' || textStr.indexOf('|') === -1) { return false; }
+        const lines = textStr.split('\n');
+        const labels = new Set();
+        const urls = [];
+        const classes = new Set();
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (line.startsWith('#EXTINF')) {
+                const m = /^([A-Za-z][\w.-]*)\|/.exec(line.slice(line.indexOf(',') + 1));
+                // Not 'live': a live label that ever grew a suffix must not turn every poll into a report.
+                if (m && m[1].toLowerCase() !== 'live' && i + 1 < lines.length) { labels.add(m[1]); urls.push(lines[i + 1].trim()); }
+            } else if (line.startsWith('#EXT-X-DATERANGE')) {
+                const c = /[:,]CLASS="([^"]+)"/.exec(line);
+                if (c) { classes.add(c[1]); }
+            }
+        }
+        if (!urls.length || urls.every((u) => AdSegmentCache.has(u))) { return false; }
+        const before = reportUnmarkedAdSegments.count || 0;
+        const total = (reportUnmarkedAdSegments.count = before + 1);
+        if (before === 0 || Math.floor(before / 50) !== Math.floor(total / 50)) {
+            console.log('[AD DEBUG] ' + urls.length + ' segment(s) labelled as ads (' + [...labels].join(', ') + ') on a playlist with no known ad marker, so not treated as an ad. DATERANGE classes present: ' + ([...classes].join(', ') || 'none') + ' | ' + total + ' such playlist(s) this session');
+        }
+        return true;
     }
     function getPlaylistEdgeMs(textStr) {
         if (typeof textStr !== 'string') { return 0; }
@@ -1820,6 +1854,9 @@ twitch-videoad.js text/javascript
             }
         }
         const rawAdTags = hasAdTags(textStr) || SimulatedAdsDepth > 0;
+        if (!rawAdTags && !streamInfo.IsShowingAd) {
+            reportUnmarkedAdSegments(textStr);
+        }
         let haveAdTags = rawAdTags;
         // LiveMarkerBreakEnd (opt-in): once Twitch marks the playlist live again after the last ad
         // and live content follows the held ad block, the markers that remain are leftovers, so
