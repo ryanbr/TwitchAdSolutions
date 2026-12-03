@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.18
+// @version      1.19
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 35;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 36;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         // Leave the marker alone: it names the script that is running. Lowering it to strip's own
@@ -162,7 +162,10 @@
                     if (e.data.key == 'ReloadPlayer') {
                         reloadTwitchPlayer();
                     } else if (e.data.key == 'UpdateAdBlockBannerStripping') {
-                        if (adBlockDiv == null) {
+                        // Look it up again once it has left the page: Twitch rebuilds the player
+                        // (channel change, reload), and a reference kept from the old one updates a
+                        // detached element, so the banner never showed again until a page reload.
+                        if (adBlockDiv == null || !adBlockDiv.isConnected) {
                             adBlockDiv = getAdBlockDiv();
                         }
                         if (adBlockDiv != null) {
