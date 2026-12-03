@@ -20,8 +20,8 @@ twitch-brave-fix.js text/javascript
         if (_clipHost === 'clips.twitch.tv' || /^\/[^/]+\/clip\/[^/]+/.test(_clipPath)) return;
     }
     'use strict';
-    const ourVersion = 6;
-    console.log('[TwitchBraveFix-uBO] v1.3.3 loading');
+    const ourVersion = 7;
+    console.log('[TwitchBraveFix-uBO] v1.3.4 loading');
     // Shared version flag with the .user.js variant — whichever has the higher version wins,
     // so a user running both ends up with one active instance instead of duplicate hooks.
     if (typeof window.twitchBraveFixVersion !== 'undefined' && window.twitchBraveFixVersion >= ourVersion) {

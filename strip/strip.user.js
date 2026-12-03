@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.13
+// @version      1.14
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,10 +13,12 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 30;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 31;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
-        window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
+        // Leave the marker alone: it names the script that is running. Lowering it to strip's own
+        // number let a duplicate install of a newer script (vaft as userscript + uBO, strip loaded
+        // between them) see a stale low marker and start a second copy of itself.
         return;
     }
     window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
@@ -580,23 +582,63 @@
                 'persistenceEnabled',// Mini Player
             ];
             const cachedValues = new Map();
+            // What real storage held for each key when this tab last synced it (vaft 68.5.62). getItem
+            // serves the cache and only setItem used to update it, so a same-tab write around setItem
+            // was invisible: FFZ's scroll-wheel volume saves with `localStorage.volume = x`, so a reload
+            // restored the stale cached volume and the 3000ms restore wrote it back over FFZ's value.
+            // Real storage differing from this snapshot means such a write happened, and getItem adopts
+            // it. Other tabs fire a `storage` event, which updates the snapshot without adopting, so
+            // this tab stays isolated from them exactly as before.
+            const syncedRealValues = new Map();
+            const loggedBypassKeys = new Set();// once per key per page: confirms the bypass in a field log
             for (let i = 0; i < keysToCache.length; i++) {
-                cachedValues.set(keysToCache[i], localStorage.getItem(keysToCache[i]));
+                const initial = localStorage.getItem(keysToCache[i]);
+                cachedValues.set(keysToCache[i], initial);
+                syncedRealValues.set(keysToCache[i], initial);
             }
             const realSetItem = localStorage.setItem;
+            const realGetItem = localStorage.getItem;
             localStorage.setItem = function(key, value) {
                 if (cachedValues.has(key)) {
                     cachedValues.set(key, value);
                 }
                 realSetItem.apply(this, arguments);
+                if (syncedRealValues.has(key)) {
+                    try { syncedRealValues.set(key, realGetItem.call(this, key)); } catch {}
+                }
             };
-            const realGetItem = localStorage.getItem;
             localStorage.getItem = function(key) {
                 if (cachedValues.has(key)) {
+                    try {
+                        const real = realGetItem.call(this, key);
+                        if (real !== syncedRealValues.get(key)) {
+                            syncedRealValues.set(key, real);
+                            cachedValues.set(key, real);
+                            if (!loggedBypassKeys.has(key)) {
+                                loggedBypassKeys.add(key);
+                                console.log('[AD DEBUG] Player setting "' + key + '" was changed without setItem (e.g. FFZ scroll-wheel volume) — using the new value');
+                            }
+                        }
+                    } catch {}
                     return cachedValues.get(key);
                 }
                 return realGetItem.apply(this, arguments);
             };
+            window.addEventListener('storage', (e) => {
+                try {
+                    if (e.storageArea && e.storageArea !== localStorage) {
+                        return;
+                    }
+                    if (e.key === null) {
+                        // clear() in another tab: re-snapshot everything, still without adopting.
+                        for (const k of syncedRealValues.keys()) {
+                            syncedRealValues.set(k, realGetItem.call(localStorage, k));
+                        }
+                    } else if (syncedRealValues.has(e.key)) {
+                        syncedRealValues.set(e.key, e.newValue);
+                    }
+                } catch {}
+            });
             if (!localStorage.getItem.toString().includes(Object.keys({cachedValues})[0])) {
                 // These hooks are useful to preserve player state on player reload
                 // Firefox doesn't allow hooking of localStorage functions but chrome does

@@ -496,6 +496,10 @@ console.log('--- localStorage hook (shipped) ---');
         assert.ok(i > 0 && j > i, f + ': hook block found');
         return src.slice(i, j + B.length);
     };
+    // vaft 68.5.62 first; video-swap-new and strip carry the same hook and got the same fix.
+    const LS_VSN = ['video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js',
+                    'video-swap-new/video-swap-new-ublock-origin-testing.js'];
+    const LS_FILES = VAFT.concat(LS_VSN, ['strip/strip.user.js']);
     const METHODS = ['getItem', 'setItem', 'removeItem'];
     const makeStorage = (init) => {
         const data = new Map(Object.entries(init || {}));
@@ -524,7 +528,7 @@ console.log('--- localStorage hook (shipped) ---');
         return { ls: st.proxy, data: st.data, logs, fire: (e) => listeners.storage(Object.assign({ storageArea: st.proxy }, e)) };
     };
     check('ls hook: a property write to volume (FFZ scroll) is seen by getItem', () => {
-        for (const f of VAFT) {
+        for (const f of LS_FILES) {
             const t = run(f, { volume: '0.5' });
             assert.strictEqual(t.ls.getItem('volume'), '0.5');
             t.ls.volume = 0.3;
@@ -536,59 +540,93 @@ console.log('--- localStorage hook (shipped) ---');
         }
     });
     check('ls hook: nothing is logged when every write goes through setItem', () => {
-        const t = run(VAFT[0], { volume: '0.5' });
-        t.ls.setItem('volume', '0.4');
-        t.ls.getItem('volume');
-        assert.strictEqual(t.logs.length, 0);
+        for (const f of LS_FILES) {
+            const t = run(f, { volume: '0.5' });
+            t.ls.setItem('volume', '0.4');
+            t.ls.getItem('volume');
+            assert.strictEqual(t.logs.length, 0, f);
+        }
     });
     check('ls hook: the reload restore no longer writes the stale volume back', () => {
-        const t = run(VAFT[0], { volume: '0.5' });
-        t.ls.volume = 0.3;
-        const captured = t.ls.getItem('volume');// what doTwitchPlayerTask reads before setSrc
-        t.ls.setItem('volume', captured);// the 3000ms restore
-        assert.strictEqual(t.data.get('volume'), '0.3');
+        for (const f of LS_FILES) {
+            const t = run(f, { volume: '0.5' });
+            t.ls.volume = 0.3;
+            const captured = t.ls.getItem('volume');// what doTwitchPlayerTask reads before setSrc
+            t.ls.setItem('volume', captured);// the 3000ms restore
+            assert.strictEqual(t.data.get('volume'), '0.3', f);
+        }
     });
     check('ls hook: setItem behaves as before (cache serves the written value)', () => {
-        const t = run(VAFT[0], { 'video-quality': '{"default":"1080p60"}' });
-        t.ls.setItem('video-quality', '{"default":"720p60"}');
-        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"720p60"}');
-        assert.strictEqual(t.ls.getItem('volume'), null);
-        t.ls.setItem('volume', 0.7);// non-string: cache keeps it raw, as before
-        assert.strictEqual(t.ls.getItem('volume'), 0.7);
+        for (const f of LS_FILES) {
+            const t = run(f, { 'video-quality': '{"default":"1080p60"}' });
+            t.ls.setItem('video-quality', '{"default":"720p60"}');
+            assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"720p60"}', f);
+            assert.strictEqual(t.ls.getItem('volume'), null, f);
+            t.ls.setItem('volume', 0.7);// non-string: cache keeps it raw, as before
+            assert.strictEqual(t.ls.getItem('volume'), 0.7, f);
+        }
     });
     check('ls hook: another tab\'s write (storage event) is still not adopted', () => {
-        const t = run(VAFT[0], { 'video-quality': '{"default":"1080p60"}' });
-        t.data.set('video-quality', '{"default":"160p30"}');
-        t.fire({ key: 'video-quality', newValue: '{"default":"160p30"}' });
-        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"1080p60"}');
-        // A later same-tab bypass write is adopted again.
-        t.ls['video-quality'] = '{"default":"480p30"}';
-        assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"480p30"}');
+        for (const f of LS_FILES) {
+            const t = run(f, { 'video-quality': '{"default":"1080p60"}' });
+            t.data.set('video-quality', '{"default":"160p30"}');
+            t.fire({ key: 'video-quality', newValue: '{"default":"160p30"}' });
+            assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"1080p60"}', f);
+            // A later same-tab bypass write is adopted again.
+            t.ls['video-quality'] = '{"default":"480p30"}';
+            assert.strictEqual(t.ls.getItem('video-quality'), '{"default":"480p30"}', f);
+        }
     });
     check('ls hook: another tab clearing storage is not adopted either', () => {
-        const t = run(VAFT[0], { volume: '0.5' });
-        t.data.clear();
-        t.fire({ key: null, newValue: null });
-        assert.strictEqual(t.ls.getItem('volume'), '0.5');
+        for (const f of LS_FILES) {
+            const t = run(f, { volume: '0.5' });
+            t.data.clear();
+            t.fire({ key: null, newValue: null });
+            assert.strictEqual(t.ls.getItem('volume'), '0.5', f);
+        }
     });
     check('ls hook: sessionStorage events are ignored', () => {
-        const t = run(VAFT[0], { volume: '0.5' });
-        t.fire({ storageArea: {}, key: 'volume', newValue: '0.9' });
-        t.ls.volume = 0.9;// same-tab write of that same value must still be adopted
-        assert.strictEqual(t.ls.getItem('volume'), '0.9');
+        for (const f of LS_FILES) {
+            const t = run(f, { volume: '0.5' });
+            t.fire({ storageArea: {}, key: 'volume', newValue: '0.9' });
+            t.ls.volume = 0.9;// same-tab write of that same value must still be adopted
+            assert.strictEqual(t.ls.getItem('volume'), '0.9', f);
+        }
     });
     check('ls hook: a same-tab removeItem is adopted (null), uncached keys pass through', () => {
-        const t = run(VAFT[0], { volume: '0.5', other: 'x' });
-        t.ls.removeItem('volume');
-        assert.strictEqual(t.ls.getItem('volume'), null);
-        assert.strictEqual(t.ls.getItem('other'), 'x');
+        for (const f of LS_FILES) {
+            const t = run(f, { volume: '0.5', other: 'x' });
+            t.ls.removeItem('volume');
+            assert.strictEqual(t.ls.getItem('volume'), null, f);
+            assert.strictEqual(t.ls.getItem('other'), 'x', f);
+        }
     });
     check('ls hook: byte-identical in all four vaft files', () => {
         const ref = sliceHook(VAFT[0]);
         assert.ok(ref.includes('syncedRealValues'));
         for (const f of VAFT) assert.strictEqual(sliceHook(f), ref, f);
     });
+    check('ls hook: byte-identical in all three video-swap-new files', () => {
+        const ref = sliceHook(LS_VSN[0]);
+        assert.ok(ref.includes('syncedRealValues'));
+        for (const f of LS_VSN) assert.strictEqual(sliceHook(f), ref, f);
+    });
 }
+
+// strip's conflict guard (ported from rrro0orrr 6264e0f): a skipped strip must leave the active
+// script's version marker alone. Lowering it let a duplicate install of a newer script start twice.
+console.log('--- strip conflict guard (shipped) ---');
+check('strip: skipping leaves a newer script\'s version marker untouched', () => {
+    const src = read('strip/strip.user.js');
+    const start = src.indexOf('    const ourTwitchAdSolutionsVersion = ');
+    // Anchored on the newline: the old code's line inside the if block carries this text too.
+    const end = src.indexOf('\n    window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;', start);
+    assert.ok(start > 0 && end > start, 'conflict guard found');
+    const window = { twitchAdSolutionsVersion: 148 };
+    const ran = new Function('window', 'console', src.slice(start, end) + '\nreturn "ran";')(window, { log: () => {} });
+    assert.strictEqual(ran, undefined, 'strip did not skip');
+    assert.strictEqual(window.twitchAdSolutionsVersion, 148);
+});
 
 // ============================================================
 // stripAdSegments — the core strip path, against the shipped source
@@ -946,6 +984,7 @@ const asyncChecks = (async () => {
         });
     })();
     await braveFixRetryHeaders();
+    await braveFixRetryFailure();
     return logs;
 })();
 
@@ -4416,6 +4455,34 @@ async function braveFixRetryHeaders() {
     }
 }
 
+// The two brave-fix variants share window.twitchBraveFixVersion so that running both leaves one
+// instance; that only holds while their numbers match. Bumping one alone let the other start too.
+check('twitch-brave-fix: both variants carry the same internal version', () => {
+    const v = (f) => (read(f).match(/const ourVersion = (\d+);/) || [])[1];
+    const u = v('vaft/twitch-brave-fix.user.js');
+    assert.ok(u, 'userscript version found');
+    assert.strictEqual(v('vaft/twitch-brave-fix-ublock-origin.js'), u);
+});
+
+// The userscript's retry-failure fallback (ported from rrro0orrr 6264e0f): the original response
+// comes back as itself, url intact and body unread, rather than a rebuilt copy without them.
+async function braveFixRetryFailure() {
+    const UFILE = 'vaft/twitch-brave-fix.user.js';
+    const { maybeRetryOnErrors } = load([extractFunction(UFILE, 'maybeRetryOnErrors')], ['maybeRetryOnErrors'],
+        QUIET + '\nconst gmRetry = async () => { throw new Error("transport failure"); };'
+              + '\nconst gmRespToFetchResp = () => { throw new Error("not reached"); };');
+    const body = '{"errors":[{"message":"failed integrity check"}]}';
+    const original = new Response(body, { status: 200 });
+    Object.defineProperty(original, 'url', { value: 'https://gql.twitch.tv/gql' });
+    const got = await maybeRetryOnErrors('https://gql.twitch.tv/gql', 'POST', {}, original, async () => '{}');
+    const text = await got.text();
+    check(UFILE + ': a failed GM retry returns the original response itself', () => {
+        assert.strictEqual(got, original);
+        assert.strictEqual(got.url, 'https://gql.twitch.tv/gql');
+    });
+    check(UFILE + ': ...with its body still readable', () => assert.strictEqual(text, body));
+}
+
 function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
@@ -4912,9 +4979,11 @@ function relayGuard() {
         assert.ok(src.includes('if (!(status >= 200 && status <= 599))'), 'no status-range check');
         assert.ok(src.includes("nullBodyStatus ? null : (gmResp.responseText || '')"),
             'GM response body not guarded');
-        // This one runs inside the retry catch, so an unguarded throw would reject the shimmed fetch.
-        assert.ok(src.includes('_nullBodyStatus ? null : bodyTextResp'), 'fallback body not guarded');
+        // The retry-failure fallback returns the original response instead of building one, so it
+        // has no Response construction left to guard (ported from rrro0orrr 6264e0f).
+        assert.ok(!src.includes('_nullBodyStatus ? null : bodyTextResp'), 'fallback rebuilds the response again');
     });
+
     for (const f of VAFT.concat(VSN)) {
         check('relay: ' + f + ' drops the body for a null-body status', () => {
             const src = read(f);

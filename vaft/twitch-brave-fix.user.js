@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (twitch-brave-fix)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.3.3
+// @version      1.3.4
 // @description  Bypass Brave fingerprint detection on Twitch GQL/integrity requests by retrying via GM_xmlHttpRequest with header spoofs (Sec-Ch-Ua brand rewrite from Brave to Google Chrome with synthetic fallback when userAgentData hidden, Sec-Ch-Ua-Platform, Sec-Ch-Ua-Mobile, Firefox User-Agent, explicit Origin/Referer/Host, Accept-Language). Also hides navigator.brave and rebrands navigator.userAgentData.brands / getHighEntropyValues from "Brave" to "Google Chrome" so Twitch JS can't preemptively flag the session. Per-request retry: each interceptable request goes native first, sniffs for `errors` in the response body, and retries that specific request via GM xhr if needed — fixes occasional fingerprint-driven failures (e.g. Brave login on www.twitch.tv) without paying the GM xhr tax on every successful request. Companion to vaft / video-swap-new. A uBlock Origin scriptlet variant (twitch-brave-fix-ublock-origin.js) is also available but covers JS-surface spoofs only — the GM xhr header-retry path is userscript-exclusive (Tampermonkey / Violentmonkey / Greasemonkey 4+).
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/twitch-brave-fix.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/twitch-brave-fix.user.js
@@ -27,8 +27,8 @@
         if (_clipHost === 'clips.twitch.tv' || /^\/[^/]+\/clip\/[^/]+/.test(_clipPath)) return;
     }
     'use strict';
-    const ourVersion = 6;
-    console.log('[TwitchBraveFix] v1.3.3 loading');
+    const ourVersion = 7;
+    console.log('[TwitchBraveFix] v1.3.4 loading');
     if (typeof window.twitchBraveFixVersion !== 'undefined' && window.twitchBraveFixVersion >= ourVersion) {
         console.log('[TwitchBraveFix] CONFLICT: skipped — another instance already active (v' + window.twitchBraveFixVersion + ')');
         return;
@@ -273,15 +273,10 @@
             return gmRespToFetchResp(gmResp);
         } catch (e) {
             console.log('[TwitchBraveFix] GM_xmlHttpRequest retry failed; returning original errored response:', (e && e.message) || e);
-            // Same null-body-status guard as above. This one matters more: it runs INSIDE the
-            // catch, so a 204/304 original would throw out of the fallback and reject the
-            // shimmed fetch — the page would see a network error instead of Twitch's response.
-            const _nullBodyStatus = response.status === 101 || response.status === 204 || response.status === 205 || response.status === 304;
-            return new Response(_nullBodyStatus ? null : bodyTextResp, {
-                status: response.status,
-                statusText: response.statusText,
-                headers: response.headers,
-            });
+            // The original itself, untouched: its body was read from a clone above, so it is still
+            // unread. Rebuilding it lost url, redirected and type, and needed a null-body-status
+            // guard so a 204/304 could not throw out of this catch; returning it needs neither.
+            return response;
         }
     }
 
