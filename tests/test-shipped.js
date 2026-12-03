@@ -5114,6 +5114,57 @@ function streamInfoFieldsDeclared() {
     }
 }
 
+// The "Blocking ads" banner is updated on every playlist poll. Assigning textContent replaces the
+// text node even when the text is the same, so every poll was a DOM mutation, waking any other
+// extension's MutationObserver (one record per write, measured on a live page). The write is now
+// skipped when the text is unchanged. style.display is left as it is: per CSSOM, setting the value
+// it already has changes nothing. Runs the shipped updateAdblockBanner in the vaft and
+// video-swap-new files against a fake page; strip's write sits in a worker listener and is checked
+// by source.
+function bannerWriteGuard() {
+    console.log('--- banner: an unchanged text is not rewritten ---');
+    const fakePage = () => {
+        let text = '', writes = 0;
+        const P = { get textContent() { return text; }, set textContent(v) { text = String(v); writes++; } };
+        const div = { P, style: { display: 'none' } };
+        const root = { isConnected: true, querySelector: (sel) => sel === '.tas-adblock-overlay' ? div : null };
+        const document = { querySelector: (sel) => sel === '.video-player' ? root : null };
+        return { document, div, writes: () => writes, text: () => text };
+    };
+    const run = (file, updates) => {
+        const page = fakePage();
+        const body = 'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false;\n'
+            + 'const playerBufferState = { isLive: true };\n'
+            + 'const live = { player: { core: {} }, state: { props: { content: { type: "live" } } } };\n'
+            + 'let twitchPlayerAndState = live;\n'
+            + 'const getPlayerAndState = () => live, hideTwitchAdOverlays = () => {};\n'
+            + extractFunction(file, 'updateAdblockBanner')
+            + '\nfor (const u of updates) { updateAdblockBanner(u); }';
+        new Function('document', 'updates', body)(page.document, updates);
+        return page;
+    };
+    const ad = { hasAds: true, isMidroll: true, isStrippingAdSegments: false, activeBackupPlayerType: 'embed' };
+    for (const file of VAFT.concat(VSN)) {
+        check(file + ': repeated identical updates write the banner text once', () => {
+            const page = run(file, [ad, ad, ad, ad]);
+            assert.strictEqual(page.writes(), 1);
+            assert.strictEqual(page.text(), 'Blocking midroll ads (embed)');
+            assert.strictEqual(page.div.style.display, 'block');
+        });
+        check(file + ': a changed update still rewrites it, and the banner still hides', () => {
+            const page = run(file, [ad, Object.assign({}, ad, { activeBackupPlayerType: 'popout' }), Object.assign({}, ad, { hasAds: false, activeBackupPlayerType: 'popout' })]);
+            assert.strictEqual(page.writes(), 2);
+            assert.strictEqual(page.text(), 'Blocking midroll ads (popout)');
+            assert.strictEqual(page.div.style.display, 'none');
+        });
+    }
+    check('strip/strip.user.js: the banner text is written only when it changed', () => {
+        const writes = read('strip/strip.user.js').split('\n').filter((l) => /\.P\.textContent\s*=[^=]/.test(l));
+        assert.deepStrictEqual(writes.map((l) => l.trim()),
+            ['if (adBlockDiv.P.textContent !== bannerText) { adBlockDiv.P.textContent = bannerText; }']);
+    });
+}
+
 function recoveryCacheAge() {
     console.log('--- recovery segments: a stale cache is not replayed ---');
     const scopeFor = (file) => {
@@ -6910,6 +6961,7 @@ asyncChecks.then(() => {
     recoveryCacheAge();
     adUrlRewrite();
     streamInfoFieldsDeclared();
+    bannerWriteGuard();
     pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();
