@@ -4467,7 +4467,7 @@ function liveMarkerBreakEnd() {
         const end = src.indexOf(endMark, start);
         assert.ok(start > 0 && end > start, 'decision block not found in processM3U8');
         return new Function('textStr', 'streamInfo', 'LiveMarkerBreakEnd', 'hasAdTags', 'SimulatedAdsDepth',
-            'getLiveMarkerAdOver', 'getHeldAdSegmentUrls', 'AdSegmentCache', 'console',
+            'getLiveMarkerAdOver', 'getHeldAdSegmentUrls', 'reportUnmarkedAdSegments', 'AdSegmentCache', 'console',
             src.slice(start, end + endMark.length) + '\nreturn { haveAdTags, rawAdTags };');
     };
     // The shipped clean-poll count, sliced out of processM3U8's clean branch: a poll whose marker
@@ -4487,10 +4487,15 @@ function liveMarkerBreakEnd() {
         const run = decide(src), count = countClean(src);
         const cache = new Map(), logs = [], si = { LiveMarkerCleanPolls: 0, CleanPlaylistCount: 0 };
         const log = { log: (m) => logs.push(String(m)) };
+        // The real canary, on this replay's cache and log, so every replay also checks it stays
+        // silent on Twitch's actual output.
+        const report = new Function('AdSegmentCache', 'console',
+            extractFunction(file, 'reportUnmarkedAdSegments') + '\nreturn reportUnmarkedAdSegments;')(cache, log);
         let showing = false, starts = 0, endAt = -1, firstCountedClean = -1, heldPolls = 0, heldRun = 0, maxHeldRun = 0, uncachedServed = 0;
         polls.forEach((t, i) => {
             const raw = t.includes('twitch-stitched-ad');
-            const d = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, cache, log);
+            si.IsShowingAd = showing;
+            const d = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, report, cache, log);
             const h = d.haveAdTags;
             if (raw && !h && firstCountedClean < 0) { firstCountedClean = i; }
             if (h) { si.CleanPlaylistCount = 0; if (!showing) { showing = true; starts++; } }
@@ -4543,6 +4548,44 @@ function liveMarkerBreakEnd() {
     // can outlive it (midroll-fulltail poll 22: 2 DCM segments, no marker). hasAdTags calls
     // that poll clean. It must not count toward ending the break, and its ad segments must be
     // cached, because on the backup path nothing stripped the primary and the player is handed it.
+    // The renamed-marker canary. Detection rests on the stitched-ad DATERANGE; if Twitch renamed it,
+    // ads would play silently. Ad-labelled segments on an unmarked poll are LOGGED, never acted on.
+    const canary = (cacheInit) => {
+        const cache = new Map(cacheInit || []), lines = [];
+        const fn = new Function('AdSegmentCache', 'console',
+            extractFunction(VAFT[0], 'reportUnmarkedAdSegments') + '\nreturn reportUnmarkedAdSegments;')(cache, { log: (m) => lines.push(String(m)) });
+        return { fn, cache, lines };
+    };
+    const renamed = ['#EXTM3U', '#EXT-X-DATERANGE:ID="x-1",CLASS="twitch-ssai-ad",START-DATE="2030-01-01T00:00:00.000Z"']
+        .concat(segs('live', 3), ['#EXTINF:2.000,Amazon|123.0', 'https://x.invalid/a0.ts', '#EXTINF:2.000,DCM|9', 'https://x.invalid/a1.ts']).join('\n');
+    check('canary: ad-labelled segments under an unknown marker are logged, naming the labels and the class', () => {
+        const c = canary();
+        assert.strictEqual(c.fn(renamed), true);
+        assert.strictEqual(c.lines.length, 1);
+        assert.ok(/2 segment\(s\) labelled as ads \(Amazon, DCM\)/.test(c.lines[0]), c.lines[0]);
+        assert.ok(c.lines[0].includes('twitch-ssai-ad'), 'the new marker class must be named');
+        assert.strictEqual(c.cache.size, 0, 'log-only: nothing may be cached or blanked');
+    });
+    check('canary: silent on live-only playlists, on leftovers already cached, and on a bare pipe', () => {
+        const c = canary([['https://x.invalid/a0.ts', 1], ['https://x.invalid/a1.ts', 1]]);
+        assert.strictEqual(c.fn(segs('live', 5).join('\n')), false);
+        assert.strictEqual(c.fn(renamed), false, 'leftovers of a detected break are cached, not a rename');
+        assert.strictEqual(c.fn('#EXTM3U\n#EXTINF:2.000,live|x\nhttps://x.invalid/l.ts'), false, "'live' is not an ad label");
+        assert.strictEqual(c.lines.length, 0);
+    });
+    check('canary: counter-deduped, first then every 50th, with the running total', () => {
+        const c = canary();
+        for (let i = 0; i < 120; i++) { c.fn(renamed); }
+        assert.strictEqual(c.lines.length, 3);
+        assert.ok(c.lines[2].includes('| 100 such playlist(s)'), c.lines[2]);
+    });
+    for (const file of VAFT) {
+        check(file + ': the canary runs only on unmarked polls outside a break, and is serialized', () => {
+            const src = read(file);
+            assert.ok(src.includes('        if (!rawAdTags && !streamInfo.IsShowingAd) {\n            reportUnmarkedAdSegments(textStr);\n        }'));
+            assert.ok(src.includes('${reportUnmarkedAdSegments.toString()}'));
+        });
+    }
     check('helper: getHeldAdSegmentUrls returns exactly the segments not labelled live', () => {
         const fx = require('./fixtures/midroll-fulltail-2026-12-02.json');
         const urls = heldUrls(fx.mediaPolls[22]);
@@ -4571,6 +4614,7 @@ function liveMarkerBreakEnd() {
                             name + (flag ? ' (flag)' : '') + ': break ended on uncached ad segments');
                     }
                     assert.strictEqual(r.uncachedServed, 0, name + (flag ? ' (flag)' : '') + ': uncached ad segments handed to the player');
+                    assert.ok(!r.logs.some((l) => l.includes('no known ad marker')), name + ': the renamed-marker canary fired on real output');
                     // The 12s slow path is not modelled; it cannot have decided first while held runs stay short.
                     assert.ok(r.maxHeldRun < 6, name + ': ' + r.maxHeldRun + ' held polls in a row');
                     if (!flag) { held += r.heldPolls; }
