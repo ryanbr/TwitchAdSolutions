@@ -4339,6 +4339,7 @@ function liveMarkerBreakEnd() {
         'midroll-fulltail-2026-12-02.json': [24, 15],
         'midroll-longmarker-2026-12-01.json': [-1, 20],// the capture ends before the markers age out
         'midroll-2adpod-2026-12-03.json': [39, 27],// whole 2-ad pod: 12 polls (~24s) sooner
+        'midroll-rotation-2026-12-03.json': [44, 32],
     };
     for (const [name, [offEnd, onEnd]] of Object.entries(cases)) {
         for (const file of VAFT) {
@@ -4375,6 +4376,7 @@ function liveResumeMarker() {
         'midroll-fulltail-2026-12-02.json': 13,
         'midroll-longmarker-2026-12-01.json': 21,
         'midroll-2adpod-2026-12-03.json': 16,
+        'midroll-rotation-2026-12-03.json': 16,
     };
     // DURATION is printed to the millisecond and rounds: the 2-ad pod's second ad is 6.240999997s
     // (its ID carries nanoseconds) but reads DURATION=6.241, so the computed end lands 1ms after
@@ -4919,11 +4921,12 @@ function breakAnatomy() {
     });
 
     // The truncation, stated as an assertion so a further complete long-ad capture breaks it loudly.
-    // midroll-complete30 spans a whole 30.2s ad (2026-12-02), and the WHOLE_POD fixtures span every
+    // midroll-complete30 and midroll-rotation each span a whole 30.2s ad (2026-12-02, 2026-12-03),
+    // and the WHOLE_POD fixtures span every
     // ad of their pod; they are named
     // here so that a SECOND complete capture, or this one being trimmed, both surface.
-    const COMPLETE_LONG_AD = ['midroll-complete30-2026-12-02.json', ...WHOLE_POD];
-    check('every 30.2s fixture but the complete one is truncated mid-ad', () => {
+    const COMPLETE_LONG_AD = ['midroll-complete30-2026-12-02.json', 'midroll-rotation-2026-12-03.json', ...WHOLE_POD];
+    check('every 30.2s fixture not named in COMPLETE_LONG_AD is truncated mid-ad', () => {
         const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
         let checked = 0, complete = 0;
         for (const name of names) {
@@ -4957,6 +4960,91 @@ function breakAnatomy() {
         }
         assert.strictEqual(complete, COMPLETE_LONG_AD.length, 'a named complete fixture is missing');
         assert.ok(checked >= 6, 'expected the long-ad fixtures, checked ' + checked);
+    });
+}
+
+// A second complete 30s one-ad pod (2026-12-03), and the first capture in which Twitch moved the
+// variant to a new serving assignment mid-break: at one poll every segment URL in the window,
+// ad segments included, was replaced. Like complete30 it is a real user capture, committed only
+// after redaction -- synthetic inputs elsewhere must never borrow from it.
+function realRotation() {
+    console.log('--- real captured break with a mid-break URL rotation (2026-12-03) ---');
+    let memo = null;
+    const setup = () => {
+        if (memo) { return memo; }
+        const fx = require('./fixtures/midroll-rotation-2026-12-03.json');
+        const polls = fx.mediaPolls;
+        const segs = (t) => {
+            const lines = t.split('\n');
+            const out = [];
+            lines.forEach((l, i) => { if (l.startsWith('#EXTINF')) { out.push({ ad: !l.includes(',live'), url: lines[i + 1] }); } });
+            return out;
+        };
+        const assignment = (t) => (t.match(/CLASS="twitch-assignment",START-DATE="([^"]+)"/) || [])[1];
+        const seq = (t) => +(t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1];
+        const headerLiveSeq = (t) => {
+            const cut = t.indexOf('#EXT-X-DATERANGE');
+            const m = (cut === -1 ? t : t.slice(0, cut)).match(/#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)/);
+            return m ? +m[1] : null;
+        };
+        // The poll at which no segment URL survives from the one before it.
+        const rot = polls.findIndex((t, i) => i > 0 && segs(t).length > 0
+            && !segs(t).some((s) => segs(polls[i - 1]).some((p) => p.url === s.url)));
+        memo = { fx, polls, segs, assignment, seq, headerLiveSeq, rot };
+        return memo;
+    };
+
+    check('rotation: every segment URL changes at one poll inside the break, ad segments included', () => {
+        const { polls, segs, assignment, rot } = setup();
+        assert.ok(rot > 0, 'no rotation found');
+        assert.ok(polls[rot - 1].includes('twitch-stitched-ad') && polls[rot].includes('twitch-stitched-ad'));
+        // Same creative and same window shape on both sides: only the URLs moved.
+        assert.deepStrictEqual(segs(polls[rot]).map((s) => s.ad), segs(polls[rot - 1]).map((s) => s.ad));
+        assert.ok(segs(polls[rot]).filter((s) => s.ad).length > 0);
+        // ...because the serving assignment changed.
+        assert.notStrictEqual(assignment(polls[rot]), assignment(polls[rot - 1]));
+        // It is the only such poll in the capture.
+        assert.strictEqual(polls.filter((t, i) => i > 0 && segs(t).length > 0
+            && !segs(t).some((s) => segs(polls[i - 1]).some((p) => p.url === s.url))).length, 1);
+    });
+
+    check('rotation: the strip path caches the replacement ad URLs and leaks nothing across the switch', () => {
+        const { fx, polls, segs, rot } = setup();
+        assert.ok(rot > 0, 'no rotation found');
+        const w = workerScope();
+        const si = w.streamInfo();
+        let leaked = 0;
+        polls.forEach((t, i) => {
+            if (!w.hasAdTags(t)) { return; }
+            const out = w.stripAdSegments(t, false, si).split('\n');
+            for (let k = 0; k < out.length - 1; k++) {
+                if (out[k].startsWith('#EXTINF') && !out[k].includes(',live') && !w.cache.has(out[k + 1])) { leaked++; }
+            }
+            if (i === rot) {
+                // Nothing cached before the switch could have matched these.
+                assert.ok(segs(t).filter((s) => s.ad).every((s) => w.cache.has(s.url)));
+            }
+        });
+        assert.strictEqual(leaked, fx.expect.leakedAdSegments);
+    });
+
+    check('rotation: a complete one-ad pod, held then released in one +17 step, live sequence trailing by 1', () => {
+        const { polls, segs, seq, headerLiveSeq } = setup();
+        assert.strictEqual(Math.max(...polls.map((t) => segs(t).filter((s) => s.ad).length)), 16);
+        const marker = polls.findIndex((t) => t.includes('twitch-stitched-ad'));
+        assert.strictEqual(segs(polls[marker]).filter((s) => s.ad).length, 0, 'marker should precede the first ad segment');
+        const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
+        assert.strictEqual(seq(polls[lastAd + 1]) - seq(polls[lastAd]), 17);
+        assert.ok(polls.slice(0, lastAd + 1).some((t) => headerLiveSeq(t) === null));
+        assert.strictEqual(seq(polls[lastAd + 1]) - headerLiveSeq(polls[lastAd + 1]), 1);
+    });
+
+    check('rotation: a twitch-maf-ad can share a poll with the stitched ad, and need not carry SDA attributes', () => {
+        const { polls } = setup();
+        // Recorded because CLAUDE.md's SDA reading of maf-ad rested on three scans where neither held.
+        const both = polls.filter((t) => t.includes('CLASS="twitch-maf-ad"') && t.includes('twitch-stitched-ad'));
+        assert.ok(both.length > 0);
+        assert.ok(polls.every((t) => !/X-TTV-MAF-AD-SDA-/.test(t)));
     });
 }
 
@@ -5146,8 +5234,8 @@ function realTwoAdPod() {
 
     check('2adpod: TWITCH-LIVE-SEQUENCE leaves the header during the hold and trails by 2 after', () => {
         const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
-        // complete30 (one ad) trails by 1 afterwards. Whether the lag equals the ad count is a
-        // hypothesis from two captures, not a rule -- nothing reads this field.
+        // complete30 and rotation (one ad each) trail by 1 afterwards. Whether the lag equals the
+        // ad count is a hypothesis from three captures, not a rule -- nothing reads this field.
         const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
         assert.ok(polls.slice(0, lastAd + 1).some((t) => headerLiveSeq(t) === null));
         const after = polls[lastAd + 1];
@@ -6028,6 +6116,7 @@ asyncChecks.then(() => {
     realMidroll();
     fixtureTool();
     uboResourceParse();
+    realRotation();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
