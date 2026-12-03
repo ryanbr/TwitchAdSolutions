@@ -52,7 +52,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.70/156, video-swap-new 1.108/76, strip 1.15/32, twitch-brave-fix 1.3.4. Testing: vaft 715.0.26/741, video-swap-new -/641. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.70/156, video-swap-new 1.109/77, strip 1.15/32, twitch-brave-fix 1.3.4. Testing: vaft 715.0.26/741, video-swap-new -/642. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -98,6 +98,7 @@ All read at init, injected into worker blob:
 - `twitchAdSolutions_disableOfflineGuard` — opt-out via `'true'` (default off = guard on). While `navigator.onLine` reads `false` **and** the worker's m3u8 polling has been quiet >6s, budget-spending stall fixes (reload cap, wedge escalation, loading-circle reload) are skipped rather than burned on requests that cannot succeed. The polling cross-check exists because `onLine === false` can misreport on VPN/interface churn, and every use of the flag suppresses a fix. Set `'true'` if recovery should always be attempted regardless. Mirrors TTV-AB 25.0.0 (v68.5.9)
 - `twitchAdSolutions_disablePostBreakWedge` — opt-out via `'true'` (default off = feature on). Disables the post-break video-wedge recovery (v667/v68.5.0, TTV-AB _checkPostBreakWedge mirror) for A/B isolation.
 - `twitchAdSolutions_disableBackgroundResume` — opt-out via `'true'` (default off = feature on). Disables the hidden-tab resume guard (v672, issue #255): a Twitch-initiated pause while the tab is hidden is resumed with a retry chain (strike-capped so a deliberate media-key pause is respected) instead of staying paused until tab focus. vaft testing only.
+- `twitchAdSolutions_disableBackupSearch` — opt-in via `'true'` (exact string; anything else is reported and ignored), default off. Skips video-swap-new's backup search, and with it the player reload that follows one, so ads are stripped only: the behaviour users had from 2026-05-14 until 1.105 repaired the search. A way back if the working search causes trouble, without downgrading. video-swap-new only (1.109). `vsnBackupSearchEndToEnd` runs the whole search on the shipped code -- usher fetch, variant choice, the master merge, caching, the reload message -- with only the network stubbed and the committed warn master as the primary, because all of it was dead for six months.
 
 ## Replays (VODs)
 

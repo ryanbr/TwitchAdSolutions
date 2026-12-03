@@ -1161,8 +1161,129 @@ const asyncChecks = (async () => {
     await braveFixRetryHeaders();
     await braveFixRetryFailure();
     await vsnCachedBackupAfterFullSearch();
+    await vsnBackupSearchEndToEnd();
     return logs;
 })();
+
+// video-swap-new's whole backup search, end to end, on the shipped code. Every step after the token
+// request -- usher fetch, variant choice, the master merge, caching, the reload message -- was dead
+// from 2026-05-14 until 1.105, so it is run here rather than trusted: the network is the only stub.
+// The primary master is the committed warn fixture's real 5-variant master (a headless scan, not a
+// user capture); each backup type serves the same ladder under its own host, so the test can tell
+// whose playlist came back.
+async function vsnBackupSearchEndToEnd() {
+    const master = require('./fixtures/midroll-warn-2026-12-03.json').master;
+    const backupMaster = (type) => master.replace(/https:\/\/[^/]+\/v1\/playlist\/R/g, 'https://' + type + '.backup.example/v1/playlist/B');
+    const variant = (type, ads) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n'
+        + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0\n#EXTINF:2.000,DCM|1\n' : '#EXTINF:2.000,live\n')
+        + 'seg-' + type + '.ts\n';
+    const build = (file, adTypes, opts) => {
+        const decl = extractFunction(file, 'declareOptions');
+        const keys = Object.keys(new Function(decl + '\nconst o = {}; declareOptions(o); return o;')());
+        const names = ['declareOptions', 'hasAdTags', 'getMatchedAdSignifiers', 'parseAttributes', 'getStreamUrlForResolution',
+                       'absolutizePlaylistUris', 'setStreamInfoUrls', 'fetchWithTimeout', 'createStreamInfo', 'onFoundAd'];
+        const ev = { tokens: [], fetched: [], posted: [], logs: [] };
+        const realFetch = async (url) => {
+            ev.fetched.push(String(url));
+            const u = new URL(url);
+            if (u.hostname === 'usher.ttvnw.net') {
+                const type = u.searchParams.get('token').replace('tok-', '');
+                return new Response(backupMaster(type), { status: 200 });
+            }
+            const m = /^([a-z_]+)\.backup\.example$/.exec(u.hostname);
+            if (m) { return new Response(variant(m[1], adTypes.includes(m[1])), { status: 200 }); }
+            return new Response('nope', { status: 404 });
+        };
+        const getAccessToken = async (channel, playerType) => {
+            ev.tokens.push(playerType);
+            return { status: 200, json: async () => ({ data: { streamPlaybackAccessToken: { value: 'tok-' + playerType, signature: 'sig' } } }) };
+        };
+        // Declared here only when declareOptions does not already supply them.
+        const extra = { StreamInfosByUrl: 'Object.create(null)', StreamInfos: 'Object.create(null)', V2API: 'false', ClientIntegrityHeader: 'null' };
+        const body = 'const console = { log: (m) => ev.logs.push(String(m)), error: (e) => ev.logs.push("ERROR " + (e && e.message || e)) };\n'
+            + Object.entries(extra).filter(([k]) => !keys.includes(k)).map(([k, v]) => 'let ' + k + ' = ' + v + ';').join('\n') + '\n'
+            + 'const updateAdblockBannerForStream = () => {};\n'
+            + names.map((n) => extractFunction(file, n)).join('\n')
+            + '\nconst __o = {}; declareOptions(__o);\n'
+            + keys.map((k) => 'let ' + k + ' = __o.' + k + ';').join('\n')
+            + '\nif (opts.disabled) { DisableBackupSearch = true; }'
+            + '\nreturn { onFoundAd, createStreamInfo, setStreamInfoUrls, StreamInfosByUrl };';
+        const sc = new Function('ev', 'opts', 'getAccessToken', 'postMessage', body)(ev, opts || {}, getAccessToken, (m) => ev.posted.push(m));
+        const si = sc.createStreamInfo('warn', '?allow_source=true');
+        si.Encodings = master;
+        sc.setStreamInfoUrls(si, master);
+        const primary720 = master.split('\n').find((l, i, a) => i > 0 && a[i - 1].includes('RESOLUTION=1280x720')).trim();
+        return { sc, si, ev, realFetch, primary720, res: si.Urls.get(primary720) };
+    };
+    const AD = '#EXTM3U\n#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0\n#EXTINF:2.000,DCM|1\nad.ts\n';
+    for (const file of VSN) {
+        // Everything that can throw, the scope build included, stays inside the try: a throw out here
+        // would end the suite without its totals instead of failing these checks.
+        const go = async (adTypes, opts, polls) => {
+            let t = { ev: { tokens: [], fetched: [], posted: [], logs: [] }, si: {}, sc: { StreamInfosByUrl: {} } };
+            const outs = [];
+            let err = null;
+            try {
+                t = build(file, adTypes, opts);
+                for (let i = 0; i < (polls || 1); i++) {
+                    outs.push(await t.sc.onFoundAd(t.si, AD, true, t.realFetch, t.primary720, t.res));
+                }
+            } catch (e) { err = e; }
+            return Object.assign(t, { outs, err });
+        };
+        const A = await go([], null, 2);
+        check(file + ': end to end, a clean first backup is found and served at the same resolution', () => {
+            assert.ok(!A.err, A.err && A.err.message);
+            assert.ok(A.res && A.res.Resolution === '1280x720', 'the primary 720p variant was not registered');
+            assert.deepStrictEqual(A.ev.tokens, ['popout'], 'tokens requested: ' + A.ev.tokens.join(','));
+            assert.ok(A.outs[0].includes('https://popout.backup.example/v1/playlist/') && A.outs[0].includes('seg-popout.ts'),
+                'served ' + JSON.stringify(A.outs[0].slice(0, 120)));
+            assert.ok(!A.outs[0].includes('twitch-stitched-ad'), 'served an ad-laden playlist');
+            assert.ok(A.ev.fetched.some((u) => u.startsWith('https://usher.ttvnw.net/api/channel/hls/warn.m3u8?') && u.includes('token=tok-popout') && u.includes('sig=sig')),
+                'usher request malformed: ' + A.ev.fetched[0]);
+            assert.ok(!A.ev.logs.some((l) => l.startsWith('ERROR')), A.ev.logs.join(' | '));
+        });
+        check(file + ': end to end, the merged master carries only backup variants and registers them', () => {
+            const be = A.si.BackupEncodings || '';
+            const urls = be.split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.trim());
+            assert.strictEqual(urls.length, 5, 'variants in merged master: ' + urls.length);
+            assert.ok(urls.every((u) => u.startsWith('https://popout.backup.example/')), 'a primary variant survived the merge: ' + urls.join(' '));
+            assert.strictEqual(be.split('\n').filter((l) => l.startsWith('#EXT-X-STREAM-INF')).length, 5);
+            assert.ok(urls.every((u) => A.sc.StreamInfosByUrl[be.split('\n').find((l) => l.trim() === u).trimEnd()] === A.si), 'merged variants not registered');
+            assert.strictEqual(A.si.BackupEncodingsStatus.get('popout'), 1);
+            assert.ok(A.si.BackupEncodingsUrl && A.si.BackupEncodingsUrl.includes('token=tok-popout'));
+        });
+        check(file + ': end to end, the next poll is served from the cached backup without a new search', () => {
+            assert.deepStrictEqual(A.ev.tokens, ['popout'], 'searched again: ' + A.ev.tokens.join(','));
+            assert.ok(A.outs[1].includes('seg-popout.ts'), 'second poll served ' + JSON.stringify(A.outs[1].slice(0, 80)));
+            assert.strictEqual(A.ev.posted.filter((m) => m && (m.key === 'UboReloadPlayer' || m.key === 'UboPauseResumePlayer')).length, 1,
+                'expected one player reload/pause message for the search');
+        });
+        const B = await go(['popout']);
+        check(file + ': end to end, an ad-laden backup type is skipped for a clean one', () => {
+            assert.ok(!B.err, B.err && B.err.message);
+            assert.deepStrictEqual(B.ev.tokens, ['popout', 'mobile_web']);
+            assert.ok(B.outs[0].includes('seg-mobile_web.ts') && !B.outs[0].includes('twitch-stitched-ad'));
+            assert.strictEqual(B.si.BackupEncodingsStatus.get('popout'), 0);
+            assert.strictEqual(B.si.BackupEncodingsStatus.get('mobile_web'), 1);
+        });
+        const C = await go(['popout', 'mobile_web', 'embed']);
+        check(file + ': end to end, with every type ad-laden the last is taken as a last resort, without error', () => {
+            assert.ok(!C.err, C.err && C.err.message);
+            assert.deepStrictEqual(C.ev.tokens, ['popout', 'mobile_web', 'embed']);
+            assert.ok(C.outs[0].includes('seg-embed.ts'), 'served ' + JSON.stringify(C.outs[0].slice(0, 80)));
+            assert.ok(!C.ev.logs.some((l) => l.startsWith('ERROR')), C.ev.logs.join(' | '));
+        });
+        const D = await go([], { disabled: true });
+        check(file + ': twitchAdSolutions_disableBackupSearch skips the search, the reload and every request', () => {
+            assert.ok(!D.err, D.err && D.err.message);
+            assert.strictEqual(D.outs[0], AD, 'the playlist must come back untouched');
+            assert.deepStrictEqual(D.ev.tokens, []);
+            assert.deepStrictEqual(D.ev.fetched, []);
+            assert.deepStrictEqual(D.ev.posted, []);
+        });
+    }
+}
 
 // video-swap-new's backup search stops at the first clean type, so when that is the LAST one tried
 // every type has a status. The "all tried" exit ran before the cached-backup shortcut and served the
@@ -4977,6 +5098,13 @@ function vsnBackupToken() {
         return { getAccessToken: fns, posted };
     };
     for (const file of VSN) {
+        check(file + ': twitchAdSolutions_disableBackupSearch is off by default, exact-string opt-in, reported otherwise, and reaches the worker', () => {
+            const src = read(file);
+            assert.ok(src.includes('scope.DisableBackupSearch = false;'), 'default must be off');
+            assert.ok(src.includes("if (lsDisableBackup === 'true') {"), 'must enable on the exact string only');
+            assert.ok(src.includes('} else if (lsDisableBackup !== null) {'), 'an unexpected value must be reported');
+            assert.ok(src.includes('DisableBackupSearch = ${DisableBackupSearch};'), 'not injected into the worker');
+        });
         check(file + ': a backup token request runs, carrying the viewer headers', () => {
             const t = token(file);
             assert.ok(t.getAccessToken('somechannel', 'popout') instanceof Promise, 'getAccessToken threw instead of returning a request');
