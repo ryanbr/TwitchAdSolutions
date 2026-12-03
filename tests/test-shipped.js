@@ -5048,6 +5048,72 @@ function pinCleanOnly() {
 // 403 per segment, Error #2000. A cache over 30s old is no longer replayed.
 // (xBandaku/TwitchAdSolutions 4ed37b8.) Runs each file's shipped stripAdSegments in a scope built
 // from that file's own declareOptions, since vaft and video-swap-new name their options differently.
+// The tracking-URL rewrite in every strip path. Only a line containing the rewrite regex's literal
+// prefix can match it, so each file checks for that prefix before running the regex, which skips
+// the regex on all but a few lines of every playlist (vaft ad poll ~51us -> ~41us; video-swap-new,
+// which strips every poll it serves, ~19us -> ~12us per clean poll). The check is a copy of the regex's prefix,
+// so it must stay one: widening the regex (to the X-TTV-MAF-AD- namespace, say) without the check
+// would silently skip the lines the wider regex was written for. Runs the shipped strip path,
+// because tests/test.js exercises the rewrite only on its own copy.
+function adUrlRewrite() {
+    console.log('--- tracking-URL rewrite: the prefix check matches the regex ---');
+    const FILES = VAFT.concat(VSN, ['strip/strip.user.js']);
+    const ATTRS = ['X-TV-TWITCH-AD-URL', 'X-TV-TWITCH-AD-CLICK-TRACKING-URL', 'X-TV-TWITCH-AD-FIRST-QUARTILE-URL', 'X-TV-TWITCH-AD-IMPRESSION-URLS'];
+    const dr = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0,'
+        + ATTRS.map((a, i) => a + '="https://tracker' + i + '.invalid/x"').join(',');
+    const other = '#EXT-X-DATERANGE:ID="m",CLASS="twitch-maf-ad",X-TTV-MAF-AD-CLICK-URL="https://keep.invalid/y"';
+    const PLAYLIST = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:100', dr, other,
+        '#EXTINF:2.000,live', 'https://x.invalid/live1.ts', '#EXTINF:2.000,DCM|1', 'https://x.invalid/ad1.ts'].join('\n');
+    const run = (file) => {
+        if (file.startsWith('strip/')) {
+            const body = 'const console = { log() {} };\nlet AdSegmentCache = new Map(), NumStrippedSegments = 0, ReloadPlayerAfterAds = false;\n'
+                + 'const postMessage = () => {};\n' + extractFunction(file, 'stripAdSegments') + '\nreturn stripAdSegments(PLAYLIST, false);';
+            return new Function('PLAYLIST', body)(PLAYLIST);
+        }
+        const decl = extractFunction(file, 'declareOptions');
+        const keys = Object.keys(new Function(decl + '\nconst o = {}; declareOptions(o); return o;')());
+        const body = 'const console = { log() {} };\n'
+            + ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments'].map((n) => extractFunction(file, n)).join('\n')
+            + '\nconst __o = {}; declareOptions(__o);\n'
+            + keys.map((k) => 'let ' + k + ' = __o.' + k + ';').join('\n')
+            + "\nreturn stripAdSegments(PLAYLIST, false, createStreamInfo('somechannel', '#EXTM3U', '?sig=x'));";
+        return new Function('PLAYLIST', 'postMessage', body)(PLAYLIST, () => {});
+    };
+    for (const file of FILES) {
+        check(file + ': the shipped strip path rewrites every ad tracking URL and nothing else', () => {
+            const out = run(file);
+            for (const a of ATTRS) { assert.ok(out.includes(a + '="https://twitch.tv"'), a + ' not rewritten'); }
+            assert.ok(!/tracker\d\.invalid/.test(out), 'a tracking URL survived');
+            assert.ok(out.includes('X-TTV-MAF-AD-CLICK-URL="https://keep.invalid/y"'), 'a line the regex does not match was changed');
+        });
+        check(file + ': the prefix check before the rewrite is the regex\'s own literal prefix', () => {
+            const src = read(file);
+            const sites = src.split('\n').map((l, i) => [l, src.split('\n')[i + 1] || '']).filter(([l, n]) => /\.replaceAll\(/.test(l + n) && /X-TV-TWITCH-AD|AD_URL_REWRITE|AdUrlRewrite/.test(l + n) && /\.includes\('/.test(l));
+            assert.strictEqual(sites.length, 1, 'expected one guarded rewrite site, found ' + sites.length);
+            const literal = sites[0][0].match(/\.includes\('([^']+)'\)/)[1];
+            const re = src.match(/\/\((X-TV-TWITCH-AD\(\?:-\[A-Z\]\+\)\*-URLS\?=")\)\[\^"\]\*\("\)\/g/);
+            assert.ok(re, 'rewrite regex not found in its expected form');
+            const after = re[1].slice(literal.length);
+            assert.ok(re[1].startsWith(literal), 'the regex no longer starts with ' + literal);
+            assert.ok(!/^[?*{|]/.test(after), 'the character after the literal makes it optional: ' + after.slice(0, 5));
+        });
+    }
+}
+
+// Every StreamInfo field is declared in createStreamInfo. A field first assigned later gives the
+// object a second shape in V8, and it is the convention the field counts above rely on. Five vaft
+// fields and four video-swap-new ones were set only later, until vaft 68.5.72 / video-swap-new 1.110.
+function streamInfoFieldsDeclared() {
+    console.log('--- every StreamInfo field is declared up front ---');
+    for (const file of VAFT.concat(VSN)) {
+        check(file + ': no StreamInfo field is first created by assignment', () => {
+            const declared = new Set((extractFunction(file, 'createStreamInfo').match(/^\s{12}[A-Za-z_]\w*:/gm) || []).map((x) => x.trim().slice(0, -1)));
+            const assigned = new Set([...read(file).matchAll(/\bstreamInfo\.([A-Z]\w*)\s*(?:=(?!=)|\+\+|\+=|-=)/g)].map((m) => m[1]));
+            assert.deepStrictEqual([...assigned].filter((f) => !declared.has(f)), []);
+        });
+    }
+}
+
 function recoveryCacheAge() {
     console.log('--- recovery segments: a stale cache is not replayed ---');
     const scopeFor = (file) => {
@@ -6842,6 +6908,8 @@ asyncChecks.then(() => {
     workerInjectionQuoting();
     pinCleanOnly();
     recoveryCacheAge();
+    adUrlRewrite();
+    streamInfoFieldsDeclared();
     pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();

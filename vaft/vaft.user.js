@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.71
+// @version      68.5.72
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 157;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 158;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -231,6 +231,11 @@
             CycleRescuedThisBreak: false,
             LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
             LoggedCodecUnknownThisBreak: false,// once-per-break dedup for the unverified-codec (variant with no recognisable video codec) warning
+            LoggedContamReorderThisBreak: false,
+            LoggedFastAutoplayThisBreak: false,
+            LoggedFastAutoplayReprobeThisBreak: false,
+            LastAdCachePruneAt: 0,
+            LoggedAdCacheSize1k: false,
             // Early reload
             EarlyReloadCount: 0,
             EarlyReloadAtPoll: 0,
@@ -1412,7 +1417,7 @@
                 inCueOut = false;
             }
             // Remove tracking urls which appear in the overlay UI
-            lines[i] = line.replaceAll(TwitchAdUrlRewriteRegex, `$1${newAdUrl}$2`);
+            if (line.includes('X-TV-TWITCH-AD')) { lines[i] = line.replaceAll(TwitchAdUrlRewriteRegex, `$1${newAdUrl}$2`); }
             // ADVERIFICATIONS is base64 JSON carrying the verification vendors and their
             // tracking beacons, which the -URL rewrite above cannot reach. Replace it with a
             // valid empty list (base64 of {"Verification":[]}) rather than "", so anything that
