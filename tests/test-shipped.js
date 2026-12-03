@@ -4865,6 +4865,52 @@ function workerInjectionQuoting() {
     }
 }
 
+// The 5-minute stream cleanup. A paused player stops polling, so its LastSeenAt stops moving, and
+// after 30 minutes the cleanup deleted the registration of the stream still on screen; on resume
+// its playlists, ads included, went through unprocessed. The most recently seen stream is kept.
+// (xBandaku/TwitchAdSolutions 5b3554f.) Runs the shipped pruneStreamInfos in every file with one.
+function pruneKeepsNewest() {
+    console.log('--- stream cleanup keeps the stream last watched ---');
+    const FILES = [VAFT[0], VAFT[1]].concat(VSN);
+    const MIN = 60000, NOW = 100 * 60 * MIN;
+    const run = (file, streams) => {
+        const prune = extractFunction(file, 'pruneStreamInfos');
+        // video-swap-new keeps a stream's variant URLs in a Map, vaft in a plain object.
+        const asMap = prune.includes('Urls.forEach');
+        const StreamInfos = {}, StreamInfosByUrl = {};
+        for (const [name, seenAgo] of streams) {
+            const url = 'https://x.invalid/' + name + '.m3u8';
+            const urls = asMap ? new Map([[url, {}]]) : { [url]: {} };
+            StreamInfos[name] = { ChannelName: name, LastSeenAt: seenAgo === null ? 0 : NOW - seenAgo, Urls: urls };
+            StreamInfosByUrl[url] = StreamInfos[name];
+        }
+        const realNow = Date.now;
+        Date.now = () => NOW;
+        try {
+            new Function('StreamInfos', 'StreamInfosByUrl', 'StreamInfoMaxAgeMs', prune + '\npruneStreamInfos();')(
+                StreamInfos, StreamInfosByUrl, 30 * MIN);
+        } finally { Date.now = realNow; }
+        return { kept: Object.keys(StreamInfos).sort(), urls: Object.keys(StreamInfosByUrl).sort() };
+    };
+    for (const file of FILES) {
+        check(file + ': a stream paused 40 minutes keeps its registration', () => {
+            const r = run(file, [['paused', 40 * MIN]]);
+            assert.deepStrictEqual(r.kept, ['paused']);
+            assert.deepStrictEqual(r.urls, ['https://x.invalid/paused.m3u8'], 'its playlist mapping was dropped');
+        });
+        check(file + ': older idle channels still expire, only the newest is kept', () => {
+            const r = run(file, [['left', 50 * MIN], ['paused', 40 * MIN], ['fresh', 1 * MIN]]);
+            assert.deepStrictEqual(r.kept, ['fresh'], 'kept ' + r.kept.join(','));
+            assert.deepStrictEqual(r.urls, ['https://x.invalid/fresh.m3u8']);
+            const r2 = run(file, [['left', 50 * MIN], ['paused', 40 * MIN]]);
+            assert.deepStrictEqual(r2.kept, ['paused'], 'kept ' + r2.kept.join(','));
+        });
+        check(file + ': a stream with no last-seen time is still removed', () => {
+            assert.deepStrictEqual(run(file, [['unseen', null], ['paused', 40 * MIN]]).kept, ['paused']);
+        });
+    }
+}
+
 // video-swap-new's backup token request. #210 (2026-05-14) dropped gqlRequest's playerType parameter
 // as unused while the body still read it, so every backup token request threw a ReferenceError and
 // video-swap-new found no backup for six months. The blob checks did not catch it: they cover calls
@@ -6560,6 +6606,7 @@ asyncChecks.then(() => {
     liveResumeMarker();
     liveMarkerBreakEnd();
     workerInjectionQuoting();
+    pruneKeepsNewest();
     vsnBackupToken();
     stripFetchHook();
     braveFixMatching();

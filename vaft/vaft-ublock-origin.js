@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 154;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 155;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -138,9 +138,21 @@ twitch-videoad.js text/javascript
     }
     function pruneStreamInfos() {
         const now = Date.now();
+        // Never the most recently seen stream. A paused player stops polling, so LastSeenAt stops
+        // moving; after 30 minutes paused this deleted the registration of the stream still on
+        // screen, and on resume Twitch can keep fetching the same variant without a new master,
+        // so its playlists -- ads included -- went through unprocessed. Older channels still
+        // expire. (xBandaku/TwitchAdSolutions 5b3554f.)
+        let newest = null;
+        for (const channelName in StreamInfos) {
+            const candidate = StreamInfos[channelName];
+            if (candidate && candidate.LastSeenAt && (!newest || candidate.LastSeenAt >= newest.LastSeenAt)) {
+                newest = candidate;
+            }
+        }
         for (const channelName in StreamInfos) {
             const streamInfo = StreamInfos[channelName];
-            if (!streamInfo || !streamInfo.LastSeenAt || (now - streamInfo.LastSeenAt) > StreamInfoMaxAgeMs) {
+            if (!streamInfo || !streamInfo.LastSeenAt || (streamInfo !== newest && (now - streamInfo.LastSeenAt) > StreamInfoMaxAgeMs)) {
                 if (streamInfo && streamInfo.Urls) {
                     for (const url in streamInfo.Urls) {
                         delete StreamInfosByUrl[url];
