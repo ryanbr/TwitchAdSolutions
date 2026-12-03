@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.30
+// @version      715.0.31
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 745;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 746;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2260,10 +2260,25 @@
                     playerTypesToTry.unshift(streamInfo.PinnedBackupPlayerType);
                 }
             }
+            // Every backup type had ads on the last full search. Searching again on every poll
+            // fetches a fresh access token per type, and a fresh token is a new viewer session
+            // that Twitch can serve its own ad (a captured one opened on a 30s PREROLL), so a
+            // backup that is never kept never gets to finish its ad. Each search also holds the
+            // playlist for ~4s: a field log ran 22 searches in an 86s break and sat on a loading
+            // circle for 83s of it. So for 20s after such a search only the committed backup is
+            // fetched, on its cached token; if its ad ends it is taken as clean like any type.
+            // An expired token fails the fetch, which clears the cache and ends the hold.
+            const lastResortHoldMs = 20000;
+            const holdingLastResort = streamInfo.AllBackupsAdLadenAt > 0
+                && (Date.now() - streamInfo.AllBackupsAdLadenAt) < lastResortHoldMs
+                && !!streamInfo.LastCommittedBackupPlayerType
+                && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
+            // On a held poll the reorders below are discarded, so they are skipped: their log
+            // lines would describe a search order that is not used.
             // FastAutoplayFirstTry: prepend autoplay when prior break exhausted Source-tier.
             // Periodic re-probe every Nth consecutive fast-autoplay win — catches channel
             // recovery (Twitch reversing CSAI delivery).
-            if (FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
+            if (!holdingLastResort && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
                 const FastAutoplayReprobeInterval = 5;
                 const consecutive = streamInfo.FastAutoplayConsecutive || 0;
                 if (consecutive >= FastAutoplayReprobeInterval) {
@@ -2303,7 +2318,7 @@
             // get tried first instead of re-checking types we already know are contaminated.
             // LoggedBackupAdsByType is populated below at the "also has ads" log site and
             // cleared at end-of-break, so this is per-break adaptive.
-            if (streamInfo.LoggedBackupAdsByType && streamInfo.LoggedBackupAdsByType.size > 0) {
+            if (!holdingLastResort && streamInfo.LoggedBackupAdsByType && streamInfo.LoggedBackupAdsByType.size > 0) {
                 const clean = [];
                 const contam = [];
                 for (const t of playerTypesToTry) {
@@ -2335,19 +2350,6 @@
                     playerTypesToTry.unshift(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
-            // Every backup type had ads on the last full search. Searching again on every poll
-            // fetches a fresh access token per type, and a fresh token is a new viewer session
-            // that Twitch can serve its own ad (a captured one opened on a 30s PREROLL), so a
-            // backup that is never kept never gets to finish its ad. Each search also holds the
-            // playlist for ~4s: a field log ran 22 searches in an 86s break and sat on a loading
-            // circle for 83s of it. So for 20s after such a search only the committed backup is
-            // fetched, on its cached token; if its ad ends it is taken as clean like any type.
-            // An expired token fails the fetch, which clears the cache and ends the hold.
-            const lastResortHoldMs = 20000;
-            const holdingLastResort = streamInfo.AllBackupsAdLadenAt > 0
-                && (Date.now() - streamInfo.AllBackupsAdLadenAt) < lastResortHoldMs
-                && !!streamInfo.LastCommittedBackupPlayerType
-                && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
             if (holdingLastResort) {
                 playerTypesToTry.length = 0;
                 playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
