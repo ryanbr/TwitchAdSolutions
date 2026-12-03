@@ -90,6 +90,9 @@ Best case — no backup stream switch, no rebuffer gap. The main stream plays un
 | `No ad-free backup stream found` | All backup player types also have ads. Ads may show briefly |
 | `Ads will leak due to missing resolution info` | Stream resolution not found. Rare edge case |
 | `signifiers:` (empty after signifiers:) | Ad detection mismatch. Update to latest version |
+| `Ad detected — ... pod: 2 ad(s), 21s filled (1 of 2 marked so far, 15.2s)` | Twitch marks a pod's ads one at a time; the pod's full length (21s here) is known from the first one, so expect the break to run at least that long |
+| `CSAI ad request ... with NO break detected — vaft never saw this ad` | A client-side ad was requested for the player with no stream break seen. These play outside the playlist, so vaft cannot block them |
+| `CSAI page ad DIRECTORY_BANNER ... outside the player, not a stream ad break` | A banner or browse-page video ad on the directory/following pages (`OUTSTREAM_BROWSE_PAGE_VIDEO` too). Not a stream ad and not something vaft missed |
 
 ### Player issues
 

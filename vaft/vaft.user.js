@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.62
+// @version      68.5.63
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 148;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 149;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -267,11 +267,18 @@
         // itself is visible. Rate-limited because a pod is a burst of requests and each arm only
         // needs to extend the trailing window; placed before the log dedupe below, since the
         // first request of a break is exactly the one that must arm.
-        if (CapturePlaylists && Date.now() - csaiCaptureArmedAt > 5000) {
+        // A page ad (banner, browse-page video) is not a stream break, so it neither arms the
+        // capture nor claims vaft missed an ad.
+        const pageAd = csaiType.startsWith('page ad ');
+        if (!pageAd && CapturePlaylists && Date.now() - csaiCaptureArmedAt > 5000) {
             csaiCaptureArmedAt = Date.now();
             postTwitchWorkerMessage('ArmCapture');
         }
         if (n !== 1 && n % 10 !== 0) { return; }
+        if (pageAd) {
+            console.log('[AD DEBUG] CSAI ' + csaiType + ' (' + transport + ') — a banner or browse-page ad outside the player, not a stream ad break | ' + (c.inBreak + c.noBreak) + ' of this format so far');
+            return;
+        }
         const chan = playerBufferState.channelName ? ' on ' + playerBufferState.channelName : '';
         console.log('[AD DEBUG] CSAI ad request (' + transport + ') — type: ' + csaiType + chan
             + (inBreak ? ' during a detected break' : ' with NO break detected — vaft never saw this ad')
@@ -313,6 +320,20 @@
             const parsed = new URL(raw, document.location.href);
             return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
         } catch { return ''; }
+    }
+    // Which kind of CSAI request this is. bp= alone is not enough: on the directory and following
+    // pages Twitch requests banner and browse-page video ads from the same host
+    // (afmt=DIRECTORY_BANNER, afmt=OUTSTREAM_BROWSE_PAGE_VIDEO), and those carry bp=midroll too.
+    // So every directory visit was logged as a midroll "vaft never saw", and it armed the playlist
+    // capture, which put page-load polls into a capture of a break 35 minutes later. They are page
+    // ads outside the player, told apart by format. No capture shows a player request's afmt, so
+    // this excludes the known page formats rather than requiring a player one.
+    function csaiAdType(csaiUrl) {
+        const afmt = (/[?&]afmt=([A-Za-z0-9_]+)/.exec(csaiUrl) || [])[1] || '';
+        if (/BANNER|OUTSTREAM/i.test(afmt)) {
+            return 'page ad ' + afmt;
+        }
+        return csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
     }
     let csaiCaptureArmedAt = 0;// Rate limit for the CSAI capture arm (see countCsaiRequest)
     let vodAdBlockCount = 0;
@@ -2002,9 +2023,14 @@
                 // A media-playlist window can still carry the previous break's stitched-ad
                 // DATERANGE — likely on back-to-back breaks — and summing that into an
                 // unqualified total would overstate exactly the way podLength * 30 did.
+                // Twitch marks a pod's ads one at a time, but the first one already carries the
+                // whole pod's filled length (POD-FILLED-DURATION, read as podSeconds), so while ads
+                // are still unmarked the line leads with that rather than the marked ads alone.
                 const podInfo = declaredAds > 0
-                    ? ' ad(s), ' + declaredSec.toFixed(1) + 's declared'
-                        + (declaredAds !== podLength ? ' (' + declaredAds + ' marked in window)' : '')
+                    ? (declared.podSeconds > 0 && declaredAds < podLength
+                        ? ' ad(s), ' + declared.podSeconds + 's filled (' + declaredAds + ' of ' + podLength + ' marked so far, ' + declaredSec.toFixed(1) + 's)'
+                        : ' ad(s), ' + declaredSec.toFixed(1) + 's declared'
+                            + (declaredAds !== podLength ? ' (' + declaredAds + ' marked in window)' : ''))
                     : ' ad(s), no declared duration';
                 console.log('[AD DEBUG] Ad detected — type: ' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ', channel: ' + streamInfo.ChannelName + ', pod: ' + podLength + podInfo + ', signifiers: ' + getMatchedAdSignifiers(textStr).join(', '));
                 postMessage({
@@ -4369,7 +4395,7 @@
                 }
                 const csaiUrl = csaiAdRequestUrl(requestUrl);
                 if (csaiUrl) {
-                    const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
+                    const csaiType = csaiAdType(csaiUrl);
                     countCsaiRequest(csaiType, 'fetch');
                 }
             }
@@ -4664,7 +4690,7 @@
     XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
         const csaiUrl = csaiAdRequestUrl(url);
         if (csaiUrl) {
-            const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
+            const csaiType = csaiAdType(csaiUrl);
             countCsaiRequest(csaiType, 'xhr');
         }
         // Also after the counter. `arguments` is unlinked from the named params under 'use strict',

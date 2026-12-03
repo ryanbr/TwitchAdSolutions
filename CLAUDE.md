@@ -50,7 +50,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.62/148, video-swap-new 1.104/72, strip 1.14/31, twitch-brave-fix 1.3.4. Testing: vaft 715.0.19/734, video-swap-new -/637. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.63/149, video-swap-new 1.104/72, strip 1.14/31, twitch-brave-fix 1.3.4. Testing: vaft 715.0.20/735, video-swap-new -/637. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -192,6 +192,8 @@ Keep comments clear of the literal token `${fn.toString()}`: the blob-evaluation
 **The ad host is matched on the parsed hostname, never as a substring** (v68.5.46, ported from `rrro0orrr/TwitchAdSolutions`). `csaiAdRequestUrl(url)` returns the normalised URL when the request goes to `edge.ads.twitch.tv` or a subdomain, and `''` otherwise; the CSAI counters in all seven scripts that have one go through it. Before that they tested `url.includes('edge.ads.twitch.tv')`, so `https://example.com/t?r=edge.ads.twitch.tv` counted as a client-side ad request — in vaft that printed `vaft never saw this ad` about a stranger's URL *and* armed the playlist capture. `shouldBlockVodAdRequest` in the same file had always parsed the host for the blocking decision; only the counter beside it was guessing, which is the same loose-match class the GQL section below describes.
 
 It returns the URL rather than a boolean on purpose: the `bp=midroll`/`bp=preroll` type test then runs on a string even when the caller passed a `Request` or a `URL`, which is what let the XHR hooks drop their `typeof url === 'string'` gate — an XHR opened with a `URL` object was a real CSAI request that went uncounted. Normalisation uses `instanceof URL`/`instanceof Request`, matching the fetch hook's own idiom rather than duck-typing `.url`, so a test must construct a real `Request`; a `{ url }` stand-in passes in Node and would still miss in a browser.
+
+**`bp=` is not enough to call a request a midroll** (v68.5.63). Browse-page ads on the directory and following pages (`afmt=DIRECTORY_BANNER`, `afmt=OUTSTREAM_BROWSE_PAGE_VIDEO`) come from the same host with `bp=midroll`. `csaiAdType()` classifies them as `page ad <format>`, and `countCsaiRequest` neither arms the capture for them nor logs them as a missed ad. Only known page formats are excluded, because no capture shows a real player request's `afmt`; if one is ever captured, tighten this to require it.
 
 `CsaiAdHost` is the first entry of `VodAdRequestHosts`, so there is one pattern for the host rather than two, and the VOD lookalike-domain test now guards the counter too.
 
