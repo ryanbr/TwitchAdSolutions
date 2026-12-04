@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.78
+// @version      68.5.79
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 164;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 165;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -114,6 +114,7 @@
         scope.PreferLowQualityBackup = true;// Hybrid safety net for SSAI-heavy breaks: sticky escape hatch (fires after ~8s stuck in all-stripped state) + autoplay (360p) as last-resort backup when all Source types are ad-laden. Default on; set twitchAdSolutions_preferLowQualityBackup=false to disable.
         scope.FastAutoplayFirstTry = true;// When the prior break committed autoplay-via-escape-hatch, prepend autoplay (360p) to position 0 of playerTypesToTry on the next break — autoplay wins on first probe (~340ms) instead of cycling through 4 Source types (~1.5-2s). Auto-resets when a Source-tier type wins (channel recovered), so quality returns to full automatically if Twitch ever brings back non-ad-laden Source backups. Default on as of v67.1.0 — field data (project_all_channels_csai_only_marked) confirms every observed channel exhausts Source-tier on every break. Opt-out via localStorage twitchAdSolutions_fastAutoplayFirstTry=false.
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
+        scope.EarlyAdRelease = false;// Opt-in (twitchAdSolutions_earlyAdRelease=true): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup) — observed correlation in field + TTV-AB maintainer hypothesis. Spoof-accepted (no GQL rejection) does NOT prove not-fingerprinted; Twitch can 200-OK while using the beacon pattern as silent detection input. Opt in by setting twitchAdSolutions_disableAdSpoofing=false to re-enable the GQL ad-tracking beacons (video_ad_impression, video_ad_quartile_complete x 4, video_ad_pod_complete).
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
@@ -228,6 +229,7 @@
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
             LoggedEarlyReloadSkipThisBreak: false,
+            EarlyReleasedSources: new Set(),// EarlyAdRelease: playlists ('main' or a backup type) released this break; a released one stays released
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
@@ -505,6 +507,8 @@
                     ${getDeclaredAdWindow.toString()}
                     ${getLiveMarkerAdOver.toString()}
                     ${getHeldAdSegmentUrls.toString()}
+                    ${earlyReleasePlaylist.toString()}
+                    ${applyEarlyAdRelease.toString()}
                     ${reportUnmarkedAdSegments.toString()}
                     ${getPlaylistEdgeMs.toString()}
                     ${redactPlaylistForCapture.toString()}
@@ -530,6 +534,7 @@
                     BackupSwapFirst = ${BackupSwapFirst};
                     DisableAdSpoofing = ${DisableAdSpoofing};
                     LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};
+                    EarlyAdRelease = ${EarlyAdRelease};
                     CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};
                     GQLDeviceID = ${GQLDeviceID ? JSON.stringify(GQLDeviceID) : null};
@@ -662,6 +667,18 @@
                         }
                     } else if (e.data.key == 'PauseResumePlayer') {
                         doTwitchPlayerTask(true, false);
+                    } else if (e.data.key == 'EarlyAdRelease') {
+                        // Did the player keep playing after the held ad block was dropped? Opt-in only.
+                        const ev = getPlayerVideoElement();
+                        const t0 = ev ? ev.currentTime : NaN;
+                        const reloadAt0 = playerBufferState.lastReloadAt;
+                        setTimeout(() => {
+                            const v = getPlayerVideoElement();
+                            if (!v) { console.log('[AD DEBUG] Early release outcome: no player video element after 3s'); return; }
+                            // A reload inside the window resets the playhead, so the difference would measure the reload, not the release.
+                            if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
+                            console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused);
+                        }, 3000);// before the end-of-break reload, ~3 polls after the first release
                     } else if (e.data.key == 'ReloadPlayer') {
                         doTwitchPlayerTask(false, true, e.data.kind);
                     } else if (e.data.key == 'CapturePlaylist') {
@@ -1143,6 +1160,68 @@
             }
         }
         return urls;
+    }
+    // EarlyAdRelease (opt-in, twitchAdSolutions_earlyAdRelease=true): release a held ad block the
+    // way Twitch does a few polls later. After the last ad Twitch keeps MEDIA-SEQUENCE frozen with the
+    // ad block at the front of the window while live content queues behind it, then drops the block
+    // in one step. This drops every segment before the trailing live run once `minLive` live
+    // segments follow an ad segment, and raises MEDIA-SEQUENCE by the number dropped, so each kept
+    // segment keeps the number it already has (checked against Twitch's own post-release playlists
+    // on every committed fixture). Returns null when there is no held block to drop. Serialized into
+    // the worker blob.
+    function earlyReleasePlaylist(textStr, minLive) {
+        if (typeof textStr !== 'string' || textStr.indexOf('#EXTINF') === -1) { return null; }
+        const lines = textStr.split('\n');
+        const segs = [];
+        let blockStart = -1;
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME') || (l.startsWith('#EXT-X-DISCONTINUITY') && !l.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE'))) {
+                if (blockStart === -1) { blockStart = i; }
+            } else if (l.startsWith('#EXTINF')) {
+                segs.push({ start: blockStart === -1 ? i : blockStart, live: l.includes(',live') });
+                blockStart = -1;
+            }
+        }
+        let firstTrailingLive = segs.length;
+        while (firstTrailingLive > 0 && segs[firstTrailingLive - 1].live) { firstTrailingLive--; }
+        const trailingLive = segs.length - firstTrailingLive;
+        if (firstTrailingLive === 0 || trailingLive < minLive) { return null; }
+        const seqMatch = textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
+        if (!seqMatch) { return null; }
+        const dropped = firstTrailingLive;
+        const keepFrom = segs[firstTrailingLive].start;
+        const firstSegLine = segs[0].start;
+        const out = [];
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (i < firstSegLine) {
+                if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { out.push('#EXT-X-MEDIA-SEQUENCE:' + (Number(seqMatch[1]) + dropped)); continue; }
+                if (l.startsWith('#EXT-X-START:')) { continue; }
+                if (l.startsWith('#EXT-X-DATERANGE') && /CLASS="twitch-(stitched-ad|ad-quartile|maf-ad)"/.test(l)) { continue; }
+                if (l.startsWith('#EXT-X-DATERANGE') && l.includes('CLASS="twitch-stream-source"') && !l.includes('STREAM-SOURCE="live"')) { continue; }
+                out.push(l);
+            } else if (i < keepFrom) {
+                if (l.startsWith('#EXT-X-DATERANGE') && l.includes('STREAM-SOURCE="live"')) { out.push(l); }
+            } else {
+                if (l.startsWith('#EXT-X-DISCONTINUITY') || l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE')) { continue; }
+                out.push(l);
+            }
+        }
+        return { text: out.join('\n'), dropped: dropped, trailingLive: trailingLive, fromSeq: Number(seqMatch[1]), toSeq: Number(seqMatch[1]) + dropped };
+    }
+    function applyEarlyAdRelease(textStr, streamInfo, source) {
+        const gate = (getDeclaredAdWindow(textStr).liveResumeMs || 0) > 0;
+        if (!gate && !streamInfo.EarlyReleasedSources.has(source)) { return textStr; }
+        const rel = earlyReleasePlaylist(textStr, 2);
+        if (!rel) { return textStr; }
+        for (const u of getHeldAdSegmentUrls(textStr)) { AdSegmentCache.set(u, Date.now()); }
+        if (!streamInfo.EarlyReleasedSources.has(source)) {
+            streamInfo.EarlyReleasedSources.add(source);
+            console.log('[AD DEBUG] Early release (EarlyAdRelease): dropped ' + rel.dropped + ' held segment(s) from the ' + (source === 'main' ? 'main' : source + ' backup') + ' playlist, ' + rel.trailingLive + ' live segment(s) now first; MEDIA-SEQUENCE ' + rel.fromSeq + ' -> ' + rel.toSeq);
+            postMessage({ key: 'EarlyAdRelease', source: source });
+        }
+        return rel.text;
     }
     // Log-only canary for a renamed ad marker. Detection rests on the stitched-ad DATERANGE alone,
     // so if Twitch renamed it, ads would play with nothing logged: the first-poll tag check has run
@@ -2019,7 +2098,7 @@
         // keeps those leftovers from opening a second break after it ends; a genuinely new ad
         // clears the live marker (see getLiveMarkerAdOver) and is detected as usual.
         if (rawAdTags && LiveMarkerBreakEnd && SimulatedAdsDepth === 0) {
-            const adOver = getLiveMarkerAdOver(textStr, 4);
+            const adOver = getLiveMarkerAdOver(textStr, EarlyAdRelease ? 2 : 4);
             if (adOver.over) {
                 haveAdTags = false;
                 // The held ad segments are still in the playlist the player now gets. Nothing was
@@ -2082,6 +2161,7 @@
                 streamInfo.LastCommittedBackupPlayerType = null;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
+                streamInfo.EarlyReleasedSources.clear();
                 streamInfo.FreezeStartedAt = 0;
                 streamInfo.CsaiOnlyThisBreak = false;// Reset sticky CSAI flag for new break
                 // Twitch declares the real length on the stitched-ad DATERANGE
@@ -2723,6 +2803,9 @@
             // TODO: Improve hevc stripping. It should always strip when there is a codec mismatch (both ways)
             const stripEnhanced = isEnhanced && streamInfo.ModifiedM3U8;
             if (IsAdStrippingEnabled || stripEnhanced) {
+                if (EarlyAdRelease && backupM3u8 && textStr === backupM3u8 && backupPlayerType) {
+                    textStr = applyEarlyAdRelease(textStr, streamInfo, backupPlayerType);
+                }
                 textStr = stripAdSegments(textStr, stripEnhanced, streamInfo);
             } else if (!backupM3u8) {
                 console.log('[AD DEBUG] Ad stripping disabled and no backup — ads WILL show');
@@ -2766,6 +2849,9 @@
                 postMessage({ key: 'ReloadPlayer', kind: 'early' });
             }
         } else if (streamInfo.IsShowingAd) {
+            // EarlyAdRelease: every poll of the break served from here, not only the marker-carrying
+            // ones, so a released main playlist stays released when the marker leaves first.
+            if (EarlyAdRelease) { textStr = applyEarlyAdRelease(textStr, streamInfo, 'main'); }
             // Mark first candidate-end timestamp on the first clean poll seen this break,
             // so the slow-path max-wait gate below can fire even if subsequent polls bounce
             // back to ad-marked. The bounce-tolerant haveAdTags reset keeps this alive
@@ -2918,6 +3004,7 @@
                 streamInfo.LoggedContamReorderThisBreak = false;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
+                streamInfo.EarlyReleasedSources.clear();
                 streamInfo.LoggedCodecMismatchThisBreak = false;
                 streamInfo.LoggedCodecUnknownThisBreak = false;
                 streamInfo.CleanPlaylistCount = 0;
@@ -4828,6 +4915,13 @@
             console.log('[AD DEBUG] LiveMarkerBreakEnd DISABLED via localStorage — a break ends after its held ad markers age out (~15 polls), not ~3 polls after Twitch marks the playlist live again');
         } else if (lsLiveMarkerBreakEnd !== null && lsLiveMarkerBreakEnd !== 'true') {
             console.log('[AD DEBUG] twitchAdSolutions_liveMarkerBreakEnd is set to ' + JSON.stringify(lsLiveMarkerBreakEnd) + ' — stays ON; set it to the exact string false to turn it off');
+        }
+        const lsEarlyAdRelease = localStorage.getItem('twitchAdSolutions_earlyAdRelease');
+        if (lsEarlyAdRelease === 'true') {
+            EarlyAdRelease = true;
+            console.log('[AD DEBUG] EarlyAdRelease ENABLED via localStorage — a held ad block is dropped from the served playlist once Twitch marks it live and 2 live segments follow');
+        } else if (lsEarlyAdRelease !== null && lsEarlyAdRelease !== 'false') {
+            console.log('[AD DEBUG] twitchAdSolutions_earlyAdRelease is set to ' + JSON.stringify(lsEarlyAdRelease) + ' — ignored; set it to the exact string true to turn it on');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {
