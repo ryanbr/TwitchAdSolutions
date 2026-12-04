@@ -5745,9 +5745,9 @@ function earlyAdRelease() {
             assert.strictEqual(applyEarlyAdRelease(t, { EarlyReleasedSources: new Set() }, 'main'), t);
             assert.notStrictEqual(applyEarlyAdRelease(t, { EarlyReleasedSources: new Set(['main']) }, 'main'), t, 'a released source stays released');
         });
-        check(file + ': wiring -- off by default, injected, called on the backup before stripping and on every in-break clean poll', () => {
+        check(file + ': wiring -- on by default (68.5.81), injected, called on the backup before stripping and on every in-break clean poll', () => {
             const src = read(file);
-            assert.ok(src.includes('scope.EarlyAdRelease = false;'), 'default must be off');
+            assert.ok(src.includes('scope.EarlyAdRelease = true;'), 'default must be on');
             assert.ok(src.includes('EarlyAdRelease = ${EarlyAdRelease};'), 'not injected into the worker');
             assert.ok(src.includes('${earlyReleasePlaylist.toString()}') && src.includes('${applyEarlyAdRelease.toString()}'), 'not serialized into the blob');
             const fn = extractFunction(file, 'processM3U8');
@@ -5761,17 +5761,17 @@ function earlyAdRelease() {
             const body = blobBody(src), h = "e.data.key == 'EarlyAdRelease'";
             assert.ok(src.includes(h) && !body.includes(h) && src.indexOf(h) > src.indexOf(body) + body.length, 'the outcome handler must be on the main thread');
         });
-        check(file + ': the flag is on only for the exact string true, and says so', () => {
+        check(file + ': only the exact string false turns it off; the old true is silent; anything else is reported and stays on', () => {
             const src = read(file);
             const at = src.indexOf("const lsEarlyAdRelease = localStorage.getItem('twitchAdSolutions_earlyAdRelease');");
-            const ends = ['const lsEarlyReleaseMinLive', 'const lsDisableVodAdBlock'].map((k) => src.indexOf(k, at)).filter((i) => i > 0);
+            const ends = ['const lsEarlyReleaseMinLive', 'const lsEarlyReleaseSkipReload', 'const lsDisableVodAdBlock'].map((k) => src.indexOf(k, at)).filter((i) => i > 0);
             const block = src.slice(at, Math.min(...ends));
-            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = false;\n' + block + '\nreturn EarlyAdRelease;')(
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = true;\n' + block + '\nreturn EarlyAdRelease;')(
                 { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
-            assert.deepStrictEqual([run(null).on, run(null).logs.length], [false, 0]);
-            assert.deepStrictEqual([run('false').on, run('false').logs.length], [false, 0]);
-            assert.ok(run('true').on && /ENABLED/.test(run('true').logs[0]));
-            assert.ok(!run('yes').on && /ignored/.test(run('yes').logs[0]));
+            assert.deepStrictEqual([run(null).on, run(null).logs.length], [true, 0]);
+            assert.deepStrictEqual([run('true').on, run('true').logs.length], [true, 0]);
+            assert.ok(!run('false').on && /DISABLED/.test(run('false').logs[0]));
+            assert.ok(run('yes').on && /stays ON/.test(run('yes').logs[0]));
         });
     }
 }

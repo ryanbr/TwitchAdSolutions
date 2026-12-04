@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 751;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 752;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -110,7 +110,7 @@ twitch-videoad.js text/javascript
         scope.DisableReloadCap = false;// If true, buffer monitor reloads unlimited times (pre-v47 behavior, risk of cascade)
         scope.DriftCorrectionRate = 1.1;// Playback rate for catching up to live edge after reload (0 = disable drift correction)
         scope.EarlyReloadPollThreshold = 3;// Number of consecutive all-stripped polls before triggering early reload (each poll ~2s, so 3 = ~6s, 5 = ~10s, 10 = ~20s; 0 = disable)
-        scope.EarlyAdRelease = false;// Testing, opt-in (twitchAdSolutions_earlyAdRelease=true): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
+        scope.EarlyAdRelease = true;// Default on since v68.5.81 (opt out: twitchAdSolutions_earlyAdRelease=false): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
         scope.EarlyReleaseMinLive = 2;// Testing (twitchAdSolutions_earlyReleaseMinLive=1): live segments that must follow the held ad block before EarlyAdRelease drops it and LiveMarkerBreakEnd counts the poll clean. 1 ends a break ~2s sooner, with a 2s buffer to start on
         scope.EarlyReleaseSkipReload = false;// Testing, opt-in (twitchAdSolutions_earlyReleaseSkipReload=true): after a break whose main playlist was released, skip the end-of-break hard reload; the main thread reloads after all if playback has not resumed 4s later
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
@@ -4810,23 +4810,25 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] twitchAdSolutions_liveMarkerBreakEnd is set to ' + JSON.stringify(lsLiveMarkerBreakEnd) + ' — stays ON; set it to the exact string false to turn it off');
         }
         const lsEarlyAdRelease = localStorage.getItem('twitchAdSolutions_earlyAdRelease');
-        if (lsEarlyAdRelease === 'true') {
-            EarlyAdRelease = true;
-            console.log('[AD DEBUG] EarlyAdRelease ENABLED via localStorage (testing) — a held ad block is dropped from the served playlist once Twitch marks it live and 2 live segments follow');
-        } else if (lsEarlyAdRelease !== null && lsEarlyAdRelease !== 'false') {
-            console.log('[AD DEBUG] twitchAdSolutions_earlyAdRelease is set to ' + JSON.stringify(lsEarlyAdRelease) + ' — ignored; set it to the exact string true to turn it on');
+        // Default on since v68.5.81. Only the exact string 'false' turns it off; 'true' (the old
+        // opt-in) is accepted silently, and anything else is reported and leaves it on.
+        if (lsEarlyAdRelease === 'false') {
+            EarlyAdRelease = false;
+            console.log('[AD DEBUG] EarlyAdRelease DISABLED via localStorage (testing) — a held ad block stays in the served playlist until Twitch drops it (~30s after the ad), and a break waits for 4 live segments, not 2');
+        } else if (lsEarlyAdRelease !== null && lsEarlyAdRelease !== 'true') {
+            console.log('[AD DEBUG] twitchAdSolutions_earlyAdRelease is set to ' + JSON.stringify(lsEarlyAdRelease) + ' — stays ON; set it to the exact string false to turn it off');
         }
         const lsEarlyReleaseMinLive = localStorage.getItem('twitchAdSolutions_earlyReleaseMinLive');
         if (lsEarlyReleaseMinLive === '1') {
             EarlyReleaseMinLive = 1;
-            console.log('[AD DEBUG] EarlyReleaseMinLive = 1 via localStorage (testing) — the held ad block is released, and the break counted over, once 1 live segment follows it instead of 2' + (EarlyAdRelease ? '' : '; no effect until twitchAdSolutions_earlyAdRelease is true'));
+            console.log('[AD DEBUG] EarlyReleaseMinLive = 1 via localStorage (testing) — the held ad block is released, and the break counted over, once 1 live segment follows it instead of 2' + (EarlyAdRelease ? '' : '; no effect while twitchAdSolutions_earlyAdRelease is false'));
         } else if (lsEarlyReleaseMinLive !== null && lsEarlyReleaseMinLive !== '2') {
             console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseMinLive is set to ' + JSON.stringify(lsEarlyReleaseMinLive) + ' — ignored; use 1 or 2');
         }
         const lsEarlyReleaseSkipReload = localStorage.getItem('twitchAdSolutions_earlyReleaseSkipReload');
         if (lsEarlyReleaseSkipReload === 'true') {
             EarlyReleaseSkipReload = true;
-            console.log('[AD DEBUG] EarlyReleaseSkipReload ENABLED via localStorage (testing) — no end-of-break reload after a released main playlist, unless playback has not resumed 4s later' + (EarlyAdRelease ? '' : '; no effect until twitchAdSolutions_earlyAdRelease is true'));
+            console.log('[AD DEBUG] EarlyReleaseSkipReload ENABLED via localStorage (testing) — no end-of-break reload after a released main playlist, unless playback has not resumed 4s later' + (EarlyAdRelease ? '' : '; no effect while twitchAdSolutions_earlyAdRelease is false'));
         } else if (lsEarlyReleaseSkipReload !== null && lsEarlyReleaseSkipReload !== 'false') {
             console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseSkipReload is set to ' + JSON.stringify(lsEarlyReleaseSkipReload) + ' — ignored; set it to the exact string true to turn it on');
         }
