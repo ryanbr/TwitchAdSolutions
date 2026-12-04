@@ -4556,10 +4556,10 @@ function restoreOriginalMaster() {
         const end = lines.findIndex((l, i) => i > start && l === indent + '} else {');
         assert.ok(end > start, 'no-strip branch end not found');
         const body = lines.slice(start + 1, end).join('\n');
-        const run = new Function('streamInfo', 'postMessage', 'console', body);
-        return (si) => {
+        const run = new Function('streamInfo', 'postMessage', 'console', 'skipReloadAfterRelease', body);
+        return (si, skip) => {
             const posted = [], logged = [];
-            run(si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) });
+            run(si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) }, !!skip);
             return { posted, logged, si };
         };
     }
@@ -5478,6 +5478,172 @@ function adLadenStallReload() {
         });
     }
 }
+// Testing-only follow-ups to EarlyAdRelease: release after 1 live segment instead of 2
+// (EarlyReleaseMinLive), and skip the end-of-break reload after a released main playlist with a
+// main-thread check that reloads after all when playback has not resumed (EarlyReleaseSkipReload).
+function earlyReleaseExperiments() {
+    console.log('--- EarlyAdRelease experiments (testing): 1 live segment, no end-of-break reload ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const braceFrom = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced');
+    };
+    for (const file of VAFT.filter((f) => !TESTING.includes(f))) {
+        check(file + ': release has neither experiment', () => {
+            const src = read(file);
+            assert.ok(!src.includes('EarlyReleaseMinLive') && !src.includes('EarlyReleaseSkipReload'));
+        });
+    }
+    for (const file of TESTING) {
+        check(file + ': both are off by default, injected, and read from localStorage', () => {
+            const src = read(file);
+            assert.ok(src.includes('scope.EarlyReleaseMinLive = 2;') && src.includes('scope.EarlyReleaseSkipReload = false;'));
+            assert.ok(src.includes('EarlyReleaseMinLive = ${EarlyReleaseMinLive};') && src.includes('EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};'));
+        });
+        const parse = (minLive, skip) => {
+            const src = read(file);
+            const at = src.indexOf("const lsEarlyReleaseMinLive = localStorage.getItem('twitchAdSolutions_earlyReleaseMinLive');");
+            const block = src.slice(at, src.indexOf('const lsDisableVodAdBlock', at));
+            const logs = [];
+            const r = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseMinLive = 2, EarlyReleaseSkipReload = false;\n' + block + '\nreturn [EarlyReleaseMinLive, EarlyReleaseSkipReload];')(
+                { getItem: (k) => k.endsWith('MinLive') ? minLive : skip }, { log: (m) => logs.push(String(m)) });
+            return { r, logs };
+        };
+        check(file + ': minLive takes only 1 (2 is the default), skip only the exact string true, anything else is reported', () => {
+            assert.deepStrictEqual(parse(null, null), { r: [2, false], logs: [] });
+            assert.deepStrictEqual(parse('2', 'false').r, [2, false]);
+            assert.strictEqual(parse('2', 'false').logs.length, 0);
+            const on = parse('1', 'true');
+            assert.deepStrictEqual(on.r, [1, true]);
+            assert.ok(/EarlyReleaseMinLive = 1/.test(on.logs[0]) && /EarlyReleaseSkipReload ENABLED/.test(on.logs[1]));
+            const bad = parse('0', 'yes');
+            assert.deepStrictEqual(bad.r, [2, false]);
+            assert.ok(/ignored; use 1 or 2/.test(bad.logs[0]) && /ignored/.test(bad.logs[1]));
+        });
+        check(file + ': the skip is captured before EarlyReleasedSources is cleared, and needs a released main playlist', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const cap = fn.indexOf("const skipReloadAfterRelease = EarlyReleaseSkipReload && EarlyAdRelease && streamInfo.EarlyReleasedSources.has('main') && !streamInfo.IsUsingModifiedM3U8;");
+            const clear = fn.lastIndexOf('streamInfo.EarlyReleasedSources.clear();');
+            assert.ok(cap > 0 && clear > cap, 'must be read before the teardown clears it');
+            assert.ok(fn.indexOf('const shouldReload = streamInfo.IsUsingModifiedM3U8 || (ReloadPlayerAfterAd && hadStrippedSegments && !cycleRescuedCleanly && !reloadSkippedAfterRelease);') > 0,
+                'a ModifiedM3U8 reload must never be skipped');
+            const skipBranch = fn.indexOf('} else if (reloadSkippedAfterRelease) {');
+            assert.ok(skipBranch > fn.indexOf('if (shouldReload) {') && skipBranch < fn.indexOf("key: 'PauseResumePlayer'", skipBranch), 'the stripped branch must tell the main thread instead of pause/resume');
+        });
+        // The no-strip branch, run as shipped (same slicing as restoreOriginalMaster).
+        const noStrip = (si, skip) => {
+            const lines = read(file).split('\n');
+            const logAt = lines.findIndex((l) => l.includes("+ ' — clearing backup'"));
+            let start = logAt;
+            while (start > 0 && lines[start].trim() !== 'if (!hadStrippedSegments) {') { start--; }
+            const indent = lines[start].match(/^\s*/)[0];
+            const end = lines.findIndex((l, i) => i > start && l === indent + '} else {');
+            const posted = [], logged = [];
+            new Function('streamInfo', 'postMessage', 'console', 'skipReloadAfterRelease', lines.slice(start + 1, end).join('\n'))(
+                si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) }, skip);
+            return { posted, logged };
+        };
+        check(file + ': a no-strip break from a committed backup skips its reload, tells the main thread, and says so', () => {
+            const r = noStrip({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: 'autoplay', AdSegmentsSeenThisBreak: true }, true);
+            assert.deepStrictEqual(r.posted, [{ key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' }]);
+            assert.ok(r.logged.some((l) => l.includes('reload skipped (EarlyReleaseSkipReload)')) && !r.logged.some((l) => l.includes('reload follows')), r.logged.join('\n'));
+        });
+        check(file + ': without the skip the committed backup still gets its hard reload', () => {
+            const r = noStrip({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: 'autoplay', AdSegmentsSeenThisBreak: true }, false);
+            assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer', kind: 'early' }]);
+        });
+        // The main-thread check, run as shipped.
+        const check4s = (o) => {
+            const block = braceFrom(read(file), "if (e.data.key == 'EarlyReleaseReloadSkipped') {");
+            const v = { currentTime: 100, readyState: 4, paused: false, videoHeight: 1080 };
+            const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause };
+            const logs = [], reloads = [];
+            let timer = null, delay = 0;
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', block)(
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a));
+            Object.assign(v, o.after || {});
+            if (o.otherReload) { state.lastReloadAt = 6; }
+            timer();
+            return { logs: logs.join('\n'), reloads, delay };
+        };
+        check(file + ': playback moving 4s later keeps the skip, and logs the height', () => {
+            const r = check4s({ after: { currentTime: 104 } });
+            assert.strictEqual(r.delay, 4000);
+            assert.deepStrictEqual(r.reloads, []);
+            assert.ok(r.logs.includes('advanced 4.0s in 4s') && r.logs.includes('1080p') && r.logs.includes('autoplay, 360p'), r.logs);
+        });
+        check(file + ': a stalled player gets the hard reload after all', () => {
+            for (const after of [{ currentTime: 100.5 }, { currentTime: 104, readyState: 2 }, { currentTime: 104, paused: true }]) {
+                const r = check4s({ after });
+                assert.deepStrictEqual(r.reloads, [[false, true, 'early']], JSON.stringify(after));
+                assert.ok(r.logs.includes('reloading after all'));
+            }
+        });
+        check(file + ': a user pause is left alone, and so is a player something else reloaded', () => {
+            assert.deepStrictEqual(check4s({ userPause: true, after: { paused: true } }).reloads, []);
+            const r = check4s({ otherReload: true, after: { currentTime: 100 } });
+            assert.deepStrictEqual(r.reloads, []);
+            assert.ok(r.logs.includes('reloaded by something else'));
+        });
+        // Replays each captured break through the shipped release: applyEarlyAdRelease until the break
+        // ends 2 polls after the first release, then the shipped carry-over block on every poll after.
+        check(file + ': after the break a released main playlist stays released until Twitch releases it', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const carry = braceFrom(fn, 'if (streamInfo.EarlyReleaseCarryOver && !haveAdTags && !streamInfo.IsShowingAd) {');
+            const helpers = ['getDeclaredAdWindow', 'getHeldAdSegmentUrls', 'earlyReleasePlaylist', 'applyEarlyAdRelease'].map((n) => extractFunction(file, n)).join('\n');
+            const env = new Function('postMessage', 'console', 'AdSegmentCache', 'EarlyReleaseMinLive', helpers
+                + '\nreturn { applyEarlyAdRelease, carry: (streamInfo, haveAdTags, textStr) => { ' + carry + ' return textStr; } };')(() => {}, { log: () => {} }, new Map(), 2);
+            const seqOf = (t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
+            const fs = require('fs'), path = require('path');
+            let carried = 0, ended = 0;
+            for (const name of fs.readdirSync(path.join(__dirname, 'fixtures')).filter((n) => n.endsWith('.json'))) {
+                const polls = mainSessionPolls(require('./fixtures/' + name).mediaPolls);
+                const si = { EarlyReleasedSources: new Set(), EarlyReleaseCarryOver: false, IsShowingAd: true };
+                let releasedAt = -1, prev = -1, prevRaw = -1;
+                polls.forEach((p, i) => {
+                    let out;
+                    if (si.IsShowingAd) {
+                        out = env.applyEarlyAdRelease(p, si, 'main');
+                        if (releasedAt < 0 && si.EarlyReleasedSources.has('main')) { releasedAt = i; }
+                        if (releasedAt >= 0 && i === releasedAt + 2) {// the teardown, as shipped: capture, then clear
+                            si.EarlyReleaseCarryOver = si.EarlyReleasedSources.has('main');
+                            si.EarlyReleasedSources.clear(); si.IsShowingAd = false;
+                        }
+                    } else {
+                        out = env.carry(si, false, p);
+                        if (out !== p) { carried++; }
+                        assert.ok(!/,(DCM|Amazon)\|/.test(out), name + ' poll ' + i + ': ad segment served after the break');
+                    }
+                    if (prev >= 0 && seqOf(p) >= prevRaw) { assert.ok(seqOf(out) >= prev, name + ' poll ' + i + ': MEDIA-SEQUENCE ' + prev + ' -> ' + seqOf(out)); }
+                    prev = seqOf(out); prevRaw = seqOf(p);
+                });
+                if (releasedAt >= 0 && !si.EarlyReleaseCarryOver) { ended++; }
+            }
+            // Floors, so this cannot pass by carrying nothing: several fixtures run past Twitch's own release.
+            assert.ok(carried >= 40 && ended >= 4, 'carried ' + carried + ' polls, ended on ' + ended + ' fixtures');
+        });
+        check(file + ': carry-over is set at teardown before the clear, and reset when a break starts', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const set = fn.indexOf("streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');");
+            assert.ok(set > 0 && fn.indexOf('streamInfo.EarlyReleasedSources.clear();', set) === fn.lastIndexOf('streamInfo.EarlyReleasedSources.clear();'), 'set just before the teardown clear');
+            const start = fn.indexOf('streamInfo.EarlyReleasedSources.clear();');
+            assert.ok(start < set && fn.slice(start, start + 120).includes('streamInfo.EarlyReleaseCarryOver = false;'), 'reset at break start');
+            assert.ok(/EarlyReleaseCarryOver: false,/.test(extractFunction(file, 'createStreamInfo')), 'declared in createStreamInfo');
+        });
+        check(file + ': the check is on the main thread', () => {
+            const src = read(file), h = "e.data.key == 'EarlyReleaseReloadSkipped'";
+            const body = blobBody(src);
+            assert.ok(src.includes(h) && !body.includes(h) && src.indexOf(h) > src.indexOf(body) + body.length);
+        });
+    }
+}
+
 function earlyAdRelease() {
     console.log('--- EarlyAdRelease (opt-in): dropping the held ad block early ---');
     const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
@@ -5489,15 +5655,18 @@ function earlyAdRelease() {
     };
     const fs = require('fs'), path = require('path');
     const fixtures = fs.readdirSync(path.join(__dirname, 'fixtures')).filter((n) => n.endsWith('.json'));
-    const scope = (file, posted, logs) => new Function('postMessage', 'console', 'AdSegmentCache',
+    const scope = (file, posted, logs, minLive) => new Function('postMessage', 'console', 'AdSegmentCache', 'EarlyReleaseMinLive',
         extractFunction(file, 'getDeclaredAdWindow') + '\n' + extractFunction(file, 'getHeldAdSegmentUrls') + '\n'
         + extractFunction(file, 'earlyReleasePlaylist') + '\n' + extractFunction(file, 'applyEarlyAdRelease')
         + '\nreturn { earlyReleasePlaylist, applyEarlyAdRelease };')(
-        (m) => posted.push(m), { log: (m) => logs.push(String(m)) }, new Map());
+        (m) => posted.push(m), { log: (m) => logs.push(String(m)) }, new Map(), minLive || 2);
     check('EarlyAdRelease: the helpers are identical in all four vaft files (opt-in in release since 68.5.79)', () => {
+        // The testing pair reads its release threshold from EarlyReleaseMinLive; release keeps the 2.
+        const asRelease = (f, n) => TESTING.includes(f) ? extractFunction(f, n).split('EarlyReleaseMinLive').join('2') : extractFunction(f, n);
         for (const n of ['earlyReleasePlaylist', 'applyEarlyAdRelease']) {
-            for (const f of VAFT) { assert.strictEqual(extractFunction(f, n), extractFunction(TESTING[0], n), f + ': ' + n); }
+            for (const f of VAFT) { assert.strictEqual(asRelease(f, n), asRelease(TESTING[0], n), f + ': ' + n); }
         }
+        for (const f of TESTING) { assert.ok(extractFunction(f, 'applyEarlyAdRelease').includes('earlyReleasePlaylist(textStr, EarlyReleaseMinLive)'), f); }
     });
     for (const file of VAFT) {
         check(file + ': early release keeps every live segment on the number Twitch gives it after its own release', () => {
@@ -5508,8 +5677,8 @@ function earlyAdRelease() {
                 const lastMarked = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
                 const truth = new Map();
                 if (lastMarked >= 0) { for (const p of polls.slice(lastMarked + 1)) { for (const [u, v] of segMap(p)) { truth.set(u, v.seq); } } }
-                for (const p of polls) {
-                    const r = earlyReleasePlaylist(p, 2);
+                for (const p of polls) for (const minLive of [2, 1]) {
+                    const r = earlyReleasePlaylist(p, minLive);
                     if (!r) { continue; }
                     released++;
                     for (const [u, v] of segMap(r.text)) {
@@ -5522,7 +5691,7 @@ function earlyAdRelease() {
                 }
             }
             // A floor, so the check cannot pass by releasing nothing: 8 fixtures reach the live marker.
-            assert.ok(released >= 100 && checked >= 600, 'released ' + released + ' polls, checked ' + checked + ' segments');
+            assert.ok(released >= 200 && checked >= 1200, 'released ' + released + ' polls, checked ' + checked + ' segments');
         });
         check(file + ': nothing to release on a clean poll, an all-ad poll, or ad at the edge', () => {
             const { earlyReleasePlaylist } = scope(file, [], []);
@@ -5573,7 +5742,7 @@ function earlyAdRelease() {
             const branch = fn.indexOf('} else if (streamInfo.IsShowingAd) {');
             const m = fn.indexOf("textStr = applyEarlyAdRelease(textStr, streamInfo, 'main');");
             assert.ok(branch > 0 && m > branch && m < fn.indexOf('if (!streamInfo.PendingAdEndAt)', branch), 'main release must open the in-break clean branch');
-            assert.ok(fn.includes('getLiveMarkerAdOver(textStr, EarlyAdRelease ? 2 : 4)'), 'the clean-poll threshold must follow the flag');
+            assert.ok(fn.includes('getLiveMarkerAdOver(textStr, EarlyAdRelease ? ' + (TESTING.includes(file) ? 'EarlyReleaseMinLive' : '2') + ' : 4)'), 'the clean-poll threshold must follow the flag');
             assert.strictEqual((src.match(/streamInfo\.EarlyReleasedSources\.clear\(\);/g) || []).length, 2, 'cleared at break start and teardown');
             const body = blobBody(src), h = "e.data.key == 'EarlyAdRelease'";
             assert.ok(src.includes(h) && !body.includes(h) && src.indexOf(h) > src.indexOf(body) + body.length, 'the outcome handler must be on the main thread');
@@ -5581,7 +5750,8 @@ function earlyAdRelease() {
         check(file + ': the flag is on only for the exact string true, and says so', () => {
             const src = read(file);
             const at = src.indexOf("const lsEarlyAdRelease = localStorage.getItem('twitchAdSolutions_earlyAdRelease');");
-            const block = src.slice(at, src.indexOf("const lsDisableVodAdBlock", at));
+            const ends = ['const lsEarlyReleaseMinLive', 'const lsDisableVodAdBlock'].map((k) => src.indexOf(k, at)).filter((i) => i > 0);
+            const block = src.slice(at, Math.min(...ends));
             const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = false;\n' + block + '\nreturn EarlyAdRelease;')(
                 { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
             assert.deepStrictEqual([run(null).on, run(null).logs.length], [false, 0]);
@@ -7462,6 +7632,7 @@ asyncChecks.then(() => {
     bannerWriteGuard();
     lastResortHold();
     earlyAdRelease();
+    earlyReleaseExperiments();
     adLadenStallReload();
     stripBannerReconnect();
     pruneKeepsNewest();
