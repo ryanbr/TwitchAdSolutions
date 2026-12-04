@@ -1,6 +1,10 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.78 — no player reload mid-ad when every backup has ads.** Since 68.5.74, when every backup stream type has ads vaft holds one backup and skips its early reload, because a reload is a new viewer session that Twitch can give its own ad. But a second reload path, the loading-circle check on the page side, did not know about the hold: in a field log (2026-12-04, 15.2s ad) vaft logged `Early reload skipped ... holding the backup instead` and then hard-reloaded 3s later anyway. A loading circle is expected while every stream has ads (the blanked ad has no picture), so that reload could not help. The worker now tells the page when it is holding, and the loading-circle reload skips while it is, logged once per break. The end-of-break reload is unchanged. Tested by running the shipped check in all four vaft files with the hold on (no reload, one log line) and off (reload as before); mutation-checked.
+- **vaft-testing 715.0.35 — the in-ad freeze reload honours the same hold, and the early-release outcome line no longer misreads a reload.** The testing-only freeze reload is skipped the same way. The `Early release outcome` line, printed 3s after an early release, now says `not measured` when a player reload lands in those 3 seconds; in the field log two breaks printed `-383.5s` and `-13.0s`, which measured the end-of-break reload, not the release. The break where it was measured cleanly showed the player jumping +22.9s straight to live content.
+
+### Fixed
 - **vaft 68.5.77 — no false "probing autoplay first" line when a hold on autoplay runs out.** A field log (68.5.76, page opened during a 2-ad midroll, every backup type with ads) printed `Fast-autoplay first-try ... probing autoplay first` each time the 20s hold on the autoplay backup ran out. That search tries the held backup last, so autoplay was actually tried last and the line was false. The fast-autoplay step now skips that one search. Log only: the order tried is the same as before. Tested on the shipped blocks in all four vaft files (no line when autoplay was held, still the line when another type was); mutation-checked.
 
 ### Added

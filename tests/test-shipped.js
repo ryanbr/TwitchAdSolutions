@@ -5397,6 +5397,87 @@ function lastResortHold() {
 // follow the held ad block, the block is dropped from the served playlist and MEDIA-SEQUENCE raised
 // by the number dropped -- the step Twitch itself takes ~30s later. Run on the shipped functions
 // against every committed fixture, and checked against Twitch's own post-release playlists.
+function adLadenStallReload() {
+    console.log('--- stall reloads respect the all-ad backup hold ---');
+    const braceFrom = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    for (const file of VAFT) {
+        // The main-thread loading-circle check, run as shipped on a stalled player.
+        const runLoadingCircle = (allBackupsAdLaden) => {
+            const block = braceFrom(read(file), '        if (isActivelyStrippingAds && playerForMonitoringBuffering) {');
+            let now = 1000000;
+            const FakeDate = { now: () => now };
+            const video = { ended: false, paused: true, readyState: 2, networkState: 2 };
+            const state = { userPauseIntent: false, hasHadData: true, lastReloadAt: 0, lastAdStallReloadAt: 0, adStallStartAt: 0, allBackupsAdLaden: allBackupsAdLaden, loggedAdLadenStallSkip: false };
+            const reloads = [], logs = [];
+            const tick = new Function('Date', 'isActivelyStrippingAds', 'playerForMonitoringBuffering', 'playerBufferState', 'isOfflineNow', 'logOfflineSkip', 'doTwitchPlayerTask', 'console', block);
+            const pm = { player: { getHTMLVideoElement: () => video } };
+            for (let i = 0; i < 4; i++) {
+                tick(FakeDate, true, pm, state, () => false, () => {}, (...a) => reloads.push(a), { log: (m) => logs.push(m) });
+                now += 2000;
+            }
+            return { reloads, logs };
+        };
+        check(file + ': a loading circle while every backup type has ads does not reload, and says so once', () => {
+            const r = runLoadingCircle(true);
+            assert.strictEqual(r.reloads.length, 0);
+            assert.strictEqual(r.logs.filter((m) => m.includes('not reloading: every backup type had ads')).length, 1);
+        });
+        check(file + ': without the hold the loading-circle reload still fires (hard)', () => {
+            const r = runLoadingCircle(false);
+            assert.deepStrictEqual(r.reloads, [[false, true, 'early']]);
+        });
+        check(file + ': the worker reports the hold on its banner and the main thread reads it', () => {
+            const src = read(file);
+            assert.ok(extractFunction(file, 'processM3U8').includes('allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0'));
+            const handler = src.indexOf('playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);');
+            assert.ok(handler > 0 && src.indexOf('playerBufferState.allBackupsAdLaden = !!(', handler + 1) === -1, 'set exactly once');
+            // In the worker-class listener (main thread), not inside the blob literal.
+            assert.ok(handler > src.indexOf("if (e.data.key == 'UpdateAdBlockBanner') {"));
+            assert.ok(/const playerBufferState = \{[\s\S]*?allBackupsAdLaden: false,[\s\S]*?\};/.test(src), 'declared on playerBufferState');
+        });
+    }
+    for (const file of VAFT.filter((f) => f.includes('testing'))) {
+        check(file + ': the in-ad freeze reload is suppressed while every backup type has ads', () => {
+            const src = read(file);
+            const esc = braceFrom(src, '                    if (frozenMs > 10000) {');
+            const hold = esc.indexOf('if (playerBufferState.allBackupsAdLaden) {');
+            const reload = esc.indexOf('} else if (cooldownOk && !recentReload) {');
+            assert.ok(hold > 0 && reload > hold, 'hold branch precedes the reload branch');
+            assert.ok(!esc.slice(hold, reload).includes('doTwitchPlayerTask'));
+        });
+        // The early-release outcome check, run as shipped with and without a reload in its window.
+        const runOutcome = (reloadInWindow) => {
+            const block = braceFrom(read(file), "if (e.data.key == 'EarlyAdRelease') {");
+            const v = { currentTime: 100, readyState: 4, paused: false };
+            const state = { lastReloadAt: 5 };
+            const logs = [];
+            let timer = null;
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', block)(
+                { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) });
+            v.currentTime = reloadInWindow ? 87 : 103;
+            if (reloadInWindow) { state.lastReloadAt = 6; }
+            timer();
+            return logs.join('\n');
+        };
+        check(file + ': the early-release outcome is not reported as a playhead move when a reload intervened', () => {
+            const out = runOutcome(true);
+            assert.ok(out.includes('not measured'), out);
+            assert.ok(!out.includes('advanced'), out);
+        });
+        check(file + ': without a reload the outcome reports the playhead move', () => {
+            assert.ok(runOutcome(false).includes('advanced 3.0s in 3s'));
+        });
+    }
+}
 function earlyAdRelease() {
     console.log('--- EarlyAdRelease (testing): dropping the held ad block early ---');
     const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
@@ -7382,6 +7463,7 @@ asyncChecks.then(() => {
     bannerWriteGuard();
     lastResortHold();
     earlyAdRelease();
+    adLadenStallReload();
     stripBannerReconnect();
     pruneKeepsNewest();
     vsnBackupToken();
