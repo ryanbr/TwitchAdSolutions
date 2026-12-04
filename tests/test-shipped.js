@@ -5479,7 +5479,7 @@ function adLadenStallReload() {
     }
 }
 function earlyAdRelease() {
-    console.log('--- EarlyAdRelease (testing): dropping the held ad block early ---');
+    console.log('--- EarlyAdRelease (opt-in): dropping the held ad block early ---');
     const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
     const seqOf = (t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
     const segMap = (t) => {
@@ -5494,13 +5494,12 @@ function earlyAdRelease() {
         + extractFunction(file, 'earlyReleasePlaylist') + '\n' + extractFunction(file, 'applyEarlyAdRelease')
         + '\nreturn { earlyReleasePlaylist, applyEarlyAdRelease };')(
         (m) => posted.push(m), { log: (m) => logs.push(String(m)) }, new Map());
-    check('EarlyAdRelease: the helpers are identical in both testing files and absent from the release pair', () => {
+    check('EarlyAdRelease: the helpers are identical in all four vaft files (opt-in in release since 68.5.79)', () => {
         for (const n of ['earlyReleasePlaylist', 'applyEarlyAdRelease']) {
-            assert.strictEqual(extractFunction(TESTING[0], n), extractFunction(TESTING[1], n), n);
-            for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) { assert.ok(!read(f).includes(n), f + ' carries ' + n); }
+            for (const f of VAFT) { assert.strictEqual(extractFunction(f, n), extractFunction(TESTING[0], n), f + ': ' + n); }
         }
     });
-    for (const file of TESTING) {
+    for (const file of VAFT) {
         check(file + ': early release keeps every live segment on the number Twitch gives it after its own release', () => {
             const { earlyReleasePlaylist } = scope(file, [], []);
             let checked = 0, released = 0;
@@ -5570,7 +5569,7 @@ function earlyAdRelease() {
             assert.ok(src.includes('${earlyReleasePlaylist.toString()}') && src.includes('${applyEarlyAdRelease.toString()}'), 'not serialized into the blob');
             const fn = extractFunction(file, 'processM3U8');
             const b = fn.indexOf('textStr = applyEarlyAdRelease(textStr, streamInfo, backupPlayerType);');
-            assert.ok(b > 0 && b < fn.indexOf('textStr = stripAdSegments(textStr, stripEnhanced, streamInfo, isEnhanced);', b), 'backup release must precede the strip');
+            assert.ok(b > 0 && b < fn.indexOf('textStr = stripAdSegments(textStr, stripEnhanced, streamInfo', b), 'backup release must precede the strip');
             const branch = fn.indexOf('} else if (streamInfo.IsShowingAd) {');
             const m = fn.indexOf("textStr = applyEarlyAdRelease(textStr, streamInfo, 'main');");
             assert.ok(branch > 0 && m > branch && m < fn.indexOf('if (!streamInfo.PendingAdEndAt)', branch), 'main release must open the in-break clean branch');
