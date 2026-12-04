@@ -5495,12 +5495,25 @@ function earlyReleaseExperiments() {
         throw new Error('unbalanced');
     };
     for (const file of VAFT.filter((f) => !TESTING.includes(f))) {
-        check(file + ': release has neither experiment', () => {
+        check(file + ': release has the reload skip (68.5.80) but not the 1-segment release', () => {
             const src = read(file);
-            assert.ok(!src.includes('EarlyReleaseMinLive') && !src.includes('EarlyReleaseSkipReload'));
+            assert.ok(!src.includes('EarlyReleaseMinLive'));
+            assert.ok(src.includes('scope.EarlyReleaseSkipReload = false;') && src.includes('EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};'));
+        });
+        check(file + ': the reload skip is on only for the exact string true, and says so', () => {
+            const src = read(file);
+            const at = src.indexOf("const lsEarlyReleaseSkipReload = localStorage.getItem('twitchAdSolutions_earlyReleaseSkipReload');");
+            const block = src.slice(at, src.indexOf('const lsDisableVodAdBlock', at));
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseSkipReload = false;\n' + block + '\nreturn EarlyReleaseSkipReload;')(
+                { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
+            assert.deepStrictEqual([run(null).on, run(null).logs.length], [false, 0]);
+            assert.deepStrictEqual([run('false').on, run('false').logs.length], [false, 0]);
+            assert.ok(run('true').on && /ENABLED/.test(run('true').logs[0]));
+            assert.ok(!run('yes').on && /ignored/.test(run('yes').logs[0]));
         });
     }
-    for (const file of TESTING) {
+    for (const file of VAFT) {
+      if (TESTING.includes(file)) {
         check(file + ': both are off by default, injected, and read from localStorage', () => {
             const src = read(file);
             assert.ok(src.includes('scope.EarlyReleaseMinLive = 2;') && src.includes('scope.EarlyReleaseSkipReload = false;'));
@@ -5526,6 +5539,7 @@ function earlyReleaseExperiments() {
             assert.deepStrictEqual(bad.r, [2, false]);
             assert.ok(/ignored; use 1 or 2/.test(bad.logs[0]) && /ignored/.test(bad.logs[1]));
         });
+      }
         check(file + ': the skip is captured before EarlyReleasedSources is cleared, and needs a released main playlist', () => {
             const fn = extractFunction(file, 'processM3U8');
             const cap = fn.indexOf("const skipReloadAfterRelease = EarlyReleaseSkipReload && EarlyAdRelease && streamInfo.EarlyReleasedSources.has('main') && !streamInfo.IsUsingModifiedM3U8;");
