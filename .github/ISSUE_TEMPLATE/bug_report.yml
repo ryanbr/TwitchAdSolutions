@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: Script version
-      description: "Open the browser console (F12) — the script logs it at load, e.g. `[AD DEBUG] TwitchAdSolutions vaft v86 loading`. Otherwise check your userscript manager or uBlock filter list."
+      description: "Open the browser console (F12) — the script logs it at load, e.g. `[AD DEBUG] TwitchAdSolutions vaft v86 loading`. Otherwise check your userscript manager, or the url in uBlock Origin's `userResourcesLocation` setting."
       placeholder: "e.g. vaft v86 (68.5.0)"
     validations:
       required: true

@@ -6936,6 +6936,23 @@ function uboResourceParse() {
             });
             assert.deepStrictEqual(bad, []);
         });
+        // Issue #331: these files are resources for `userResourcesLocation`, but users add them
+        // under Filter lists too, and uBO then reads every line as a filter. A line with a space
+        // is rejected, which covers almost all code and comments; a bare `//` is not, and it
+        // becomes a network filter matching every https URL (`//*` in uBO's logger), breaking
+        // every site. One landed in v68.5.19 as a comment paragraph break. Forbid any line that
+        // would parse as a filter on all sites: a catch-all pattern, or a cosmetic or scriptlet
+        // separator, which applies on all sites when nothing precedes it.
+        check('ublock parse: ' + f + ' has no line uBO would read as an all-sites filter', () => {
+            const catchAll = new Set(['//', '/', '*', '|', '||', '^', '://', '/*', '*/', 'http:', 'https:', 'http://', 'https://']);
+            const bad = [];
+            read(f).split('\n').forEach((line, i) => {
+                if (i === 0) { return; }
+                const t = line.trim();
+                if (catchAll.has(t) || /#[@$?%]?#|#@[$?%]#/.test(t)) { bad.push((i + 1) + ': ' + t.slice(0, 90)); }
+            });
+            assert.deepStrictEqual(bad, []);
+        });
     }
 }
 
