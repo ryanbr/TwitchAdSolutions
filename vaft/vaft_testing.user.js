@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.34
+// @version      715.0.35
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 749;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 750;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -617,6 +617,9 @@
                     if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
                         updateAdblockBanner(e.data);
+                        // Every backup type had ads this break, so the worker holds one (AllBackupsAdLadenAt). The stall reloads below read this: a reload opens a fresh session with its own ad.
+                        playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);
+                        if (!e.data.hasAds) { playerBufferState.loggedAdLadenStallSkip = false; }
                         // Track backup stream switches (start and end of ad break)
                         if (e.data.hasAds !== !!playerBufferState.inAdBreak) {
                             playerBufferState.lastBackupSwitchAt = Date.now();
@@ -642,9 +645,12 @@
                         // Testing: did the player keep playing after the held ad block was dropped?
                         const ev = getPlayerVideoElement();
                         const t0 = ev ? ev.currentTime : NaN;
+                        const reloadAt0 = playerBufferState.lastReloadAt;
                         setTimeout(() => {
                             const v = getPlayerVideoElement();
                             if (!v) { console.log('[AD DEBUG] Early release outcome: no player video element after 3s'); return; }
+                            // A reload inside the window resets the playhead, so the difference would measure the reload, not the release.
+                            if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
                             console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused);
                         }, 3000);// before the end-of-break reload, ~3 polls after the first release
                     } else if (e.data.key == 'ReloadPlayer') {
@@ -2993,7 +2999,8 @@
             hasAds: streamInfo.IsShowingAd,
             isStrippingAdSegments: streamInfo.IsStrippingAdSegments,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments,
-            activeBackupPlayerType: streamInfo.ActiveBackupPlayerType
+            activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
+            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0
         });
         return textStr;
     }
@@ -3161,6 +3168,8 @@
         numSame: 0,
         fixAttempts: 0,
         lastFixTime: 0,
+        allBackupsAdLaden: false,// worker is holding an ad-laden backup: every type had ads this break
+        loggedAdLadenStallSkip: false,
         isLive: true
     };
     // play() hands back a promise whose rejection tells apart the browser refusing the call
@@ -3506,7 +3515,12 @@
                     const cooldownOk = !playerBufferState.lastAdFreezeReloadAt || (fnow - playerBufferState.lastAdFreezeReloadAt) > freezeReloadCooldown;
                     const recentReload = playerBufferState.lastReloadAt && (fnow - playerBufferState.lastReloadAt) < freezeReloadCooldown;
                     if (frozenMs > 10000) {
-                        if (cooldownOk && !recentReload) {
+                        if (playerBufferState.allBackupsAdLaden) {
+                            if (!playerBufferState.adFreezeSuppressLogged) {
+                                playerBufferState.adFreezeSuppressLogged = true;
+                                console.log('[AD DEBUG] In-ad frozen-playhead frozen ' + (frozenMs / 1000).toFixed(1) + 's but reload SUPPRESSED (every backup type had ads, so a new session would too) — relying on end-of-break reload');
+                            }
+                        } else if (cooldownOk && !recentReload) {
                             console.log('[AD DEBUG] In-ad frozen-playhead escalation — playhead ' + fct.toFixed(1) + 's frozen ' + (frozenMs / 1000).toFixed(1) + 's during ad break (readyState ' + (fv.readyState ?? '?') + ', buffered ranges ' + (fv.buffered ? fv.buffered.length : '?') + ' [length 1 = video contiguous, gap-seek blind], gap-seek did not recover) — hard reload');
                             playerBufferState.lastAdFreezeReloadAt = fnow;
                             playerBufferState.adFreezeStartAt = 0;
@@ -3667,6 +3681,13 @@
                             // adStallStartAt deliberately left set, so the reload fires on the first
                             // tick after the connection returns rather than restarting the 3s window.
                             logOfflineSkip('loading-circle reload during the ad break');
+                        } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000 && playerBufferState.allBackupsAdLaden) {
+                            // Expected while every backup type has ads: nothing ad-free exists and the blanked ad segments carry no frames.
+                            // The worker skips its early reload for the same reason; the end-of-break reload still runs.
+                            if (!playerBufferState.loggedAdLadenStallSkip) {
+                                playerBufferState.loggedAdLadenStallSkip = true;
+                                console.log('[AD DEBUG] Loading circle during ad break — not reloading: every backup type had ads, so a new session would too');
+                            }
                         } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000) {
                             console.log('[AD DEBUG] Loading circle detected during ad break (' + ((Date.now() - playerBufferState.adStallStartAt) / 1000).toFixed(1) + 's stall, readyState=' + video.readyState + ') — early reload');
                             playerBufferState.lastAdStallReloadAt = Date.now();

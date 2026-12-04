@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 163;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 164;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -591,6 +591,9 @@ twitch-videoad.js text/javascript
                     if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
                         updateAdblockBanner(e.data);
+                        // Every backup type had ads this break, so the worker holds one (AllBackupsAdLadenAt). The stall reloads below read this: a reload opens a fresh session with its own ad.
+                        playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);
+                        if (!e.data.hasAds) { playerBufferState.loggedAdLadenStallSkip = false; }
                         // Track backup stream switches (start and end of ad break)
                         if (e.data.hasAds !== !!playerBufferState.inAdBreak) {
                             playerBufferState.lastBackupSwitchAt = Date.now();
@@ -2849,7 +2852,8 @@ twitch-videoad.js text/javascript
             hasAds: streamInfo.IsShowingAd,
             isStrippingAdSegments: streamInfo.IsStrippingAdSegments,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments,
-            activeBackupPlayerType: streamInfo.ActiveBackupPlayerType
+            activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
+            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0
         });
         return textStr;
     }
@@ -3030,6 +3034,8 @@ twitch-videoad.js text/javascript
         userPauseIntent: false,
         loggedPauseIntent: false,
         weJustPaused: 0,
+        allBackupsAdLaden: false,// worker is holding an ad-laden backup: every type had ads this break
+        loggedAdLadenStallSkip: false,
         inAdBreak: false,
         vaftEverUnmuted: false
     };
@@ -3419,6 +3425,13 @@ twitch-videoad.js text/javascript
                             // adStallStartAt deliberately left set, so the reload fires on the first
                             // tick after the connection returns rather than restarting the 3s window.
                             logOfflineSkip('loading-circle reload during the ad break');
+                        } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000 && playerBufferState.allBackupsAdLaden) {
+                            // Expected while every backup type has ads: nothing ad-free exists and the blanked ad segments carry no frames.
+                            // The worker skips its early reload for the same reason; the end-of-break reload still runs.
+                            if (!playerBufferState.loggedAdLadenStallSkip) {
+                                playerBufferState.loggedAdLadenStallSkip = true;
+                                console.log('[AD DEBUG] Loading circle during ad break — not reloading: every backup type had ads, so a new session would too');
+                            }
                         } else if ((Date.now() - playerBufferState.adStallStartAt) > 3000) {
                             console.log('[AD DEBUG] Loading circle detected during ad break (' + ((Date.now() - playerBufferState.adStallStartAt) / 1000).toFixed(1) + 's stall, readyState=' + video.readyState + ') — early reload');
                             playerBufferState.lastAdStallReloadAt = Date.now();
