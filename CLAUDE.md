@@ -41,6 +41,8 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 **uBlock ends a resource at the first blank line.** Everything after it is dropped silently, so the scriptlet that runs is a fragment that does not parse, and acorn cannot see it because it is handed the whole file. uBO also drops lines starting with `#` or `// ` at column 0. That is harmless for comments, but it breaks code, for example a template-literal line starting `#EXT`. `twitch-brave-fix-ublock-origin.js` shipped with seven blank lines and was stored as its first 24 lines. `tests/test-shipped.js` (`uboResourceParse`) runs every uBlock file through a mirror of uBO's `resourcesFromString` and fails on either. So never leave a blank line in a uBlock file, including inside an object literal or between functions. PR #276's author also reported uBO treating `*/ â€¦ /*` as a comment. The unknown-marker regex `[^:\n]*/gi` carried that `*/` in seven files, safe only while no `/*` followed it. It is spelled `[^:\n]{0,}/gi` now, which is the identical quantifier and matches the same 164 real playlists identically. A test fails on any `*/` in a uBlock file that does not close a `/*` opened on the same line, and on any line that leaves a `/*` open, so a comment like `tests/fixtures/*.json` fails CI rather than breaking the script.
 
+**Never a line uBO would read as a filter for every site, either** (#331). Users add these files under Filter lists as well as `userResourcesLocation`, and a filter list reads each line as a filter: anything containing a space is rejected, but a comment line holding only `//` is a network filter matching every https URL. Twelve such paragraph-break lines (the first from v68.5.19) broke Google, YouTube and Reddit for a user with the vaft file in Filter lists â†’ Custom. They were removed from all seven script files in 68.5.82 (the userscripts too, since helpers must stay byte-identical across the vaft files). `uboResourceParse` fails on a bare `//`, `/`, `*`, `|`, `^`, `://` or similar catch-all, and on any cosmetic or scriptlet separator (`##`, `#@#`, `#$#`, `#?#`). To separate comment paragraphs, use a line with text, not an empty `//`.
+
 ## Naming Differences
 
 | | vaft | video-swap-new | strip |
@@ -52,7 +54,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.81/167, video-swap-new 1.111/79, strip 1.19/36, twitch-brave-fix 1.3.4. Testing: vaft 715.0.37/752, video-swap-new -/644. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.82/168, video-swap-new 1.112/80, strip 1.19/36, twitch-brave-fix 1.3.4. Testing: vaft 715.0.38/753, video-swap-new -/645. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 

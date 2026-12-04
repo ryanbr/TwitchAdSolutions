@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 79;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 80;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1796,14 +1796,12 @@ twitch-videoad.js text/javascript
     // silently takes the wrong branch: the tab-focus handler resumed user-paused videos, the
     // hidden-tab poll backoff never engaged, and in the testing scripts the whole background-resume
     // guard (#255) became unreachable. One reader for all of them, so that cannot drift apart.
-    //
     // The native getter is read from Document.prototype, which an instance-level override cannot
     // shadow, whatever load order we got. document.__lookupGetter__('hidden') is deliberately NOT
     // the primary: it walks from the instance upwards, so it returns the override itself unless it
     // was captured before that override was installed — against a third-party extension, a coin
     // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
     // applied, so the robustness has to be ours.
-    //
     // Main scope only — never reference this from a function serialized into the worker blob.
     function isDocumentHidden() {
         if (isDocumentHidden.read === undefined) {

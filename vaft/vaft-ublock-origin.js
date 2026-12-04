@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 167;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 168;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -691,7 +691,6 @@ twitch-videoad.js text/javascript
                 // One crash also fires several error events — the per-worker `crashed` flag
                 // collapses the burst, and is cleared again if the worker turns out to be fine, so
                 // a single benign error cannot disable detection for the rest of the page load.
-                //
                 // So: record it, then WATCH. Two independent liveness signals, either of which
                 // means "leave the stream alone": the worker is still polling m3u8s
                 // (lastWorkerPollAt, maintained from its banner messages), or the playhead is
@@ -1000,7 +999,6 @@ twitch-videoad.js text/javascript
     // base. Twitch gives START-DATE and DURATION per stitched ad, so the ad's real end is known
     // rather than guessed — the v68.5.33 log stopped inventing podLength * 30 using this, and the
     // end timestamp makes the post-ad tail measurable.
-    //
     // [,:]DURATION= on purpose: it keeps HLS's own PLANNED-DURATION= out, where the preceding
     // character is '-'.
     // Serialized into the worker blob — no outer-scope references.
@@ -1052,7 +1050,6 @@ twitch-videoad.js text/javascript
                     // five on a real midroll, so the tail was measured against a fifth of the
                     // pod. Confirmed on both captures (POD-LENGTH 1 / FILLED 30s, POD-LENGTH 5
                     // / FILLED 150s) and against a field log whose 3-ad pod ran 88.0s.
-                    //
                     // This is NOT the podLength * 30 that v68.5.33 removed: that 30 was ours,
                     // this is Twitch's own number. Requires POD-POSITION=0, because the pod's
                     // start is that ad's START-DATE and deriving it from a later position would
@@ -1697,7 +1694,6 @@ twitch-videoad.js text/javascript
         // Retention is keyed on the BREAK, not on page load. The first version capped the first
         // 40 polls from load — about 80 seconds of clean pre-break playlist — so a midroll
         // arriving minutes later was never captured, which is the one case the flag exists for.
-        //
         // Instead: hold the last few clean polls in a ring, flush them when a break starts, post
         // every ad-laden poll, and keep posting for a few polls afterwards so the break's end and
         // the clean transition are in the capture too. Nothing is posted while idle, so the
@@ -2120,7 +2116,6 @@ twitch-videoad.js text/javascript
             // discloses each ad's DATERANGE as that ad STARTS, so a multi-ad pod surfaces them
             // one at a time and the end has to be refreshed or a pod's tail is measured against
             // its first ad alone.
-            //
             // Confirmed on a 40-minute capture of channel pikabooirl, where a 3-ad pod disclosed
             // two of them and the timestamps chain exactly:
             //   pos=0 START-DATE=00:51:45.371 DURATION=30.235  (ends 00:52:15.606)
@@ -3354,7 +3349,6 @@ twitch-videoad.js text/javascript
                         // forever. That means playbackRate 1.1 for up to 30s at a time on a tab
                         // nobody is watching — audible for the many people who leave a stream
                         // playing in the background.
-                        //
                         // Deliberately a visibility gate rather than subtracting elapsed time
                         // (which is how xBandaku/TwitchAdSolutions fixed the same symptom): the
                         // comment above records that state.position already jumps ~60s per ~12s
@@ -4273,13 +4267,11 @@ twitch-videoad.js text/javascript
                         // cover that: it runs before the replacement element exists. This check
                         // re-resolves from the DOM, so it finds whatever element is actually
                         // mounted now, FFZ's or Twitch's.
-                        //
                         // Nothing else recovers this. The monitor's stall branch requires
                         // !player.isPaused(), so a paused player drops out of it entirely rather
                         // than being caught late, and the loading-circle check only runs while
                         // actively stripping. Not FFZ-specific: any cause of a paused element
                         // after our reload is picked up.
-                        //
                         // userPauseIntent is the correct guard here, as the sibling unmute above
                         // uses it: weJustPaused is armed across the reload, so the MSE-teardown
                         // pause Twitch dispatches during setSrc does not read as the user's.
@@ -4488,14 +4480,12 @@ twitch-videoad.js text/javascript
     // silently takes the wrong branch: the tab-focus handler resumed user-paused videos, the
     // hidden-tab poll backoff never engaged, and in the testing scripts the whole background-resume
     // guard (#255) became unreachable. One reader for all of them, so that cannot drift apart.
-    //
     // The native getter is read from Document.prototype, which an instance-level override cannot
     // shadow, whatever load order we got. document.__lookupGetter__('hidden') is deliberately NOT
     // the primary: it walks from the instance upwards, so it returns the override itself unless it
     // was captured before that override was installed — against a third-party extension, a coin
     // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
     // applied, so the robustness has to be ours.
-    //
     // Main scope only — never reference this from a function serialized into the worker blob.
     function isDocumentHidden() {
         if (isDocumentHidden.read === undefined) {
@@ -4554,12 +4544,10 @@ twitch-videoad.js text/javascript
             }
             // sawHidden is the evidence that licenses a resume: only if we actually saw this tab
             // go hidden WHILE PLAYING can the pause be attributed to Twitch rather than the user.
-            //
             // userPauseIntent is deliberately NOT consulted. Twitch's own ad pause fires a pause
             // event we did not cause, which is exactly what sets that flag, so honouring it here
             // would block the resume this handler exists for. It is cleared instead, as the
             // testing pair already does, on the strength of the sawHidden evidence.
-            //
             // No never-played escape hatch here. v68.5.25 let a confirmed-empty `played` range
             // stand in for sawHidden, to keep background-tab autoplay working on a tab that
             // loaded hidden and so never produced a transition to observe. That premise — "a
