@@ -1,6 +1,15 @@
 ## Unreleased
 
 ### Added
+- **vaft-testing 715.0.36 — two follow-ups to early release, both opt-in.** With early release on (68.5.79), a 15s ad's break now ends about 2 polls after Twitch's live marker, and the end-of-break player reload lands right after the release and overwrites it (field log 2026-12-04: `not measured`). Nothing can shorten the ad itself: the live video for those seconds was never published, so there is nothing to skip to. Two smaller savings remain, now testable:
+  - `localStorage.setItem('twitchAdSolutions_earlyReleaseMinLive', '1')` releases the held ad block once 1 live segment follows it instead of 2, ending the break ~2s sooner. The player then starts on a single 2s segment; whether it plays straight through is what this tests.
+  - `localStorage.setItem('twitchAdSolutions_earlyReleaseSkipReload', 'true')` skips the end-of-break reload after a break whose main playlist was released. 4s later vaft checks that the video is playing (playhead moved, not paused, enough data) and reloads after all if not; the log line includes the video height, since on the 360p fallback the reload was also what restored full quality.
+
+  Skipping the reload needed one more change: Twitch keeps the finished ad block in the main playlist for ~15 polls after the break ends, and vaft released it only during the break, so the first playlist after it went back to a lower segment number (15853 to 15845 in the field capture) under a player that had already passed it. The end-of-break reload had always hidden this. The release now carries on after the break until Twitch drops the block itself.
+
+  Both need `twitchAdSolutions_earlyAdRelease` set to `true`. Tested on the shipped code: the release numbering at 1 segment on every captured break, the setting parsers, the no-strip branch with and without the skip, and the main-thread check for playing, stalled, user-paused and already-reloaded players; mutation-checked.
+
+### Added
 - **vaft 68.5.79 — opt-in early release of the held ad block (`twitchAdSolutions_earlyAdRelease`).** Ported from the testing script (715.0.34), off by default. After an ad, Twitch marks the stream live again but keeps the finished ad at the front of the playlist for another ~30s, and while every backup has ads that is a loading circle. With `localStorage.setItem('twitchAdSolutions_earlyAdRelease', 'true')`, once Twitch's live marker is in and 2 live segments follow, vaft drops the held block itself and numbers the rest exactly as Twitch later does. In the first field breaks the player jumped straight to live content (+22.9s and +18.2s in 3s, still playing), several seconds before the break would otherwise end. It cannot shorten the ad itself. It logs `Early release (EarlyAdRelease)` once per break and, 3s later, whether the playhead advanced (or `not measured` if a reload landed in between). Any value other than the exact string `true` is reported and ignored. Tested on the shipped code in all four vaft files against every captured break (no renumbered segment, `MEDIA-SEQUENCE` never going back, no ad segment left) plus the wiring and the setting; mutation-checked.
 
 ### Fixed

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 750;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 751;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -111,6 +111,8 @@ twitch-videoad.js text/javascript
         scope.DriftCorrectionRate = 1.1;// Playback rate for catching up to live edge after reload (0 = disable drift correction)
         scope.EarlyReloadPollThreshold = 3;// Number of consecutive all-stripped polls before triggering early reload (each poll ~2s, so 3 = ~6s, 5 = ~10s, 10 = ~20s; 0 = disable)
         scope.EarlyAdRelease = false;// Testing, opt-in (twitchAdSolutions_earlyAdRelease=true): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
+        scope.EarlyReleaseMinLive = 2;// Testing (twitchAdSolutions_earlyReleaseMinLive=1): live segments that must follow the held ad block before EarlyAdRelease drops it and LiveMarkerBreakEnd counts the poll clean. 1 ends a break ~2s sooner, with a 2s buffer to start on
+        scope.EarlyReleaseSkipReload = false;// Testing, opt-in (twitchAdSolutions_earlyReleaseSkipReload=true): after a break whose main playlist was released, skip the end-of-break hard reload; the main thread reloads after all if playback has not resumed 4s later
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF: spoof beacons' always-100%-watched + audible + visible pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI on more tiers). Opt-in by setting twitchAdSolutions_disableAdSpoofing=false to fire the GQL ad-tracking beacons (notifyAdComplete). Was default ON through v68.2.0.
         scope.PinBackupPlayerType = true;// Remember which backup player type worked and try it first on next ad break
@@ -190,6 +192,7 @@ twitch-videoad.js text/javascript
             AllBackupsAdLadenAt: 0,
             LoggedEarlyReloadSkipThisBreak: false,
             EarlyReleasedSources: new Set(),// EarlyAdRelease: playlists ('main' or a backup type) released this break; a released one stays released
+            EarlyReleaseCarryOver: false,// EarlyAdRelease: the main playlist was released this break, so keep releasing it after the break until Twitch drops the held block itself
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
@@ -486,6 +489,8 @@ twitch-videoad.js text/javascript
                     DisableAdSpoofing = ${DisableAdSpoofing};
                     LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};
                     EarlyAdRelease = ${EarlyAdRelease};
+                    EarlyReleaseMinLive = ${EarlyReleaseMinLive};
+                    EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};
                     CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};
                     GQLDeviceID = ${GQLDeviceID ? JSON.stringify(GQLDeviceID) : null};
@@ -628,6 +633,27 @@ twitch-videoad.js text/javascript
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
                             console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused);
                         }, 3000);// before the end-of-break reload, ~3 polls after the first release
+                    } else if (e.data.key == 'EarlyReleaseReloadSkipped') {
+                        // Testing: the worker skipped the end-of-break reload after a release. Keep that only
+                        // while playback is moving; otherwise reload after all, as the worker would have.
+                        const ev = getPlayerVideoElement();
+                        const t0 = ev ? ev.currentTime : NaN;
+                        const reloadAt0 = playerBufferState.lastReloadAt;
+                        setTimeout(() => {
+                            if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Skipped-reload check: the player was reloaded by something else meanwhile'); return; }
+                            const v = getPlayerVideoElement();
+                            const advanced = (v && v === ev && Number.isFinite(t0)) ? v.currentTime - t0 : NaN;
+                            const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p' : 'no video element';
+                            const fromBackup = e.data.backup ? ' (break was served from ' + e.data.backup + (e.data.backup === 'autoplay' ? ', 360p' : '') + ')' : '';
+                            if (v && !v.paused && v.readyState >= 3 && advanced >= 2) {
+                                console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + desc + fromBackup);
+                            } else if (v && v.paused && playerBufferState.userPauseIntent) {
+                                console.log('[AD DEBUG] Skipped-reload check: paused by the user, leaving it (' + desc + ')');
+                            } else {
+                                console.log('[AD DEBUG] Skipped-reload check: playback did not resume (' + (Number.isFinite(advanced) ? 'advanced ' + advanced.toFixed(1) + 's in 4s, ' : '') + desc + ')' + fromBackup + ' — reloading after all');
+                                doTwitchPlayerTask(false, true, 'early');
+                            }
+                        }, 4000);
                     } else if (e.data.key == 'ReloadPlayer') {
                         doTwitchPlayerTask(false, true, e.data.kind);
                     } else if (e.data.key == 'CapturePlaylist') {
@@ -1155,7 +1181,7 @@ twitch-videoad.js text/javascript
     function applyEarlyAdRelease(textStr, streamInfo, source) {
         const gate = (getDeclaredAdWindow(textStr).liveResumeMs || 0) > 0;
         if (!gate && !streamInfo.EarlyReleasedSources.has(source)) { return textStr; }
-        const rel = earlyReleasePlaylist(textStr, 2);
+        const rel = earlyReleasePlaylist(textStr, EarlyReleaseMinLive);
         if (!rel) { return textStr; }
         for (const u of getHeldAdSegmentUrls(textStr)) { AdSegmentCache.set(u, Date.now()); }
         if (!streamInfo.EarlyReleasedSources.has(source)) {
@@ -1964,7 +1990,7 @@ twitch-videoad.js text/javascript
         // keeps those leftovers from opening a second break after it ends; a genuinely new ad
         // clears the live marker (see getLiveMarkerAdOver) and is detected as usual.
         if (rawAdTags && LiveMarkerBreakEnd && SimulatedAdsDepth === 0) {
-            const adOver = getLiveMarkerAdOver(textStr, EarlyAdRelease ? 2 : 4);
+            const adOver = getLiveMarkerAdOver(textStr, EarlyAdRelease ? EarlyReleaseMinLive : 4);
             if (adOver.over) {
                 haveAdTags = false;
                 // The held ad segments are still in the playlist the player now gets. Nothing was
@@ -1994,6 +2020,14 @@ twitch-videoad.js text/javascript
             streamInfo.LastCleanNativeM3U8 = textStr;
             streamInfo.LastCleanNativePlaylistAt = Date.now();
         }
+        // EarlyAdRelease: a main playlist released during the break stays released after it. Twitch
+        // keeps the ad block for ~15 more polls, and serving those raw would lower MEDIA-SEQUENCE
+        // under the player. The end-of-break hard reload hid that; without one it matters. Ends
+        // when there is nothing left to drop (Twitch released it) or a new break starts.
+        if (streamInfo.EarlyReleaseCarryOver && !haveAdTags && !streamInfo.IsShowingAd) {
+            const carried = earlyReleasePlaylist(textStr, 1);
+            if (carried) { textStr = carried.text; } else { streamInfo.EarlyReleaseCarryOver = false; }
+        }
         if (haveAdTags) {
             const adEndStalenessMs = 12000;
             if (streamInfo.PendingAdEndAt && (Date.now() - streamInfo.PendingAdEndAt) < adEndStalenessMs) {
@@ -2019,6 +2053,7 @@ twitch-videoad.js text/javascript
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleasedSources.clear();
+                streamInfo.EarlyReleaseCarryOver = false;
                 streamInfo.FreezeStartedAt = 0;
                 streamInfo.CycleRescuedThisBreak = false;
                 // Twitch declares the real length on the stitched-ad DATERANGE
@@ -2756,6 +2791,10 @@ twitch-videoad.js text/javascript
                 }
                 const hadStrippedSegments = streamInfo.NumStrippedAdSegments > 0;
                 const totalAllStrippedPolls = streamInfo.TotalAllStrippedPolls || 0;// before the teardown zeroes it
+                // EarlyReleaseSkipReload (testing): captured here too, since EarlyReleasedSources is cleared
+                // below. Only after a released main playlist, which puts the player on main's own live
+                // segments before the break ends; never on ModifiedM3U8, which only a reload undoes.
+                const skipReloadAfterRelease = EarlyReleaseSkipReload && EarlyAdRelease && streamInfo.EarlyReleasedSources.has('main') && !streamInfo.IsUsingModifiedM3U8;
                 // Only count toward false-positive guard if it was NOT a CSAI-only break
                 // and not a backup-swap-first break. CSAI breaks are real ads delivered
                 // outside the m3u8 — they legitimately produce 0 stripped segments.
@@ -2793,6 +2832,7 @@ twitch-videoad.js text/javascript
                 streamInfo.LoggedContamReorderThisBreak = false;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
+                streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
                 streamInfo.EarlyReleasedSources.clear();
                 streamInfo.LoggedCodecMismatchThisBreak = false;
                 streamInfo.LoggedCodecUnknownThisBreak = false;
@@ -2836,7 +2876,7 @@ twitch-videoad.js text/javascript
                         + (streamInfo.LastCommittedBackupPlayerType ? '; served from backup' : '')
                         + (streamInfo.AdSegmentsSeenThisBreak ? '' : '; any ad was client-side') + ')'
                         + ' — clearing backup'
-                        + (streamInfo.LastCommittedBackupPlayerType ? ', reload follows (backup was committed)'
+                        + (streamInfo.LastCommittedBackupPlayerType ? (skipReloadAfterRelease ? ', reload skipped (EarlyReleaseSkipReload)' : ', reload follows (backup was committed)')
                             : (wasUsingModifiedM3U8 ? ', reload follows (restoring the original master)' : ' without player action')));
                     streamInfo.IsUsingModifiedM3U8 = false;
                     // Exception: if ANY backup was committed during this break (escape hatch
@@ -2848,7 +2888,10 @@ twitch-videoad.js text/javascript
                     // to flush the MediaSource buffer + refresh the access token.
                     // For autoplay (360p) specifically, the reload also restores Source
                     // quality (autoplay-scoped token only serves 360p variant ladder).
-                    if (streamInfo.LastCommittedBackupPlayerType) {
+                    if (streamInfo.LastCommittedBackupPlayerType && skipReloadAfterRelease) {
+                        console.log('[AD DEBUG] End-of-break reload skipped (EarlyReleaseSkipReload) — the main playlist was released this break, so the player is already on its live segments; checking playback in 4s');
+                        postMessage({ key: 'EarlyReleaseReloadSkipped', backup: streamInfo.LastCommittedBackupPlayerType || null });
+                    } else if (streamInfo.LastCommittedBackupPlayerType) {
                         const isAutoplay = streamInfo.LastCommittedBackupPlayerType === 'autoplay';
                         const reason = isAutoplay ? 'autoplay (360p) — restoring Source quality' : streamInfo.LastCommittedBackupPlayerType + ' — flushing MediaSource to prevent A/V desync accumulation';
                         console.log('[AD DEBUG] End-of-break reload: ' + reason);
@@ -2880,7 +2923,8 @@ twitch-videoad.js text/javascript
                 // Post-ad reload bypasses cooldown: it's a buffer flush tied to natural break
                 // end, not a cascade-risk retry. The ad break cycle itself rate-limits this
                 // path (once per break).
-                const shouldReload = streamInfo.IsUsingModifiedM3U8 || (ReloadPlayerAfterAd && hadStrippedSegments && !cycleRescuedCleanly);
+                const reloadSkippedAfterRelease = skipReloadAfterRelease && ReloadPlayerAfterAd && hadStrippedSegments && !cycleRescuedCleanly;
+                const shouldReload = streamInfo.IsUsingModifiedM3U8 || (ReloadPlayerAfterAd && hadStrippedSegments && !cycleRescuedCleanly && !reloadSkippedAfterRelease);
                 // Always hard: only stripped breaks reach this branch, and their injection must be flushed.
                 const reloadKind = 'early';
                 console.log('[AD DEBUG] Reload decision: shouldReload=' + shouldReload + ' kind=' + reloadKind + ' IsUsingModifiedM3U8=' + streamInfo.IsUsingModifiedM3U8 + ' hadStripped=' + hadStrippedSegments + ' tooSoon=' + tooSoonSinceLastReload + ' cooldown=' + effectiveCooldown + 's' + (tooSoonSinceLastReload && shouldReload ? ' (post-ad cooldown bypassed)' : ''));
@@ -2892,6 +2936,9 @@ twitch-videoad.js text/javascript
                         key: 'ReloadPlayer',
                         kind: reloadKind
                     });
+                } else if (reloadSkippedAfterRelease) {
+                    console.log('[AD DEBUG] End-of-break reload skipped (EarlyReleaseSkipReload) — the main playlist was released this break, so the player is already on its live segments; checking playback in 4s');
+                    postMessage({ key: 'EarlyReleaseReloadSkipped', backup: streamInfo.LastCommittedBackupPlayerType || null });
                 } else {
                     if (tooSoonSinceLastReload) {
                         console.log('[AD DEBUG] Skipping reload — last reload was ' + ((Date.now() - streamInfo.LastPlayerReload) / 1000).toFixed(0) + 's ago (cooldown: ' + effectiveCooldown + 's' + (recentReloads >= 3 ? ', auto-escalated from ' + recentReloads + ' reloads in 5min' : '') + ')');
@@ -4768,6 +4815,20 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] EarlyAdRelease ENABLED via localStorage (testing) — a held ad block is dropped from the served playlist once Twitch marks it live and 2 live segments follow');
         } else if (lsEarlyAdRelease !== null && lsEarlyAdRelease !== 'false') {
             console.log('[AD DEBUG] twitchAdSolutions_earlyAdRelease is set to ' + JSON.stringify(lsEarlyAdRelease) + ' — ignored; set it to the exact string true to turn it on');
+        }
+        const lsEarlyReleaseMinLive = localStorage.getItem('twitchAdSolutions_earlyReleaseMinLive');
+        if (lsEarlyReleaseMinLive === '1') {
+            EarlyReleaseMinLive = 1;
+            console.log('[AD DEBUG] EarlyReleaseMinLive = 1 via localStorage (testing) — the held ad block is released, and the break counted over, once 1 live segment follows it instead of 2' + (EarlyAdRelease ? '' : '; no effect until twitchAdSolutions_earlyAdRelease is true'));
+        } else if (lsEarlyReleaseMinLive !== null && lsEarlyReleaseMinLive !== '2') {
+            console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseMinLive is set to ' + JSON.stringify(lsEarlyReleaseMinLive) + ' — ignored; use 1 or 2');
+        }
+        const lsEarlyReleaseSkipReload = localStorage.getItem('twitchAdSolutions_earlyReleaseSkipReload');
+        if (lsEarlyReleaseSkipReload === 'true') {
+            EarlyReleaseSkipReload = true;
+            console.log('[AD DEBUG] EarlyReleaseSkipReload ENABLED via localStorage (testing) — no end-of-break reload after a released main playlist, unless playback has not resumed 4s later' + (EarlyAdRelease ? '' : '; no effect until twitchAdSolutions_earlyAdRelease is true'));
+        } else if (lsEarlyReleaseSkipReload !== null && lsEarlyReleaseSkipReload !== 'false') {
+            console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseSkipReload is set to ' + JSON.stringify(lsEarlyReleaseSkipReload) + ' — ignored; set it to the exact string true to turn it on');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {
