@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.49
+// @version      68.5.50
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/xBandaku/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/xBandaku/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 134;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 135;// Used to prevent conflicts with outdated versions of the scripts
     const TAS_INSTALL_METHOD = 'userscript';
     tasLog('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -63,11 +63,13 @@
         // prefixed so we don't re-introduce the PR #120 false-positive from bare
         // 'stitched' substring match. The specific twitch-stitched-ad DATERANGE
         // marker is a subset of this prefix.
-        scope.AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"'];
+        scope.AdSignifiers = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched'];
         // DATERANGE classes confirmed as session/source metadata over weeks of field
         // observation — surface as "candidates" otherwise. Filtered out by the candidate
         // logger so the diagnostic stays focused on genuinely new markers.
-        scope.KnownNonAdSignifiers = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment'];
+        // twitch-maf-ad and twitch-trigger also appear on clean playlists; excluding them
+        // prevents a false positive if Twitch reorders CLASS before ID.
+        scope.KnownNonAdSignifiers = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment', 'twitch-maf-ad', 'twitch-trigger'];
         scope.AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
@@ -399,6 +401,11 @@
                     ${getMatchedAdSignifiers.toString()}
                     ${notifyAdComplete.toString()}
                     ${stripAdSegments.toString()}
+                    ${hlsByteRange.toString()}
+                    ${getHlsSegments.toString()}
+                    ${adSegmentKey.toString()}
+                    ${hasCachedAdSegment.toString()}
+                    ${getInlineAdSegmentKey.toString()}
                     ${resolvePlaylistUrls.toString()}
                     ${videoCodecFamily.toString()}
                     ${getStreamUrlForResolution.toString()}
@@ -664,7 +671,9 @@
                 let parsedRequestUrl;
                 try { parsedRequestUrl = new URL(url); } catch { return realFetch(input, options); }
                 const fetchInput = target => input instanceof Request ? new Request(target, input) : target;
-                if (AdSegmentCache.has(url)) {
+                if (hasCachedAdSegment(url, input, options)) {
+                    const signal = options?.signal === undefined && input instanceof Request ? input.signal : options?.signal;
+                    signal?.throwIfAborted();
                     return new Response(BLANK_MP4);
                 }
                 url = url.trimEnd();
@@ -1123,6 +1132,64 @@
         return AdSignifiers.filter((s) => textStr.includes(s));
     }
     // Remove ad segments from an m3u8 playlist and cache their URLs for replacement
+    function hlsByteRange(length, offset) {
+        const start = Number(offset);
+        const end = start + Number(length) - 1;
+        return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start
+            ? { start, end } : null;
+    }
+    function getHlsSegments(lines) {
+        const segments = new Map();
+        let extinfIndex = -1, rangeIndex = -1, previousRange = null, previousUrl;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (line.startsWith('#EXTINF:')) {
+                // An unfinished segment must not donate its tags or offset to the next one.
+                if (extinfIndex !== -1) {
+                    rangeIndex = -1;
+                    previousRange = null;
+                }
+                extinfIndex = i;
+            } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+                rangeIndex = i;
+            } else if (line && !line.startsWith('#')) {
+                let range = null;
+                if (extinfIndex !== -1) {
+                    const match = rangeIndex === -1 ? null : lines[rangeIndex].trim().match(/^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?$/);
+                    if (match) {
+                        const offset = match[2] ?? (previousRange && previousUrl === line ? previousRange.end + 1 : undefined);
+                        range = hlsByteRange(match[1], offset);
+                    }
+                    segments.set(extinfIndex, { url: line, uriIndex: i, rangeIndex, range });
+                }
+                previousRange = range;
+                previousUrl = line;
+                extinfIndex = -1;
+                rangeIndex = -1;
+            }
+        }
+        return segments;
+    }
+    function adSegmentKey(url, range) {
+        return range ? url + '\n' + range.start + '-' + range.end : url;
+    }
+    function hasCachedAdSegment(url, input, options) {
+        if (AdSegmentCache.has(url)) return true;
+        const headers = options?.headers ?? (input instanceof Request ? input.headers : null);
+        if (!headers) return false;
+        const range = /^bytes=(\d+)-(\d+)$/i.exec(new Headers(headers).get('Range')?.trim());
+        return !!range && AdSegmentCache.has(adSegmentKey(url, { start: Number(range[1]), end: Number(range[2]) }));
+    }
+    function getInlineAdSegmentKey(line, url) {
+        const part = /[,:]BYTERANGE="(\d+)(?:@(\d+))?"/.exec(line);
+        const offset = /[,:]BYTERANGE-START=(\d+)/.exec(line);
+        const length = /[,:]BYTERANGE-LENGTH=(\d+)/.exec(line);
+        const range = part ? hlsByteRange(part[1], part[2])
+            : offset && length ? hlsByteRange(length[1], offset[1]) : null;
+        // Open-ended hints or unresolved offsets must not cache the entire resource.
+        if (!range && (part || offset || length)) return null;
+        return adSegmentKey(url, range);
+    }
     function stripAdSegments(textStr, stripAllSegments, streamInfo) {
         // Recovery segments older than this are never replayed. Segment URLs expire server-side, and
         // the cache is only refilled by break polls that still carry a live segment — so a break where
@@ -1139,6 +1206,7 @@
         const liveSegments = [];
         let segmentNumber = -1;
         const lines = textStr.split(/\r?\n/);
+        const segments = getHlsSegments(lines);
         const newAdUrl = 'https://twitch.tv';
         // Log ad tracking attribute names once per stream (helps identify new beacons)
         if (!streamInfo.HasLoggedAdAttributes) {
@@ -1190,28 +1258,30 @@
             // Remove tracking urls which appear in the overlay UI
             lines[i] = line.replaceAll(TwitchAdUrlRewriteRegex, `$1${newAdUrl}$2`);
             const isLiveSegment = line.includes(',live');
-            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!isLiveSegment || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
-                const segmentUrl = lines[i + 1];
-                if (!AdSegmentCache.has(segmentUrl)) {
+            const segment = segments.get(i);
+            const key = segment && (segment.rangeIndex === -1 || segment.range) ? adSegmentKey(segment.url, segment.range) : null;
+            if (key && (!isLiveSegment || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
+                if (!AdSegmentCache.has(key)) {
                     streamInfo.NumStrippedAdSegments++;
                 }
-                AdSegmentCache.set(segmentUrl, Date.now());
+                AdSegmentCache.set(key, Date.now());
                 hasStrippedAdSegments = true;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && AdSegmentURLPatterns.some((p) => lines[i + 1].includes(p))) {
-                tasLog('[AD DEBUG] Ad segment detected via URL pattern: ' + lines[i + 1]);
-                AdSegmentCache.set(lines[i + 1], Date.now());
+            } else if (key && AdSegmentURLPatterns.some((p) => segment.url.includes(p))) {
+                tasLog('[AD DEBUG] Ad segment detected via URL pattern: ' + segment.url);
+                AdSegmentCache.set(key, Date.now());
                 hasStrippedAdSegments = true;
                 streamInfo.NumStrippedAdSegments++;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && isLiveSegment) {
-                liveSegments.push({ extinf: line, url: lines[i + 1], number: segmentNumber, index: i });
+            } else if (key && isLiveSegment) {
+                liveSegments.push({ ...segment, extinf: line, number: segmentNumber, index: i });
             } else if (line.startsWith('#EXT-X-PART:')) {
                 // LL-HLS part: URI is inline as an attribute. Strip if it matches a known
                 // ad URL (already in cache from a parallel EXTINF strip, or matches a URL pattern).
                 // Without this, the player may use the parts path to fetch ad media via low-latency.
                 const partUriMatch = line.match(UriAttributeRegex);
                 const partUri = partUriMatch ? partUriMatch[1] : '';
-                if (partUri && (AdSegmentCache.has(partUri) || AdSegmentURLPatterns.some((p) => partUri.includes(p)))) {
-                    AdSegmentCache.set(partUri, Date.now());
+                const partKey = partUri && getInlineAdSegmentKey(line, partUri);
+                if (partUri && (AdSegmentCache.has(partKey) || AdSegmentURLPatterns.some((p) => partUri.includes(p)))) {
+                    if (partKey) AdSegmentCache.set(partKey, Date.now());
                     lines[i] = '';
                     hasStrippedAdSegments = true;
                 }
@@ -1233,8 +1303,9 @@
                     const hintMatch = line.match(/URI="([^"]+)"/);
                     hintUrl = hintMatch ? hintMatch[1] : '';
                 }
-                if (hintUrl && (AdSegmentCache.has(hintUrl) || AdSegmentURLPatterns.some((p) => hintUrl.includes(p)))) {
-                    AdSegmentCache.set(hintUrl, Date.now());
+                const hintKey = hintUrl && getInlineAdSegmentKey(line, hintUrl);
+                if (hintUrl && (AdSegmentCache.has(hintKey) || AdSegmentURLPatterns.some((p) => hintUrl.includes(p)))) {
+                    if (hintKey) AdSegmentCache.set(hintKey, Date.now());
                     hasStrippedAdSegments = true;
                 }
             }
@@ -1280,7 +1351,10 @@
                 const active = lines.slice(0, start.index).filter(line => line.startsWith(tag)).pop();
                 if (active) headers.push(active);
             }
-            const body = lines.slice(bodyStart, end.index + 2).filter(line =>
+            // The first retained segment may have inherited its offset from a discarded segment.
+            const explicitRanges = new Map(streamInfo.RecoverySegments.filter(segment => segment.range).map(({ rangeIndex, range }) =>
+                [rangeIndex, '#EXT-X-BYTERANGE:' + (range.end - range.start + 1) + '@' + range.start]));
+            const body = lines.slice(bodyStart, end.uriIndex + 1).map((line, index) => explicitRanges.get(bodyStart + index) ?? line).filter(line =>
                 (line.trim() && !line.startsWith('#')) || /^#EXTINF:|^#EXT-X-(?:KEY|MAP|PROGRAM-DATE-TIME|BYTERANGE|DISCONTINUITY|GAP)(?::|$)/.test(line));
             streamInfo.RecoveryM3U8 = [...headers, ...body].join('\n');
         }
@@ -3292,11 +3366,12 @@
     // Pause/play or fully reload the Twitch player, preserving quality/volume settings
     function deferTwitchPlayerTask(isPausePlay, isReload, reloadKind, forcesReset) {
         const pending = deferTwitchPlayerTask.pending;
-        // Keep the strongest request: a forced reset beats a plain reload, which beats pause/play.
+        const channel = getPlaybackChannelName(getPlayerAndState()) || null;
+        // Keep the strongest request for the current channel.
         const rank = forcesReset ? 2 : isReload ? 1 : 0;
-        if (!pending || rank > pending.rank) {
+        if (!pending || (channel && channel !== pending.channel) || rank > pending.rank) {
             if (!pending) tasLog('[AD DEBUG] Page hidden — deferring player ' + (isReload ? 'reload (' + (reloadKind || 'normal') + ')' : 'pause/play') + ' until visible');
-            deferTwitchPlayerTask.pending = { isPausePlay, isReload, reloadKind, rank, channel: getPlaybackChannelName(getPlayerAndState()) || null };
+            deferTwitchPlayerTask.pending = { isPausePlay, isReload, reloadKind, rank, channel };
         }
         if (deferTwitchPlayerTask.hooked) return;
         deferTwitchPlayerTask.hooked = true;
@@ -3304,7 +3379,6 @@
             const task = deferTwitchPlayerTask.pending;
             if (document.hidden || !task) return;
             deferTwitchPlayerTask.pending = null;
-            recordTASDiagnostic({ event: 'deferred-task', reason: task.reloadKind || (task.isReload ? 'normal' : 'pause-play') });
             // A break that started while hidden requests its own reload when it ends.
             if (playerBufferState.inAdBreak) {
                 tasLog('[AD DEBUG] Dropped deferred player task — an ad break is active');
@@ -3316,6 +3390,7 @@
                 return;
             }
             tasLog('[AD DEBUG] Page visible — running deferred player task');
+            recordTASDiagnostic({ event: 'deferred-task', reason: task.reloadKind || (task.isReload ? 'normal' : 'pause-play') });
             doTwitchPlayerTask(task.isPausePlay, task.isReload, task.reloadKind);
         });
     }
@@ -3700,6 +3775,23 @@
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        const rewritePlaybackBody = body => {
+            if (!body.includes('PlaybackAccessToken')) return null;
+            let parsed;
+            try { parsed = JSON.parse(body); } catch { return null; }
+            let replacedPlayerType;
+            for (const operation of Array.isArray(parsed) ? parsed : [parsed]) {
+                const playerType = operation?.variables?.playerType;
+                if (typeof operation?.operationName === 'string' && operation.operationName.includes('PlaybackAccessToken')
+                    && playerType && playerType !== ForceAccessTokenPlayerType) {
+                    replacedPlayerType = playerType;
+                    operation.variables.playerType = ForceAccessTokenPlayerType;
+                }
+            }
+            if (!replacedPlayerType) return null;
+            tasLog(`[AD DEBUG] Replaced '${replacedPlayerType}' player type with '${ForceAccessTokenPlayerType}' player type`);
+            return JSON.stringify(parsed);
+        };
         window.fetch = maskAsNative(function(url, init) {
             const requestUrl = typeof url === 'string' ? url : url instanceof URL ? url.href : url instanceof Request ? url.url : '';
             if (requestUrl) {
@@ -3731,34 +3823,18 @@
                         hasLoggedHeaders = true;
                         tasLog('[AD DEBUG] GQL headers captured — DeviceId: ' + (GQLDeviceID ? 'yes' : 'no') + ', Auth: ' + (AuthorizationHeader ? 'yes' : 'no') + ', Integrity: ' + (ClientIntegrityHeader ? 'yes' : 'no'));
                     }
-                    if (ForceAccessTokenPlayerType && typeof init?.body === 'string' && init.body.includes('PlaybackAccessToken')) {
-                        let replacedPlayerType = '';
-                        let newBody;
-                        try {
-                            newBody = JSON.parse(init.body);
-                        } catch {
-                            // The body merely mentions PlaybackAccessToken but is not valid JSON
-                            // (for example, truncated mid-write). Forward it untouched instead of
-                            // throwing out of window.fetch and failing the caller's request.
-                            return realFetch.apply(this, arguments);
-                        }
-                        if (Array.isArray(newBody)) {
-                            for (let i = 0; i < newBody.length; i++) {
-                                if (newBody[i]?.operationName?.includes('PlaybackAccessToken') && newBody[i]?.variables?.playerType && newBody[i]?.variables?.playerType !== ForceAccessTokenPlayerType) {
-                                    replacedPlayerType = newBody[i].variables.playerType;
-                                    newBody[i].variables.playerType = ForceAccessTokenPlayerType;
-                                }
-                            }
-                        } else {
-                            if (newBody?.operationName?.includes('PlaybackAccessToken') && newBody?.variables?.playerType && newBody?.variables?.playerType !== ForceAccessTokenPlayerType) {
-                                replacedPlayerType = newBody.variables.playerType;
-                                newBody.variables.playerType = ForceAccessTokenPlayerType;
-                            }
-                        }
-                        if (replacedPlayerType) {
-                            tasLog(`[AD DEBUG] Replaced '${replacedPlayerType}' player type with '${ForceAccessTokenPlayerType}' player type`);
-                            init.body = JSON.stringify(newBody);
-                        }
+                    if (ForceAccessTokenPlayerType && typeof init?.body === 'string') {
+                        const body = rewritePlaybackBody(init.body);
+                        if (body !== null) return realFetch.call(this, url, { ...init, body });
+                    } else if (ForceAccessTokenPlayerType && url instanceof Request && init?.body == null
+                        && url.method !== 'GET' && url.method !== 'HEAD'
+                        && /^(?:application\/(?:[^;]+\+)?json|text\/plain)(?:;|$)/i.test(url.headers.get('content-type') || '')) {
+                        return (async () => {
+                            let text;
+                            try { text = await url.clone().text(); } catch { return realFetch.call(this, url, init); }
+                            const body = rewritePlaybackBody(text);
+                            return realFetch.call(this, url, body === null ? init : { ...init, body });
+                        })();
                     }
                 }
                 if (requestUrl.includes('edge.ads.twitch.tv')) {
@@ -3838,6 +3914,7 @@
         } catch { return 'invalid-response'; }
     }
     function describeTASDiagnostic(event) {
+        if (event.event === 'deferred-task') return 'Deferred player task resumed: ' + event.reason;
         if (event.event === 'worker-status') return 'Worker interception: ' + event.status + ' (initialization only)';
         if (event.event === 'request-outcome') return event.stage + ': ' + event.outcome
             + (event.status ? ' (HTTP ' + event.status + ')' : '')
@@ -3846,7 +3923,7 @@
     }
     function getTASDiagnosticState() {
         if (typeof window === 'undefined') return null;
-        return window.__tasDiagnostics || (window.__tasDiagnostics = { script: 'vaft', version: '68.5.49',
+        return window.__tasDiagnostics || (window.__tasDiagnostics = { script: 'vaft', version: '68.5.50',
             startedAt: Date.now(), events: [], current: { backup: 'none', quality: 'unknown', recovery: 'none', inAdBreak: false }, render() {} });
     }
     function getTASDiagnostics() {
@@ -3903,7 +3980,7 @@
         try {
             const state = getTASDiagnosticState();
             if (!state) return;
-            const allowedEvents = ['worker-status', 'request-outcome', 'backup-attempt', 'backup-selected', 'ad-start', 'ad-end', 'reload-request', 'pause-play', 'worker-error', 'reload-start', 'recovery-finished', 'recovery-blocked', 'page-refresh', 'pause-intent', 'pause-intent-cleared'];
+            const allowedEvents = ['worker-status', 'request-outcome', 'backup-attempt', 'backup-selected', 'ad-start', 'ad-end', 'reload-request', 'pause-play', 'worker-error', 'reload-start', 'recovery-finished', 'recovery-blocked', 'page-refresh', 'pause-intent', 'pause-intent-cleared', 'deferred-task'];
             if (!allowedEvents.includes(data.event)) return;
             if (data.event === 'worker-status') {
                 if (!['confirmed', 'intercepted', 'unknown', 'possible-miss'].includes(data.status)) return;
@@ -3955,6 +4032,9 @@
                 entry.reason = ['early', 'worker-error', 'worker-recovery', 'untracked-ads', 'normal'].includes(data.reason) ? data.reason : 'normal';
                 state.current.recovery = entry.reason;
             }
+            if (data.event === 'deferred-task') {
+                entry.reason = ['early', 'worker-error', 'worker-recovery', 'untracked-ads', 'normal', 'pause-play'].includes(data.reason) ? data.reason : 'normal';
+            }
             if (data.event === 'backup-selected') {
                 state.current.backup = entry.playerType || 'unknown';
                 state.current.quality = entry.quality || 'unknown';
@@ -3968,6 +4048,10 @@
             if (state.events.length > 100) state.events.shift();
             state.render();
         } catch {} // Passive diagnostics cannot interrupt playback.
+    }
+    function parseTASSettingNumber(value) {
+        const text = value?.trim();
+        return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : NaN;
     }
     function initializeTASControls(script, version) {
         if (!document.body) return;
@@ -4140,7 +4224,7 @@
         let previousFocus;
         const show = () => {
             if (dialog.open) return;
-            previousFocus = document.activeElement;
+            previousFocus = root.activeElement || document.activeElement;
             feedback.textContent = '';
             try { populate(false); } catch { feedback.textContent = 'Browser storage is unavailable. Settings cannot be saved.'; }
             dialog.showModal();
@@ -4148,8 +4232,12 @@
         trigger.addEventListener('click', show);
         close.addEventListener('click', () => dialog.close());
         dialog.addEventListener('close', () => {
-            if (!trigger.hidden) trigger.focus();
-            else if (previousFocus?.isConnected && previousFocus !== host) previousFocus.focus();
+            if (previousFocus?.isConnected && previousFocus !== document.body && previousFocus !== host
+                && !dialog.contains(previousFocus) && (previousFocus !== trigger || !trigger.hidden)) {
+                previousFocus.focus();
+            } else if (!trigger.hidden) {
+                trigger.focus();
+            }
         });
         document.addEventListener('keydown', event => {
             const target = event.composedPath()[0];
@@ -4279,7 +4367,7 @@
                 ] : []),
                 '',
                 '**Recent events (oldest first):**',
-                ...(safeEvents.length ? safeEvents.map(event => '- ' + formatEvent(event)).reverse() : ['- None recorded.']),
+                ...(safeEvents.length ? safeEvents.map(event => '- ' + formatEvent(event)) : ['- None recorded.']),
                 '',
                 '### Console output',
                 '',
@@ -4320,11 +4408,12 @@
             } else if (Array.isArray(field.type) && typeof field.type[0] === 'string') {
                 if (!field.type.includes(value)) throw new Error('Invalid value for ' + field.key + '.');
             } else {
-                const number = Number(value);
+                const number = parseTASSettingNumber(value);
                 const [min, max, step] = field.type;
                 const steps = (number - min) / step;
                 if (!Number.isFinite(number) || number < min || number > max
                     || Math.abs(steps - Math.round(steps)) > 1e-8) throw new Error('Invalid value for ' + field.key + '.');
+                return String(number);
             }
             return value;
         };
@@ -4352,12 +4441,12 @@
                     throw new Error('This is not a compatible settings backup for ' + script + '.');
                 }
                 const byKey = new Map(fields.map(field => [field.key, field]));
-                for (const key of Object.keys(backup.settings)) {
+                const settings = Object.entries(backup.settings).map(([key, value]) => {
                     if (!byKey.has(key)) throw new Error('Unknown setting: ' + key + '.');
-                    validSettingValue(byKey.get(key), backup.settings[key]);
-                }
+                    return [key, validSettingValue(byKey.get(key), value)];
+                });
                 for (const field of fields) snapshot.set(storageKey(field.key), localStorage.getItem(storageKey(field.key)));
-                for (const [key, value] of Object.entries(backup.settings)) {
+                for (const [key, value] of settings) {
                     if (value === null) localStorage.removeItem(storageKey(key));
                     else localStorage.setItem(storageKey(key), value);
                 }
@@ -4381,7 +4470,7 @@
         window.twitchAdSolutionsTools = { openSettings: show, diagnostics: getTASDiagnostics };
     }
     function onContentLoaded() {
-        initializeTASControls('vaft', '68.5.49');
+        initializeTASControls('vaft', '68.5.50');
         if (document.getElementById('seventv-extension')) {
             tasLog('[AD DEBUG] Warning: 7TV extension detected — may cause black screen or buffering issues. If you experience problems, try disabling 7TV.');
         }
@@ -4391,25 +4480,27 @@
         // visibility (e.g. BetterTTV "Mute Invisible Player"). Resume-on-focus alone is
         // enough to keep playback alive across hidden→visible transitions during ads.
         // Sync'd with TTV-AB v6.5.0.
-        let wasVideoPlaying = false;
+        let hiddenPlayback = null;
         const visibilityChange = () => {
             const playerAndState = getPlayerAndState();
             const video = playerAndState?.player?.getHTMLVideoElement?.();
             if (!video || playerAndState?.state?.props?.content?.type !== 'live') {
-                wasVideoPlaying = false;
+                hiddenPlayback = null;
                 return;
             }
+            const channel = getPlaybackChannelName(playerAndState);
             if (document.hidden) {
-                wasVideoPlaying = !video.paused && !video.ended;
+                hiddenPlayback = !video.paused && !video.ended ? { video, channel } : null;
                 return;
             }
             if (!playerBufferState.hasStreamStarted) {
                 playerBufferState.hasStreamStarted = true;
             }
-            if (wasVideoPlaying && !playerBufferState.userPauseIntent && !video.ended && video.paused) {
+            const hidden = hiddenPlayback;
+            hiddenPlayback = null;
+            if (hidden?.video === video && hidden.channel === channel && !playerBufferState.userPauseIntent && !video.ended && video.paused) {
                 video.play()?.catch?.(() => {});
             }
-            wasVideoPlaying = false;
         };
         document.addEventListener('visibilitychange', visibilityChange);
         // Hooks for preserving volume / resolution
@@ -4455,20 +4546,20 @@
         if (lsReloadAfterAd !== null) {
             ReloadPlayerAfterAd = lsReloadAfterAd === 'true';
         }
-        const lsReloadCooldown = parseInt(localStorage.getItem('twitchAdSolutions_reloadCooldownSeconds'));
-        if (!isNaN(lsReloadCooldown) && lsReloadCooldown >= 0) {
+        const lsReloadCooldown = parseTASSettingNumber(localStorage.getItem('twitchAdSolutions_reloadCooldownSeconds'));
+        if (Number.isInteger(lsReloadCooldown) && lsReloadCooldown >= 0) {
             ReloadCooldownSeconds = lsReloadCooldown;
         }
         const lsDisableReloadCap = localStorage.getItem('twitchAdSolutions_disableReloadCap');
         if (lsDisableReloadCap !== null) {
             DisableReloadCap = lsDisableReloadCap === 'true';
         }
-        const lsDriftRate = parseFloat(localStorage.getItem('twitchAdSolutions_driftCorrectionRate'));
-        if (!isNaN(lsDriftRate) && lsDriftRate >= 0) {
+        const lsDriftRate = parseTASSettingNumber(localStorage.getItem('twitchAdSolutions_driftCorrectionRate'));
+        if (Number.isFinite(lsDriftRate) && lsDriftRate >= 0) {
             DriftCorrectionRate = lsDriftRate;
         }
-        const lsEarlyReload = parseInt(localStorage.getItem('twitchAdSolutions_earlyReloadPollThreshold'));
-        if (!isNaN(lsEarlyReload) && lsEarlyReload >= 0) {
+        const lsEarlyReload = parseTASSettingNumber(localStorage.getItem('twitchAdSolutions_earlyReloadPollThreshold'));
+        if (Number.isInteger(lsEarlyReload) && lsEarlyReload >= 0) {
             EarlyReloadPollThreshold = lsEarlyReload;
         }
         const lsPlayerType = localStorage.getItem('twitchAdSolutions_playerType');

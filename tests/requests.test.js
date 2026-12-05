@@ -58,6 +58,14 @@ for (const file of mainFiles.filter(file => file.startsWith('vaft'))) {
 }
 
 for (const file of mainFiles) {
+    test('synthetic resilience: metadata DATERANGE classes are not ad markers in ' + file, () => {
+        const context = harness(file);
+        for (const marker of ['twitch-trigger', 'twitch-maf-ad']) {
+            assert.equal(context.hasAdTags('#EXT-X-DATERANGE:CLASS="' + marker + '"'), false, marker + ' must not trigger ad handling');
+        }
+        assert.equal(context.hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"'), true, 'actual stitched ad marker remains active');
+    });
+
     test('synthetic resilience: picture-in-picture batch preserves other operations in ' + file, async () => {
         const calls = [];
         const window = { fetch: async (...args) => { calls.push(args); return new Response('{}'); } };

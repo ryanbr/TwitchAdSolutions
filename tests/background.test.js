@@ -2,7 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseArgs, summarize } = require('./background');
 
-const sample = (at, phase, time, inAdBreak, paused = false) => ({ at: at * 1000, phase, state: { time, inAdBreak, paused } });
+const sample = (at, phase, time, inAdBreak, hidden = phase === 'hidden') => ({
+    at: at * 1000, phase, state: { time, inAdBreak, hidden, paused: false }
+});
 
 test('synthetic resilience: background harness parses its options', () => {
     const options = parseArgs(['streamerhouse', '--hide', 'minimize', '--no-auto-pip', '--seconds', '120', '--port', '9400']);
@@ -48,4 +50,43 @@ test('synthetic resilience: background harness treats a run without a hidden bre
     const summary = summarize([sample(0, 'hidden', 1, false), sample(3, 'hidden', 4, false)]);
     assert.equal(summary.adSeen, false);
     assert.equal(summary.exitCode, 2);
+});
+
+test('synthetic resilience: background harness requires a genuinely hidden break end', () => {
+    const summary = summarize([
+        sample(0, 'hidden', 1, true), sample(3, 'hidden', 4, false, false),
+        sample(6, 'hidden', 7, false), sample(9, 'hidden', 10, false), sample(12, 'hidden', 13, false)
+    ]);
+    assert.equal(summary.adSeen, true);
+    assert.equal(summary.adEndedHidden, false);
+    assert.equal(summary.exitCode, 2);
+});
+
+test('synthetic resilience: background harness requires an explicit ad end after missing diagnostics', () => {
+    const samples = [sample(0, 'hidden', 1, true), sample(3, 'hidden', 4, null), sample(6, 'hidden', 7, null)];
+    assert.equal(summarize(samples).adEndedHidden, false);
+    assert.equal(summarize(samples).exitCode, 2);
+    samples.push(sample(9, 'hidden', 10, false), sample(12, 'hidden', 13, false), sample(15, 'hidden', 16, false));
+    assert.equal(summarize(samples).exitCode, 0);
+});
+
+test('synthetic resilience: background harness requires enough time to observe playback after a hidden break', () => {
+    const ad = sample(0, 'hidden', 1, true);
+    const noVideo = summarize([ad, sample(3, 'hidden', null, false), sample(6, 'hidden', null, false)]);
+    assert.equal(noVideo.adEndedHidden, true);
+    assert.equal(noVideo.exitCode, 2);
+    const shortRun = summarize([ad, sample(3, 'hidden', 4, false), sample(6, 'hidden', 7, false)]);
+    assert.equal(shortRun.exitCode, 2);
+});
+
+test('synthetic resilience: background harness does not count a seek as post-break playback', () => {
+    const samples = [
+        sample(0, 'hidden', 0, true), sample(3, 'hidden', 0, false),
+        sample(6, 'hidden', 0, false), sample(9, 'hidden', 30, false)
+    ];
+    assert.equal(summarize(samples).exitCode, 2, 'a forward jump cannot establish playback');
+    for (const entry of samples) entry.state.paused = true;
+    assert.equal(summarize(samples).exitCode, 2, 'changing currentTime on a paused video cannot pass');
+    samples.push(sample(12, 'hidden', 33, false), sample(15, 'hidden', 36, false), sample(18, 'hidden', 39, false));
+    assert.equal(summarize(samples).exitCode, 0, 'playback can establish a new observation window');
 });

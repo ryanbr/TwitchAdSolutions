@@ -21,7 +21,7 @@ Options:
   --port <n>            DevTools port (default 9333)
 
 Exit code 0: an ad break ended while hidden and playback kept advancing. 1: a stall was recorded after the break.
-2: no ad break ended while hidden, so the run proves nothing.`;
+2: the run did not establish a hidden ad break end and enough post-break playback evidence.`;
 
 function parseArgs(argv) {
     const options = { script: 'vaft/vaft.user.js', chrome: null, hide: 'tab', autoPip: true, seconds: 300, afterBreak: 90, visible: 25, out: null, port: 9333 };
@@ -54,21 +54,47 @@ function parseArgs(argv) {
     return options;
 }
 
+function isHiddenSample(sample) {
+    return sample.phase === 'hidden' && sample.state?.hidden === true;
+}
+
 // A stall is a sample where currentTime has not moved for at least stallSeconds. Frame counts are not used:
 // Chrome stops decoding video for a hidden page while audio and currentTime keep going.
 function summarize(samples, stallSeconds = 6) {
     const summary = { adSeen: false, adEndedHidden: false, stallsAfterBreak: 0, longestStallSeconds: 0, playingAfterShow: null };
-    let lastTime = null, lastMoveAt = null, adEndAt = null;
+    let adInProgress = false;
+    let lastTime = null, lastSampleAt = null, lastMoveAt = null;
+    let playbackStartAt = null, playbackAdvanced = false, playbackVerified = false;
     for (const sample of samples) {
-        const time = sample.state?.time;
-        if (time !== lastTime) { lastTime = time; lastMoveAt = sample.at; }
-        if (sample.state?.inAdBreak) summary.adSeen = true;
-        if (summary.adSeen && adEndAt === null && sample.state && !sample.state.inAdBreak) {
-            adEndAt = sample.at;
-            summary.adEndedHidden = sample.phase === 'hidden';
+        const { time, inAdBreak, paused, seeking, playbackRate } = sample.state ?? {};
+        if (inAdBreak === true) summary.adSeen = true;
+        if (adInProgress && inAdBreak === false && isHiddenSample(sample)) summary.adEndedHidden = true;
+        adInProgress = inAdBreak ?? adInProgress;
+        if (!summary.adEndedHidden || sample.phase !== 'hidden') continue;
+
+        if (!isHiddenSample(sample) || !Number.isFinite(time) || adInProgress || seeking) {
+            lastTime = null;
+            playbackStartAt = null;
+            playbackAdvanced = false;
+            playbackVerified = false;
+            continue;
         }
-        const stuck = lastMoveAt === null ? 0 : (sample.at - lastMoveAt) / 1000;
-        if (adEndAt !== null && sample.phase === 'hidden' && stuck >= stallSeconds) {
+        // A forward seek may finish between samples. Allow extra time for timer jitter.
+        const elapsed = (sample.at - lastSampleAt) / 1000;
+        const maxAdvance = elapsed * Math.max(1, playbackRate ?? 1) + 1;
+        const discontinuity = lastTime === null || time < lastTime || time - lastTime > maxAdvance;
+        if (discontinuity || time > lastTime) lastMoveAt = sample.at;
+        if (paused !== false || discontinuity || playbackStartAt === null) {
+            playbackStartAt = paused === false ? sample.at : null;
+            playbackAdvanced = false;
+        } else if (time > lastTime) {
+            playbackAdvanced = true;
+        }
+        lastTime = time;
+        lastSampleAt = sample.at;
+        playbackVerified = playbackAdvanced && sample.at - playbackStartAt >= stallSeconds * 1000;
+        const stuck = (sample.at - lastMoveAt) / 1000;
+        if (stuck >= stallSeconds) {
             summary.stallsAfterBreak++;
             summary.longestStallSeconds = Math.max(summary.longestStallSeconds, Math.round(stuck));
         }
@@ -78,7 +104,7 @@ function summarize(samples, stallSeconds = 6) {
         const last = shown[shown.length - 1].state, first = shown[0].state;
         summary.playingAfterShow = !last.paused && last.time !== first.time;
     }
-    summary.exitCode = !summary.adEndedHidden ? 2 : summary.stallsAfterBreak > 0 ? 1 : 0;
+    summary.exitCode = summary.stallsAfterBreak > 0 ? 1 : playbackVerified ? 0 : 2;
     return summary;
 }
 
@@ -130,6 +156,7 @@ const SAMPLE = `(() => {
     const current = window.__tasDiagnostics?.current;
     return { hidden: document.hidden, pip: !!document.pictureInPictureElement,
         time: video ? +video.currentTime.toFixed(2) : null, paused: video?.paused ?? null, readyState: video?.readyState ?? null,
+        seeking: video?.seeking ?? null, playbackRate: video?.playbackRate ?? null,
         buffered: video && video.buffered.length ? +(video.buffered.end(video.buffered.length - 1) - video.currentTime).toFixed(1) : null,
         frames: video?.getVideoPlaybackQuality?.().totalVideoFrames ?? null,
         backup: current?.backup ?? null, recovery: current?.recovery ?? null, inAdBreak: current?.inAdBreak ?? null };
@@ -194,7 +221,7 @@ async function run(options) {
         };
         await browser.send('Page.navigate', { url: 'https://www.twitch.tv/' + options.channel }, sessionId);
         await sleep(5000);
-        await record('visible');
+        const initialSample = await record('visible');
         let windowId = null;
         if (options.hide === 'minimize') {
             ({ windowId } = await browser.send('Browser.getWindowForTarget', { targetId: pageTarget }));
@@ -206,12 +233,16 @@ async function run(options) {
         await sleep(1500);
         const deadline = Date.now() + options.seconds * 1000;
         let adEndAt = null;
-        while (Date.now() < deadline) {
+        let adInProgress = initialSample.state?.inAdBreak === true;
+        while (adEndAt !== null || Date.now() < deadline) {
             const sample = await record(options.hide === 'none' ? 'visible' : 'hidden');
-            if (sample.state?.inAdBreak === false && samples.some(entry => entry.state?.inAdBreak) && adEndAt === null) {
-                adEndAt = Date.now();
+            const inAdBreak = sample.state?.inAdBreak;
+            const expectedVisibility = options.hide === 'none' ? sample.state?.hidden === false : isHiddenSample(sample);
+            if (adEndAt === null && adInProgress && inAdBreak === false && expectedVisibility) {
+                adEndAt = sample.at;
                 log('ad break ended');
             }
+            adInProgress = inAdBreak ?? adInProgress;
             if (adEndAt !== null && Date.now() - adEndAt >= options.afterBreak * 1000) break;
             await sleep(3000);
         }
