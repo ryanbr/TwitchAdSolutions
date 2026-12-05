@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.83 (and vaft-testing 715.0.39) — early release now also matches Twitch's elapsed-time figure.** When early release drops the finished ad from the playlist, it already numbers the remaining segments exactly as Twitch later does. Twitch's playlist also carries `#EXT-X-TWITCH-ELAPSED-SECS`, the stream time of the first listed segment, which Twitch raises by the dropped segments' length when it releases the ad itself. vaft left it unchanged, so every released playlist claimed a stream time up to 60s behind Twitch's own (36.5s after a 2-ad pod). It is now raised by the dropped duration: on every captured break, 698 of 707 segments get exactly the figure Twitch later serves, and the other 9 are within 0.8s, where Twitch's own figure disagrees with its segment lengths. No playback problem was seen from it (15 of 15 field breaks played on); this keeps the released playlist identical to Twitch's. Found via TTV-AB 30.0.0, which raises it in its own version of the release. Tested by replaying every captured break through the shipped code in all four vaft files; the check fails on the previous version.
+
+### Fixed
 - **video-swap-new 1.113 (and video-swap-new-testing 646) — Twitch refusing a stream now reaches the player.** When video-swap-new still had the stream's details from earlier, it fetched the master playlist again only to read its server time, then served its saved copy as a success whatever Twitch answered. So if Twitch refused the stream (offline, subscriber-only, region-blocked), the player never saw the refusal and played on from the saved copy. A refusal is now passed through. vaft was not affected. Found via `xBandaku/TwitchAdSolutions` `8c337d1`. Tested by driving each file's shipped fetch hook with a saved stream entry: a 403 reaches the player, a 200 is served as before; the test fails on the previous version.
 
 ### Fixed
