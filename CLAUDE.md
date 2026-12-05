@@ -54,7 +54,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.85/171, video-swap-new 1.113/81, strip 1.19/36, twitch-brave-fix 1.3.4. Testing: vaft 715.0.42/757, video-swap-new -/646. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.86/172, video-swap-new 1.113/81, strip 1.19/36, twitch-brave-fix 1.3.4. Testing: vaft 715.0.43/758, video-swap-new -/646. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -408,6 +408,8 @@ Scope of FFZ's override, since it is easy to overstate (and v68.5.25-26 did): th
 Resolve the player element with `getPlayerVideoElement()`, never `document.getElementsByTagName('video')[0]`. A test fails the build on any `videos[0]` outside a comment in the vaft files; video-swap-new still resolves by DOM order, as it has no such helper.
 
 Both signals feed one `isAdVideo` flag, which also gates the restore branch â€” a label-detected ad would otherwise be un-hidden on the next tick.
+
+**The `Blocking ads` banner shows only while `playerBufferState.isLive`**, which the buffer monitor sets from the player's `content.type`. Until 68.5.86 a tick that could not read the player (null lookup, no `core`, a thrown lookup) set it false and hid the banner mid-break (field report 2026-12-06: the banner did not always show). An unreadable or untyped player now keeps the last value; only a reported non-`live` type hides it, logged once per break with the type (`loggedBannerNotLive`, `contentType`). `bannerLiveUnknown` runs the shipped block and banner function.
 
 Called on every buffer monitor tick. The SDA hide guards via `dataset.tasHidden` to skip already-hidden elements; the video-ad hide re-asserts its inline style every tick, since a React re-render can drop the style while keeping the element.
 
