@@ -5554,28 +5554,30 @@ function earlyReleaseExperiments() {
         throw new Error('unbalanced');
     };
     for (const file of VAFT.filter((f) => !TESTING.includes(f))) {
-        check(file + ': release has the reload skip (68.5.80) but not the 1-segment release', () => {
+        check(file + ': release has the reload skip, on by default since 68.5.84, but not the 1-segment release', () => {
             const src = read(file);
             assert.ok(!src.includes('EarlyReleaseMinLive'));
-            assert.ok(src.includes('scope.EarlyReleaseSkipReload = false;') && src.includes('EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};'));
+            assert.ok(src.includes('scope.EarlyReleaseSkipReload = true;') && src.includes('EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};'));
         });
-        check(file + ': the reload skip is on only for the exact string true, and says so', () => {
+        check(file + ': the reload skip is off only for the exact string false; true is accepted silently, anything else reported', () => {
             const src = read(file);
+            // Start from the shipped default, so a harness value cannot stand in for it.
+            const def = /scope\.EarlyReleaseSkipReload = (true|false);/.exec(src)[1];
             const at = src.indexOf("const lsEarlyReleaseSkipReload = localStorage.getItem('twitchAdSolutions_earlyReleaseSkipReload');");
             const block = src.slice(at, src.indexOf('const lsDisableVodAdBlock', at));
-            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseSkipReload = false;\n' + block + '\nreturn EarlyReleaseSkipReload;')(
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseSkipReload = ' + def + ';\n' + block + '\nreturn EarlyReleaseSkipReload;')(
                 { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
-            assert.deepStrictEqual([run(null).on, run(null).logs.length], [false, 0]);
-            assert.deepStrictEqual([run('false').on, run('false').logs.length], [false, 0]);
-            assert.ok(run('true').on && /ENABLED/.test(run('true').logs[0]));
-            assert.ok(!run('yes').on && /ignored/.test(run('yes').logs[0]));
+            assert.deepStrictEqual([run(null).on, run(null).logs.length], [true, 0]);
+            assert.deepStrictEqual([run('true').on, run('true').logs.length], [true, 0]);
+            assert.ok(!run('false').on && /DISABLED/.test(run('false').logs[0]));
+            assert.ok(run('yes').on && /stays ON/.test(run('yes').logs[0]));
         });
     }
     for (const file of VAFT) {
       if (TESTING.includes(file)) {
-        check(file + ': both are off by default, injected, and read from localStorage', () => {
+        check(file + ': minLive defaults to 2 and the skip to on (68.5.84), both injected and read from localStorage', () => {
             const src = read(file);
-            assert.ok(src.includes('scope.EarlyReleaseMinLive = 2;') && src.includes('scope.EarlyReleaseSkipReload = false;'));
+            assert.ok(src.includes('scope.EarlyReleaseMinLive = 2;') && src.includes('scope.EarlyReleaseSkipReload = true;'));
             assert.ok(src.includes('EarlyReleaseMinLive = ${EarlyReleaseMinLive};') && src.includes('EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};'));
         });
         const parse = (minLive, skip) => {
@@ -5583,20 +5585,21 @@ function earlyReleaseExperiments() {
             const at = src.indexOf("const lsEarlyReleaseMinLive = localStorage.getItem('twitchAdSolutions_earlyReleaseMinLive');");
             const block = src.slice(at, src.indexOf('const lsDisableVodAdBlock', at));
             const logs = [];
-            const r = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseMinLive = 2, EarlyReleaseSkipReload = false;\n' + block + '\nreturn [EarlyReleaseMinLive, EarlyReleaseSkipReload];')(
+            const def = /scope\.EarlyReleaseSkipReload = (true|false);/.exec(src)[1];
+            const r = new Function('localStorage', 'console', 'let EarlyAdRelease = true, EarlyReleaseMinLive = 2, EarlyReleaseSkipReload = ' + def + ';\n' + block + '\nreturn [EarlyReleaseMinLive, EarlyReleaseSkipReload];')(
                 { getItem: (k) => k.endsWith('MinLive') ? minLive : skip }, { log: (m) => logs.push(String(m)) });
             return { r, logs };
         };
-        check(file + ': minLive takes only 1 (2 is the default), skip only the exact string true, anything else is reported', () => {
-            assert.deepStrictEqual(parse(null, null), { r: [2, false], logs: [] });
-            assert.deepStrictEqual(parse('2', 'false').r, [2, false]);
-            assert.strictEqual(parse('2', 'false').logs.length, 0);
-            const on = parse('1', 'true');
-            assert.deepStrictEqual(on.r, [1, true]);
-            assert.ok(/EarlyReleaseMinLive = 1/.test(on.logs[0]) && /EarlyReleaseSkipReload ENABLED/.test(on.logs[1]));
+        check(file + ': minLive takes only 1 (2 is the default), the skip goes off only for the exact string false, anything else is reported', () => {
+            assert.deepStrictEqual(parse(null, null), { r: [2, true], logs: [] });
+            assert.deepStrictEqual(parse('2', 'true').r, [2, true]);
+            assert.strictEqual(parse('2', 'true').logs.length, 0);
+            const changed = parse('1', 'false');
+            assert.deepStrictEqual(changed.r, [1, false]);
+            assert.ok(/EarlyReleaseMinLive = 1/.test(changed.logs[0]) && /EarlyReleaseSkipReload DISABLED/.test(changed.logs[1]));
             const bad = parse('0', 'yes');
-            assert.deepStrictEqual(bad.r, [2, false]);
-            assert.ok(/ignored; use 1 or 2/.test(bad.logs[0]) && /ignored/.test(bad.logs[1]));
+            assert.deepStrictEqual(bad.r, [2, true]);
+            assert.ok(/ignored; use 1 or 2/.test(bad.logs[0]) && /stays ON/.test(bad.logs[1]));
         });
       }
         check(file + ': the skip is captured before EarlyReleasedSources is cleared, and needs a released main playlist', () => {
@@ -5634,7 +5637,7 @@ function earlyReleaseExperiments() {
         // The main-thread check, run as shipped.
         const check4s = (o) => {
             const block = braceFrom(read(file), "if (e.data.key == 'EarlyReleaseReloadSkipped') {");
-            const v = { currentTime: 100, readyState: 4, paused: false, videoHeight: 1080 };
+            const v = { currentTime: 100, readyState: 4, paused: false, videoHeight: 1080, seekable: { length: 1, end: () => v.currentTime + (o.behind === undefined ? 3 : o.behind) } };
             const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause };
             const logs = [], reloads = [];
             let timer = null, delay = 0;
@@ -5650,6 +5653,18 @@ function earlyReleaseExperiments() {
             assert.strictEqual(r.delay, 4000);
             assert.deepStrictEqual(r.reloads, []);
             assert.ok(r.logs.includes('advanced 4.0s in 4s') && r.logs.includes('1080p') && r.logs.includes('autoplay, 360p'), r.logs);
+        });
+        check(file + ': playback moving but more than 7s behind live gets the reload after all, as doTwitchPlayerTask would', () => {
+            const r = check4s({ behind: 9.5, after: { currentTime: 104 } });
+            assert.deepStrictEqual(r.reloads, [[false, true, 'early']]);
+            assert.ok(r.logs.includes('9.5s behind live') && r.logs.includes('reset latency'), r.logs);
+            const near = check4s({ behind: 6.9, after: { currentTime: 104 } });
+            assert.deepStrictEqual(near.reloads, [], 'within 7s of live the skip stands');
+            assert.ok(near.logs.includes('6.9s behind live') && near.logs.includes('resumed without it'), near.logs);
+            for (const seekable of [{ length: 0 }, { length: 1, end: () => NaN }, { length: 1, end: () => 1e9 }, undefined]) {
+                const unk = check4s({ after: { currentTime: 104, seekable } });
+                assert.deepStrictEqual(unk.reloads, [], 'unknown latency keeps the skip: playback is already verified moving');
+            }
         });
         check(file + ': a stalled player gets the hard reload after all', () => {
             for (const after of [{ currentTime: 100.5 }, { currentTime: 104, readyState: 2 }, { currentTime: 104, paused: true }]) {

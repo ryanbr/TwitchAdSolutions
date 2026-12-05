@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.83
+// @version      68.5.84
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 169;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 170;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -114,7 +114,7 @@
         scope.FastAutoplayFirstTry = true;// When the prior break committed autoplay-via-escape-hatch, prepend autoplay (360p) to position 0 of playerTypesToTry on the next break — autoplay wins on first probe (~340ms) instead of cycling through 4 Source types (~1.5-2s). Auto-resets when a Source-tier type wins (channel recovered), so quality returns to full automatically if Twitch ever brings back non-ad-laden Source backups. Default on as of v67.1.0 — field data (project_all_channels_csai_only_marked) confirms every observed channel exhausts Source-tier on every break. Opt-out via localStorage twitchAdSolutions_fastAutoplayFirstTry=false.
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
         scope.EarlyAdRelease = true;// Default on since v68.5.81 (opt out: twitchAdSolutions_earlyAdRelease=false): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
-        scope.EarlyReleaseSkipReload = false;// Opt-in (twitchAdSolutions_earlyReleaseSkipReload=true, needs EarlyAdRelease): after a break whose main playlist was released, skip the end-of-break hard reload; the page reloads after all if playback has not resumed 4s later
+        scope.EarlyReleaseSkipReload = true;// Default on since v68.5.84 (opt out: twitchAdSolutions_earlyReleaseSkipReload=false; needs EarlyAdRelease): after a break whose main playlist was released, skip the end-of-break hard reload; the page reloads after all if playback has not resumed 4s later
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup) — observed correlation in field + TTV-AB maintainer hypothesis. Spoof-accepted (no GQL rejection) does NOT prove not-fingerprinted; Twitch can 200-OK while using the beacon pattern as silent detection input. Opt in by setting twitchAdSolutions_disableAdSpoofing=false to re-enable the GQL ad-tracking beacons (video_ad_impression, video_ad_quartile_complete x 4, video_ad_pod_complete).
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
@@ -693,8 +693,21 @@
                             const advanced = (v && v === ev && Number.isFinite(t0)) ? v.currentTime - t0 : NaN;
                             const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p' : 'no video element';
                             const fromBackup = e.data.backup ? ' (break was served from ' + e.data.backup + (e.data.backup === 'autoplay' ? ', 360p' : '') + ')' : '';
-                            if (v && !v.paused && v.readyState >= 3 && advanced >= 2) {
-                                console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + desc + fromBackup);
+                            // The reload this replaces went through doTwitchPlayerTask, which reloads even a healthy
+                            // player when it is more than 7s behind live, to reset latency. Keep that half too.
+                            let behindLive = NaN;
+                            try {
+                                if (v && v.seekable && v.seekable.length > 0) {
+                                    const lag = v.seekable.end(v.seekable.length - 1) - v.currentTime;
+                                    if (Number.isFinite(lag) && lag >= 0 && lag < 3600) { behindLive = lag; }
+                                }
+                            } catch {}
+                            const resumed = v && !v.paused && v.readyState >= 3 && advanced >= 2;
+                            if (resumed && behindLive > 7) {
+                                console.log('[AD DEBUG] Skipped-reload check: playback resumed but ' + behindLive.toFixed(1) + 's behind live — reloading after all to reset latency (' + desc + ')' + fromBackup);
+                                doTwitchPlayerTask(false, true, 'early');
+                            } else if (resumed) {
+                                console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + desc + (Number.isFinite(behindLive) ? ', ' + behindLive.toFixed(1) + 's behind live' : '') + fromBackup);
                             } else if (v && v.paused && playerBufferState.userPauseIntent) {
                                 console.log('[AD DEBUG] Skipped-reload check: paused by the user, leaving it (' + desc + ')');
                             } else {
@@ -4963,11 +4976,13 @@
             console.log('[AD DEBUG] twitchAdSolutions_earlyAdRelease is set to ' + JSON.stringify(lsEarlyAdRelease) + ' — stays ON; set it to the exact string false to turn it off');
         }
         const lsEarlyReleaseSkipReload = localStorage.getItem('twitchAdSolutions_earlyReleaseSkipReload');
-        if (lsEarlyReleaseSkipReload === 'true') {
-            EarlyReleaseSkipReload = true;
-            console.log('[AD DEBUG] EarlyReleaseSkipReload ENABLED via localStorage — no end-of-break reload after a released main playlist, unless playback has not resumed 4s later' + (EarlyAdRelease ? '' : '; no effect while twitchAdSolutions_earlyAdRelease is false'));
-        } else if (lsEarlyReleaseSkipReload !== null && lsEarlyReleaseSkipReload !== 'false') {
-            console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseSkipReload is set to ' + JSON.stringify(lsEarlyReleaseSkipReload) + ' — ignored; set it to the exact string true to turn it on');
+        // Default on since v68.5.84. Only the exact string 'false' turns it off; 'true' (the old
+        // opt-in) is accepted silently, and anything else is reported and leaves it on.
+        if (lsEarlyReleaseSkipReload === 'false') {
+            EarlyReleaseSkipReload = false;
+            console.log('[AD DEBUG] EarlyReleaseSkipReload DISABLED via localStorage — the end-of-break hard reload runs after every break, including those whose main playlist was released');
+        } else if (lsEarlyReleaseSkipReload !== null && lsEarlyReleaseSkipReload !== 'true') {
+            console.log('[AD DEBUG] twitchAdSolutions_earlyReleaseSkipReload is set to ' + JSON.stringify(lsEarlyReleaseSkipReload) + ' — stays ON; set it to the exact string false to turn it off');
         }
         const lsDisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock');
         if (lsDisableVodAdBlock === 'true') {
