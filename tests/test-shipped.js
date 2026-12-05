@@ -1178,6 +1178,7 @@ const asyncChecks = (async () => {
     await braveFixRetryHeaders();
     await braveFixRetryFailure();
     await vsnCachedBackupAfterFullSearch();
+    await vsnMasterFailurePassthrough();
     await vsnBackupSearchEndToEnd();
     return logs;
 })();
@@ -1298,6 +1299,64 @@ async function vsnBackupSearchEndToEnd() {
             assert.deepStrictEqual(D.ev.tokens, []);
             assert.deepStrictEqual(D.ev.fetched, []);
             assert.deepStrictEqual(D.ev.posted, []);
+        });
+    }
+}
+
+// video-swap-new reuses a stream entry whose cached variant still answers, and then fetched the
+// master only for its server time, serving the cached master as a 200 whatever Twitch said. So a
+// refusal (offline, subscriber-only, region) never reached the player, which played on from the
+// cached variants. Since 1.113 a non-200 master on that path is passed through. Drives each file's
+// shipped hookWorkerFetch master branch with only the network stubbed. Found via
+// xBandaku/TwitchAdSolutions 8c337d1, which restructures the whole branch; only the passthrough is ported.
+async function vsnMasterFailurePassthrough() {
+    const master = require('./fixtures/midroll-warn-2026-12-03.json').master;
+    const masterUrl = 'https://usher.ttvnw.net/api/channel/hls/warn.m3u8?allow_source=true';
+    for (const file of VSN) {
+        const run = async (masterStatus) => {
+            const out = { fetched: [], logs: [] };
+            try {
+                const decl = extractFunction(file, 'declareOptions');
+                const keys = Object.keys(new Function(decl + '\nconst o = {}; declareOptions(o); return o;')());
+                const names = ['declareOptions', 'parseAttributes', 'getStreamUrlForResolution', 'setStreamInfoUrls', 'createStreamInfo',
+                               'fetchWithTimeout', 'getServerTimeFromM3u8', 'replaceServerTimeInM3u8', 'absolutizePlaylistUris', 'hookWorkerFetch'];
+                const realFetch = async (url) => {
+                    const u = String(url && url.url || url);
+                    out.fetched.push(u);
+                    if (u.startsWith('https://usher.ttvnw.net/')) {
+                        return masterStatus === 200 ? new Response(master, { status: 200 }) : new Response('refused', { status: masterStatus });
+                    }
+                    return new Response('#EXTM3U\n#EXTINF:2.000,live\nseg.ts\n', { status: 200 });
+                };
+                const extra = { StreamInfosByUrl: 'Object.create(null)', StreamInfos: 'Object.create(null)', V2API: 'false', ClientIntegrityHeader: 'null' };
+                const body = 'const console = { log: (m) => out.logs.push(String(m)), error: (e) => out.logs.push("ERROR " + (e && e.message || e)) };\n'
+                    + Object.entries(extra).filter(([k]) => !keys.includes(k)).map(([k, v]) => 'let ' + k + ' = ' + v + ';').join('\n') + '\n'
+                    + 'let fetch = __realFetch;\n'
+                    + names.map((n) => extractFunction(file, n)).join('\n')
+                    + '\nconst __o = {}; declareOptions(__o);\n'
+                    + keys.map((k) => 'let ' + k + ' = __o.' + k + ';').join('\n')
+                    + '\nconst si = createStreamInfo("warn", "?allow_source=true"); si.Encodings = __master; setStreamInfoUrls(si, __master); StreamInfos["warn"] = si;'
+                    + '\nhookWorkerFetch();\nreturn fetch;';
+                const hooked = new Function('out', '__realFetch', '__master', body)(out, realFetch, master);
+                const res = await Promise.race([hooked(masterUrl), new Promise((r) => setTimeout(() => r('HANG'), 2000))]);
+                out.status = res === 'HANG' ? 'HANG' : res.status;
+                out.text = res === 'HANG' ? '' : await res.text();
+            } catch (e) { out.err = e; }
+            return out;
+        };
+        const refused = await run(403);
+        check(file + ': a master Twitch refuses is passed through even when the cached stream entry is alive', () => {
+            assert.ok(!refused.err, refused.err && refused.err.stack);
+            assert.ok(refused.fetched.some((u) => !u.startsWith('https://usher.ttvnw.net/')), 'the cached variant probe did not run: ' + refused.fetched.join(' '));
+            assert.strictEqual(refused.status, 403, 'served ' + refused.status + ': ' + refused.text.slice(0, 60));
+            assert.strictEqual(refused.text, 'refused');
+        });
+        const ok = await run(200);
+        check(file + ': a master Twitch serves still gets the cached master, as before', () => {
+            assert.ok(!ok.err, ok.err && ok.err.stack);
+            assert.strictEqual(ok.status, 200);
+            assert.ok(ok.text.includes('#EXT-X-STREAM-INF') && ok.text.includes('RESOLUTION=1280x720'), ok.text.slice(0, 80));
+            assert.ok(!ok.logs.some((l) => l.startsWith('ERROR')), ok.logs.join(' | '));
         });
     }
 }

@@ -36,7 +36,7 @@ twitch-videoad.js text/javascript
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 80;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 81;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1144,6 +1144,11 @@ twitch-videoad.js text/javascript
                             const encodingsM3u8Response = await realFetch(url, options);
                             if (encodingsM3u8Response != null && encodingsM3u8Response.status === 200) {
                                 serverTime = getServerTimeFromM3u8(await encodingsM3u8Response.text());
+                            } else if (encodingsM3u8Response != null) {
+                                // Twitch refused this master (offline, subscriber-only, region): pass that on
+                                // rather than serve the cached master as a 200 the player keeps playing from.
+                                resolve(encodingsM3u8Response);
+                                return;
                             }
                         }
                         streamInfo.IsMovingOffBackupEncodings = false;
