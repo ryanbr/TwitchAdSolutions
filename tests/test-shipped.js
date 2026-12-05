@@ -5540,6 +5540,133 @@ function adLadenStallReload() {
 // Testing-only follow-ups to EarlyAdRelease: release after 1 live segment instead of 2
 // (EarlyReleaseMinLive), and skip the end-of-break reload after a released main playlist with a
 // main-thread check that reloads after all when playback has not resumed (EarlyReleaseSkipReload).
+// SameCodecBackup (testing, opt-in): on an HEVC/AV1 stream vaft reloads onto an AVC copy of the
+// master at break start and back at break end. With the flag, a backup whose variant has exactly the
+// playing CODECS, RESOLUTION and FRAME-RATE is served directly instead, so neither reload happens.
+// Same idea as TTV-AB 27.0.0 (4518149). processM3U8 has no harness, so the decision block is sliced
+// out of the shipped file and run, and the helper is run on a real master given an HEVC variant.
+function sameCodecBackup() {
+    console.log('--- SameCodecBackup (testing): HEVC/AV1 backup with the same codec, no reload ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const master = require('./fixtures/midroll-warn-2026-12-03.json').master;
+    // Give the real master an HEVC 1440p60 variant, as a 2K stream's master carries.
+    const HEVC = 'hev1.1.6.L150.90,mp4a.40.2';
+    const firstInf = master.split('\n').findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'));
+    const withHevc = (codecs, res, fps) => {
+        const L = master.split('\n');
+        L.splice(firstInf, 0, '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=' + res + ',CODECS="' + codecs + '",FRAME-RATE=' + fps + ',VIDEO="chunked"', 'https://backup.example/v1/playlist/HEVC.m3u8');
+        return L.join('\n');
+    };
+    const playing = { Resolution: '2560x1440', FrameRate: 60, Codecs: HEVC };
+    for (const file of VAFT.filter((f) => !TESTING.includes(f))) {
+        check(file + ': release does not carry SameCodecBackup', () => {
+            assert.ok(!read(file).includes('SameCodecBackup') && !read(file).includes('isSameCodecVariant'));
+        });
+    }
+    check('SameCodecBackup: isSameCodecVariant is identical in both testing files and serialized into the worker', () => {
+        assert.strictEqual(extractFunction(TESTING[0], 'isSameCodecVariant'), extractFunction(TESTING[1], 'isSameCodecVariant'));
+        for (const f of TESTING) { assert.ok(read(f).includes('${isSameCodecVariant.toString()}'), f); }
+    });
+    for (const file of TESTING) {
+        const helper = () => new Function(extractFunction(file, 'parseAttributes') + '\n' + extractFunction(file, 'isSameCodecVariant') + '\nreturn isSameCodecVariant;')();
+        check(file + ': isSameCodecVariant matches only the exact codec, resolution and frame rate', () => {
+            const same = helper();
+            const url = 'https://backup.example/v1/playlist/HEVC.m3u8';
+            assert.strictEqual(same(playing, withHevc(HEVC, '2560x1440', '60.000'), url), true);
+            assert.strictEqual(same(playing, withHevc(HEVC, '2560x1440', '60.000'), url + '  '), true, 'trailing space, as getStreamUrlForResolution trims');
+            assert.strictEqual(same(playing, withHevc('hvc1.2.4.L150.90,mp4a.40.2', '2560x1440', '60.000'), url), false, 'another HEVC profile');
+            assert.strictEqual(same(playing, withHevc('av01.0.12M.08,mp4a.40.2', '2560x1440', '60.000'), url), false, 'AV1');
+            assert.strictEqual(same(playing, withHevc(HEVC, '1920x1080', '60.000'), url), false, 'another resolution');
+            assert.strictEqual(same(playing, withHevc(HEVC, '2560x1440', '30.000'), url), false, 'another frame rate');
+            const avc720 = master.split('\n').find((l, i, a) => i > 0 && a[i - 1].includes('RESOLUTION=1280x720')).trim();
+            assert.strictEqual(same(playing, withHevc(HEVC, '2560x1440', '60.000'), avc720), false, 'an AVC variant of the same master');
+            assert.strictEqual(same(playing, withHevc(HEVC, '2560x1440', '60.000'), 'https://elsewhere.example/x.m3u8'), false, 'not in the master');
+            assert.strictEqual(same({ Resolution: '2560x1440', FrameRate: 60, Codecs: '' }, withHevc(HEVC, '2560x1440', '60.000'), url), false, 'unknown playing codec');
+            assert.strictEqual(same(playing, null, url), false);
+        });
+        check(file + ': the flag is off by default, injected, and on only for the exact string true', () => {
+            const src = read(file);
+            assert.ok(src.includes('scope.SameCodecBackup = false;') && src.includes('SameCodecBackup = ${SameCodecBackup};'));
+            const at = src.indexOf("const lsSameCodecBackup = localStorage.getItem('twitchAdSolutions_sameCodecBackup');");
+            const block = src.slice(at, src.indexOf('const lsDisableInAdGapSeek', at));
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let SameCodecBackup = false;\n' + block + '\nreturn SameCodecBackup;')(
+                { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
+            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('false').on, run('false').logs.length], [false, 0, false, 0]);
+            assert.ok(run('true').on && /SameCodecBackup ENABLED/.test(run('true').logs[0]));
+            assert.ok(!run('yes').on && /ignored/.test(run('yes').logs[0]));
+        });
+        check(file + ': the break-start AVC reload is held while the flag decides, and the choice is recorded per type', () => {
+            const src = read(file);
+            const fn = extractFunction(file, 'processM3U8');
+            const decl = fn.indexOf('const deferEnhancedReload = SameCodecBackup && EarlyAdRelease && isEnhanced && !SkipPlayerReloadOnHevc && !AlwaysReloadPlayerOnAd;');
+            const start = fn.indexOf('if (!deferEnhancedReload && ((isEnhanced && !SkipPlayerReloadOnHevc) || AlwaysReloadPlayerOnAd) && streamInfo.ModifiedM3U8');
+            const record = fn.indexOf('if (deferEnhancedReload) { sameCodecByType[playerType] = isSameCodecVariant(currentResolution, encodingsM3u8, streamM3u8Url); }');
+            const decide = fn.indexOf('let sameCodecServed = false;');
+            assert.ok(decl > 0 && start > decl && record > start && decide > record, [decl, start, record, decide].join(','));
+            assert.ok(fn.includes('const stripEnhanced = isEnhanced && streamInfo.ModifiedM3U8 && !sameCodecServed;'));
+            assert.ok(src.includes('LoggedSameCodecBackup: false,'));
+        });
+        // The decision block, run as shipped, against a fake stream state.
+        const decideRun = (o) => {
+            const fn = extractFunction(file, 'processM3U8');
+            const from = fn.indexOf('let sameCodecServed = false;');
+            const to = fn.indexOf('\n', fn.indexOf('const stripEnhanced = isEnhanced && streamInfo.ModifiedM3U8 && !sameCodecServed;'));
+            const posted = [], logs = [];
+            const streamInfo = Object.assign({ ModifiedM3U8: '#EXTM3U avc', IsUsingModifiedM3U8: false, IsShowingAd: true, LoggedSameCodecBackup: false, LastPlayerReload: 0 }, o.si || {});
+            const backupM3u8 = o.backup === undefined ? '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:2.000,live\nhttps://backup.example/live1.ts' : o.backup;
+            // The real ad checks: hasAdTags reads AdSignifiers from the shipped declareOptions.
+            const opts = new Function(extractFunction(file, 'declareOptions') + '\nconst o = {}; declareOptions(o); return o;')();
+            const helpers = new Function('AdSignifiers', extractFunction(file, 'hasAdTags') + '\n' + extractFunction(file, 'getHeldAdSegmentUrls') + '\nreturn { hasAdTags, getHeldAdSegmentUrls };')(opts.AdSignifiers);
+            const r = new Function('deferEnhancedReload', 'backupM3u8', 'backupPlayerType', 'textStr', 'sameCodecByType', 'streamInfo', 'recentlyReloaded', 'isEnhanced', 'currentResolution', 'postMessage', 'console', 'hasAdTags', 'getHeldAdSegmentUrls',
+                fn.slice(from, to) + '\nreturn { sameCodecServed, stripEnhanced };')(
+                o.defer !== false, backupM3u8, o.type || 'embed', o.text === undefined ? backupM3u8 : o.text, o.byType || { embed: true }, streamInfo, !!o.recent, true, playing,
+                (m) => posted.push(m), { log: (m) => logs.push(String(m)) }, helpers.hasAdTags, helpers.getHeldAdSegmentUrls);
+            return Object.assign(r, { posted, logs, streamInfo });
+        };
+        check(file + ': a same-codec backup is served with no reload and no strip-all, logged once per break', () => {
+            const r = decideRun({});
+            assert.deepStrictEqual(r.posted, []);
+            assert.strictEqual(r.sameCodecServed, true);
+            assert.ok(!r.stripEnhanced, 'a same-codec backup must not be stripped whole');
+            assert.strictEqual(r.streamInfo.IsUsingModifiedM3U8, false);
+            assert.ok(/Same-codec backup \(SameCodecBackup\): embed has hev1/.test(r.logs[0]), r.logs.join('|'));
+            assert.strictEqual(decideRun({ si: { LoggedSameCodecBackup: true } }).logs.length, 0);
+        });
+        check(file + ': a same-codec backup carrying any ad gets the AVC reload: an ad on an HEVC playlist is a 403, not a blank', () => {
+            const marked = '#EXTM3U\n#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=15.0\n#EXTINF:2.000,live\nhttps://backup.example/live1.ts';
+            const labelled = '#EXTM3U\n#EXTINF:2.000,DCM|1\nhttps://backup.example/ad1.ts\n#EXTINF:2.000,live\nhttps://backup.example/live1.ts';
+            for (const backup of [marked, labelled]) {
+                const r = decideRun({ backup });
+                assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer' }]);
+                assert.ok(!r.sameCodecServed && r.stripEnhanced);
+                assert.ok(/has the same codec but carries ads/.test(r.logs[0]), r.logs.join('|'));
+            }
+        });
+        check(file + ': any other outcome reloads onto AVC as without the flag', () => {
+            for (const o of [{ byType: { embed: false } }, { backup: null, text: '#EXTM3U main' }, { byType: { site: true } }]) {
+                const r = decideRun(o);
+                assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer' }], JSON.stringify(o));
+                assert.ok(r.streamInfo.IsUsingModifiedM3U8 && r.streamInfo.LastPlayerReload > 0);
+                assert.ok(r.stripEnhanced, 'the outgoing enhanced playlist is stripped whole, as before');
+                assert.ok(/No same-codec backup/.test(r.logs[0]));
+            }
+        });
+        check(file + ': no reload twice, none in the post-ad re-entry window, none without an AVC master, nothing with the flag off', () => {
+            // A teardown on a concurrent poll already restored the original master: switching to AVC now would outlive the break.
+            const ended = decideRun({ si: { IsShowingAd: false } });
+            assert.deepStrictEqual([ended.posted, ended.streamInfo.IsUsingModifiedM3U8], [[], false]);
+            assert.deepStrictEqual(decideRun({ byType: { embed: false }, si: { IsUsingModifiedM3U8: true } }).posted, []);
+            assert.deepStrictEqual(decideRun({ byType: { embed: false }, recent: true }).posted, []);
+            const noAvc = decideRun({ byType: { embed: false }, si: { ModifiedM3U8: null } });
+            assert.deepStrictEqual(noAvc.posted, []);
+            assert.ok(!noAvc.stripEnhanced);
+            const off = decideRun({ defer: false });
+            assert.deepStrictEqual([off.posted, off.logs, off.sameCodecServed], [[], [], false]);
+            assert.ok(off.stripEnhanced, 'flag off: stripEnhanced exactly as before');
+        });
+    }
+}
+
 function earlyReleaseExperiments() {
     console.log('--- EarlyAdRelease experiments (testing): 1 live segment, no end-of-break reload ---');
     const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
@@ -7756,6 +7883,7 @@ asyncChecks.then(() => {
     lastResortHold();
     earlyAdRelease();
     earlyReleaseExperiments();
+    sameCodecBackup();
     adLadenStallReload();
     stripBannerReconnect();
     pruneKeepsNewest();
