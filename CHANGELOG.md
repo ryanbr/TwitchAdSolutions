@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Fixed
+- **video-swap-new 1.113 (and video-swap-new-testing 646) — Twitch refusing a stream now reaches the player.** When video-swap-new still had the stream's details from earlier, it fetched the master playlist again only to read its server time, then served its saved copy as a success whatever Twitch answered. So if Twitch refused the stream (offline, subscriber-only, region-blocked), the player never saw the refusal and played on from the saved copy. A refusal is now passed through. vaft was not affected. Found via `xBandaku/TwitchAdSolutions` `8c337d1`. Tested by driving each file's shipped fetch hook with a saved stream entry: a 403 reaches the player, a 200 is served as before; the test fails on the previous version.
+
+### Fixed
 - **vaft 68.5.82, vaft-testing 715.0.38, video-swap-new 1.112, video-swap-new-testing 645 — the uBlock files no longer break other sites when added as a filter list (#331).** The `-ublock-origin.js` files are scriptlet resources for `userResourcesLocation`, but added under Filter lists → Custom, uBlock Origin reads every line as a filter. Lines with a space are rejected, which is nearly all of them, but since 68.5.19 (1 Dec) a comment line holding only `//` became a filter matching every https URL (`//*` in uBO's logger), so sites like Google, YouTube and Reddit stopped loading. Those lines are gone from all seven script files, and a test now fails on any uBlock file line that uBO would read as a filter for every site. The README links now say `uBO scriptlet (userResourcesLocation)` and warn against adding the url as a filter list, where it never blocked Twitch ads anyway. No behaviour change.
 
 ### Changed
