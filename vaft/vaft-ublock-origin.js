@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 171;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 172;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3178,6 +3178,8 @@ twitch-videoad.js text/javascript
         lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,
         position: 0,
+        contentType: '',// the player's last reported content type (live, vod, clip); kept when a tick cannot read it
+        loggedBannerNotLive: false,// once per break: the banner was hidden because the player reported non-live content
         reloadSkippedAt: 0,// when the end-of-break reload was last skipped and the 4s check kept the skip
         positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
@@ -3604,13 +3606,20 @@ twitch-videoad.js text/javascript
         } else if (!isActivelyStrippingAds && playerBufferState.adStallStartAt) {
             playerBufferState.adStallStartAt = 0;
         }
-        const isLive = playerForMonitoringBuffering?.state?.props?.content?.type === 'live';
-        if (playerBufferState.isLive && !isLive) {
-            updateAdblockBanner({
-                hasAds: false
-            });
+        // Only a player that reports its content type says whether it is live. A tick that cannot find
+        // the player (mid-reload, no core yet, a lookup error) or finds no content type is unknown, and
+        // reading that as not live hid the ad-break banner until the next tick, or for good.
+        const contentType = playerForMonitoringBuffering?.state?.props?.content?.type;
+        if (contentType) {
+            const isLive = contentType === 'live';
+            if (playerBufferState.isLive && !isLive) {
+                updateAdblockBanner({
+                    hasAds: false
+                });
+            }
+            playerBufferState.isLive = isLive;
+            playerBufferState.contentType = contentType;
         }
-        playerBufferState.isLive = isLive;
         // Force immediate tick when tab becomes visible so stalls are caught fast on return
         if (typeof document !== 'undefined' && !monitorPlayerBuffering.visibilityHooked) {
             monitorPlayerBuffering.visibilityHooked = true;
@@ -3909,6 +3918,12 @@ twitch-videoad.js text/javascript
                 const bannerText = 'Blocking' + (data.isMidroll ? ' midroll' : '') + ' ads' + (data.isStrippingAdSegments ? ' (stripping)' : '') + (data.activeBackupPlayerType ? ' (' + data.activeBackupPlayerType + ')' : '');
                 if (adBlockDiv.P.textContent !== bannerText) { adBlockDiv.P.textContent = bannerText; }
                 adBlockDiv.style.display = data.hasAds && playerBufferState.isLive ? 'block' : 'none';
+                if (data.hasAds && !playerBufferState.isLive && !playerBufferState.loggedBannerNotLive) {
+                    playerBufferState.loggedBannerNotLive = true;
+                    console.log('[AD DEBUG] Ad-break banner hidden — the player reports content type ' + playerBufferState.contentType + ', not live');
+                } else if (!data.hasAds) {
+                    playerBufferState.loggedBannerNotLive = false;
+                }
             }
             if (data.hasAds) {
                 hideTwitchAdOverlays();

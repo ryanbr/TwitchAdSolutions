@@ -5269,6 +5269,66 @@ function bannerWriteGuard() {
     });
 }
 
+// The banner shows only while playerBufferState.isLive, which the buffer monitor set every tick
+// from the player lookup. A tick that could not find the player read as not live and hid the banner,
+// so it went missing on some breaks (field report, 2026-12-06). Unknown now keeps the last value.
+function bannerLiveUnknown() {
+    console.log('--- banner: an unreadable player is not "not live" ---');
+    for (const file of VAFT) {
+        const isLiveBlock = () => {
+            const src = read(file);
+            const a = src.indexOf('        const contentType = playerForMonitoringBuffering?.state?.props?.content?.type;');
+            const b = src.indexOf('            playerBufferState.contentType = contentType;\n        }', a);
+            assert.ok(a > 0 && b > a, 'block not found');
+            return src.slice(a, b + '            playerBufferState.contentType = contentType;\n        }'.length);
+        };
+        const tick = (pfmb, state) => {
+            const hides = [];
+            new Function('playerForMonitoringBuffering', 'playerBufferState', 'updateAdblockBanner', isLiveBlock())(pfmb, state, (d) => hides.push(d));
+            return hides;
+        };
+        check(file + ': a tick with no player, or no content type, leaves isLive and the banner alone', () => {
+            for (const pfmb of [null, { state: {} }, { state: { props: {} } }, { state: { props: { content: {} } } }]) {
+                const state = { isLive: true, contentType: 'live' };
+                assert.deepStrictEqual(tick(pfmb, state), [], JSON.stringify(pfmb));
+                assert.strictEqual(state.isLive, true);
+            }
+        });
+        check(file + ': a player reporting vod or clip still hides the banner, and live restores it', () => {
+            const state = { isLive: true, contentType: 'live' };
+            assert.deepStrictEqual(tick({ state: { props: { content: { type: 'vod' } } } }, state), [{ hasAds: false }]);
+            assert.deepStrictEqual([state.isLive, state.contentType], [false, 'vod']);
+            assert.deepStrictEqual(tick({ state: { props: { content: { type: 'live' } } } }, state), []);
+            assert.strictEqual(state.isLive, true);
+        });
+        check(file + ': a banner hidden for non-live content says so once per break', () => {
+            let display = 'none';
+            const div = { P: { textContent: '' }, style: { get display() { return display; }, set display(v) { display = v; } } };
+            const root = { isConnected: true, querySelector: (sel) => sel === '.tas-adblock-overlay' ? div : null };
+            const logs = [];
+            const state = { isLive: false, contentType: 'clip', loggedBannerNotLive: false };
+            const upd = new Function('document', 'playerBufferState', 'console',
+                'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false; const hideTwitchAdOverlays = () => {};\n'
+                + extractFunction(file, 'updateAdblockBanner') + '\nreturn updateAdblockBanner;')(
+                { querySelector: (sel) => sel === '.video-player' ? root : null }, state, { log: (m) => logs.push(m) });
+            const ad = { hasAds: true, isMidroll: true };
+            upd(ad); upd(ad); upd(ad);
+            assert.strictEqual(display, 'none');
+            assert.strictEqual(logs.length, 1);
+            assert.ok(logs[0].includes('content type clip'), logs[0]);
+            upd({ hasAds: false }); upd(ad);
+            assert.strictEqual(logs.length, 2, 'rearmed by the break ending');
+            state.isLive = true; upd(ad);
+            assert.strictEqual(display, 'block');
+            assert.strictEqual(logs.length, 2);
+        });
+        check(file + ': contentType and loggedBannerNotLive are declared in playerBufferState', () => {
+            const src = read(file);
+            assert.ok(/\n        contentType: '',/.test(src) && /\n        loggedBannerNotLive: false,/.test(src));
+        });
+    }
+}
+
 // All backup types ad-laden. A field log (page opened mid-break, 2026-12-04) ran 22 full backup
 // searches in an 86s break, ~100 fresh access tokens, each search holding the playlist ~4s, and
 // sat on a loading circle for 83s; both early reloads came back "still ads". Two changes: after a
@@ -7919,6 +7979,7 @@ asyncChecks.then(() => {
     adUrlRewrite();
     streamInfoFieldsDeclared();
     bannerWriteGuard();
+    bannerLiveUnknown();
     lastResortHold();
     earlyAdRelease();
     earlyReleaseExperiments();
