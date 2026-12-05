@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 753;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 754;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1144,7 +1144,7 @@ twitch-videoad.js text/javascript
             if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME') || (l.startsWith('#EXT-X-DISCONTINUITY') && !l.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE'))) {
                 if (blockStart === -1) { blockStart = i; }
             } else if (l.startsWith('#EXTINF')) {
-                segs.push({ start: blockStart === -1 ? i : blockStart, live: l.includes(',live') });
+                segs.push({ start: blockStart === -1 ? i : blockStart, live: l.includes(',live'), secs: parseFloat(l.slice(8)) || 0 });
                 blockStart = -1;
             }
         }
@@ -1155,6 +1155,8 @@ twitch-videoad.js text/javascript
         const seqMatch = textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
         if (!seqMatch) { return null; }
         const dropped = firstTrailingLive;
+        let droppedSecs = 0;
+        for (let k = 0; k < dropped; k++) { droppedSecs += segs[k].secs; }
         const keepFrom = segs[firstTrailingLive].start;
         const firstSegLine = segs[0].start;
         const out = [];
@@ -1162,6 +1164,11 @@ twitch-videoad.js text/javascript
             const l = lines[i];
             if (i < firstSegLine) {
                 if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { out.push('#EXT-X-MEDIA-SEQUENCE:' + (Number(seqMatch[1]) + dropped)); continue; }
+                if (l.startsWith('#EXT-X-TWITCH-ELAPSED-SECS:')) {
+                    const elapsed = parseFloat(l.slice(27));
+                    out.push(Number.isFinite(elapsed) ? '#EXT-X-TWITCH-ELAPSED-SECS:' + Number((elapsed + droppedSecs).toFixed(3)) : l);
+                    continue;
+                }
                 if (l.startsWith('#EXT-X-START:')) { continue; }
                 if (l.startsWith('#EXT-X-DATERANGE') && /CLASS="twitch-(stitched-ad|ad-quartile|maf-ad)"/.test(l)) { continue; }
                 if (l.startsWith('#EXT-X-DATERANGE') && l.includes('CLASS="twitch-stream-source"') && !l.includes('STREAM-SOURCE="live"')) { continue; }

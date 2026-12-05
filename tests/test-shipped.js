@@ -5744,12 +5744,18 @@ function earlyAdRelease() {
     for (const file of VAFT) {
         check(file + ': early release keeps every live segment on the number Twitch gives it after its own release', () => {
             const { earlyReleasePlaylist } = scope(file, [], []);
-            let checked = 0, released = 0;
+            let checked = 0, released = 0, elapsedChecked = 0, elapsedExact = 0;
+            const elapsedMap = (t) => {
+                const m = new Map(); const L = t.split('\n');
+                let e = Number((t.match(/#EXT-X-TWITCH-ELAPSED-SECS:([\d.]+)/) || [])[1]);
+                for (let i = 0; i < L.length - 1; i++) { if (L[i].startsWith('#EXTINF')) { m.set(L[i + 1].trim(), e); e += parseFloat(L[i].slice(8)); } }
+                return m;
+            };
             for (const name of fixtures) {
                 const polls = mainSessionPolls(require('./fixtures/' + name).mediaPolls);
                 const lastMarked = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
-                const truth = new Map();
-                if (lastMarked >= 0) { for (const p of polls.slice(lastMarked + 1)) { for (const [u, v] of segMap(p)) { truth.set(u, v.seq); } } }
+                const truth = new Map(), truthElapsed = new Map();
+                if (lastMarked >= 0) { for (const p of polls.slice(lastMarked + 1)) { for (const [u, v] of segMap(p)) { truth.set(u, v.seq); } for (const [u, e] of elapsedMap(p)) { truthElapsed.set(u, e); } } }
                 for (const p of polls) for (const minLive of [2, 1]) {
                     const r = earlyReleasePlaylist(p, minLive);
                     if (!r) { continue; }
@@ -5758,6 +5764,17 @@ function earlyAdRelease() {
                         assert.ok(v.live, name + ': an ad segment survived the release');
                         if (truth.has(u)) { checked++; assert.strictEqual(v.seq, truth.get(u), name + ': ' + u + ' renumbered'); }
                     }
+                    // EXT-X-TWITCH-ELAPSED-SECS is the first listed segment's elapsed time, and Twitch raises
+                    // it by the dropped segments' duration when it releases the block itself (TTV-AB 30.0.0).
+                    // Within 1s, not exact: on midroll-fulltail Twitch counts a whole 2s across a live segment
+                    // that lists less, so its own figure disagrees with its durations by 0.759s there.
+                    for (const [u, e] of elapsedMap(r.text)) {
+                        if (!truthElapsed.has(u)) { continue; }
+                        elapsedChecked++;
+                        const d = Math.abs(e - truthElapsed.get(u));
+                        assert.ok(d < 1, name + ': ELAPSED-SECS off by ' + d.toFixed(3) + 's for ' + u);
+                        if (d < 0.001) { elapsedExact++; }
+                    }
                     assert.ok(!/CLASS="twitch-(stitched-ad|ad-quartile)"/.test(r.text), name + ': an ad marker survived');
                     assert.ok(r.text.includes('STREAM-SOURCE="live"'), name + ': the live marker was dropped');
                     assert.ok(!r.text.includes('#EXT-X-DISCONTINUITY'), name + ': a discontinuity survived');
@@ -5765,6 +5782,7 @@ function earlyAdRelease() {
             }
             // A floor, so the check cannot pass by releasing nothing: 8 fixtures reach the live marker.
             assert.ok(released >= 200 && checked >= 1200, 'released ' + released + ' polls, checked ' + checked + ' segments');
+            assert.ok(elapsedChecked >= 1200 && elapsedExact / elapsedChecked > 0.97, 'ELAPSED-SECS: ' + elapsedExact + ' of ' + elapsedChecked + ' exact');
         });
         check(file + ': nothing to release on a clean poll, an all-ad poll, or ad at the edge', () => {
             const { earlyReleasePlaylist } = scope(file, [], []);
