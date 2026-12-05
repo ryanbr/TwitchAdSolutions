@@ -257,7 +257,7 @@ async function bootRecovery(page, context, file) {
                     self.postMessage({ key: 'UpdateAdBlockBanner', hasAds: !event.data.fixtureAdEnd, isMidroll: true,
                         isStrippingAdSegments: false, activeBackupPlayerType: 'popout', channelName: 'fixture-channel', sessionId: 1 });
                 } else if (event.data.fixtureReload) {
-                    self.postMessage({ key: 'ReloadPlayer', kind: event.data.kind, channelName: 'fixture-channel', sessionId: 1 });
+                    self.postMessage({ key: 'ReloadPlayer', kind: event.data.kind, channelName: event.data.channelName || 'fixture-channel', sessionId: 1 });
                 } else return;
                 self.postMessage({ fixtureAck: true });
             });
@@ -274,7 +274,7 @@ async function bootRecovery(page, context, file) {
             worker.addEventListener('message', ack);
             worker.postMessage(message);
         });
-        fixture.reload = kind => fixture.send({ fixtureReload: true, kind });
+        fixture.reload = (kind, channelName) => fixture.send({ fixtureReload: true, kind, channelName });
         fixture.adBreak = () => fixture.send({ fixtureAdBreak: true });
         fixture.endAdBreak = () => fixture.send({ fixtureAdEnd: true });
     });
@@ -295,6 +295,31 @@ test.afterEach(async ({ page }, testInfo) => {
 
 for (const script of scripts) {
     if (script.file.startsWith('vaft/vaft')) {
+        test('synthetic resilience: ' + script.file + ' replaces a deferred reset after the hidden tab changes channels', async ({ page, context }) => {
+            await bootRecovery(page, context, script.file);
+            const reloads = await page.evaluate(async () => {
+                let hidden = true;
+                Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+                const fixture = window.__recoveryFixture;
+                await fixture.reload('early');
+                history.pushState({}, '', '/next-channel');
+                fixture.current.core.state.path = fixture.current.core.state.path.replace('fixture-channel', 'next-channel');
+                await fixture.reload('worker-recovery', 'next-channel');
+                const countWhileHidden = fixture.reloads.length;
+                hidden = false;
+                document.dispatchEvent(new Event('visibilitychange'));
+                const deferred = window.twitchAdSolutionsTools.diagnostics().events.filter(event => event.event === 'deferred-task');
+                return { countWhileHidden, countAfterShow: fixture.reloads.length, reasons: deferred.map(event => event.reason) };
+            });
+            expect(reloads).toEqual({ countWhileHidden: 0, countAfterShow: 1, reasons: ['worker-recovery'] });
+            await page.evaluate(() => window.twitchAdSolutionsTools.openSettings());
+            const dialog = page.getByRole('dialog');
+            await dialog.locator('#timeline summary').click();
+            await expect(dialog.locator('#event-list')).toContainText('Deferred player task resumed: worker-recovery');
+            await dialog.getByRole('button', { name: 'Generate bug report' }).click();
+            await expect(dialog.locator('#bug-report')).toHaveValue(/Deferred player task resumed: worker-recovery/);
+        });
+
         test('synthetic resilience: ' + script.file + ' recovers after a native internal pause with a playing logical player', async ({ page, context }) => {
             await bootRecovery(page, context, script.file);
             await page.clock.runFor(600);
@@ -728,7 +753,99 @@ for (const script of scripts) {
         });
     }
 
+    if (/^(vaft\/vaft|video-swap-new\/)/.test(script.file)) {
+        test('synthetic resilience: ' + script.file + ' resumes the same hidden player and leaves a different channel paused', async ({ page, context }) => {
+            await bootRecovery(page, context, script.file);
+            const outcome = await page.evaluate(() => {
+                let hidden = false;
+                Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+                const changeVisibility = value => {
+                    hidden = value;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };
+                const original = window.__recoveryFixture.current.video;
+                changeVisibility(true);
+                original.pause();
+                changeVisibility(false);
+                const resumed = !original.paused;
+
+                changeVisibility(true);
+                original.pause();
+                history.pushState({}, '', '/different-channel');
+                const next = document.createElement('video');
+                next.src = original.src;
+                next.muted = true;
+                original.replaceWith(next);
+                const owner = document.getElementById('root')._reactRootContainer._internalRoot.current.child.stateNode;
+                owner.props.mediaPlayerInstance = {
+                    ...owner.props.mediaPlayerInstance, video: next, getHTMLVideoElement: () => next, isPaused: () => next.paused
+                };
+                changeVisibility(false);
+                return { resumed, newVideoPaused: next.paused };
+            });
+            expect(outcome).toEqual({ resumed: true, newVideoPaused: true });
+        });
+    }
+
     if (script.worker) {
+        test('synthetic resilience: ' + script.file + ' filters only ad byte ranges and honors aborted media requests', async ({ page, context }) => {
+            await boot(page, context, script.file);
+            const ranges = [];
+            await context.route('https://www.twitch.tv/fixtures/shared.ts', route => {
+                const range = route.request().headers().range;
+                ranges.push(range);
+                return route.fulfill({
+                    status: 206, contentType: 'video/mp2t',
+                    headers: { 'content-range': range.replace('=', ' ') + '/12' },
+                    body: range === 'bytes=0-5' ? 'AD!!!!' : 'LIVE!!'
+                });
+            });
+            const result = await page.evaluate(async legacy => {
+                const source = [
+                    'onmessage = async ({data}) => {',
+                    "const uri = 'https://www.twitch.tv/fixtures/shared.ts';",
+                    "const playlist = '#EXTM3U\\n#EXT-X-VERSION:4\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:100\\n'",
+                    "    + '#EXTINF:2,ad\\n#EXT-X-BYTERANGE:6@0\\n' + uri + '\\n#EXTINF:2,live\\n#EXT-X-BYTERANGE:6\\n' + uri + '\\n';",
+                    "const stream = data.legacy ? undefined : createStreamInfo('fixture-channel', '', '');",
+                    'stripAdSegments(playlist, false, stream);',
+                    'const read = async (input, options) => {',
+                    '    try {',
+                    '        const response = await fetch(input, options);',
+                    "        const type = response.headers.get('content-type');",
+                    "        return { status: response.status, type, text: type === 'video/mp4' ? null : await response.text() };",
+                    '    } catch (error) { return { error: error.name }; }',
+                    '};',
+                    "const adOptions = { headers: { Range: 'bytes=0-5' } };",
+                    'const ad = await read(uri, adOptions);',
+                    "const live = await read(new Request(uri, { headers: { Range: 'bytes=6-11' } }));",
+                    'const controller = new AbortController();',
+                    'controller.abort();',
+                    'const options = { ...adOptions, signal: controller.signal };',
+                    'const aborted = await read(uri, options);',
+                    'const abortedRequest = await read(new Request(uri, options));',
+                    'postMessage({ fixture: true, ad, live, aborted, abortedRequest, recovery: stream?.RecoveryM3U8 });',
+                    '};'
+                ].join('\n');
+                const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+                try {
+                    return await new Promise((resolve, reject) => {
+                        worker.addEventListener('message', event => { if (event.data.fixture) resolve(event.data); });
+                        worker.addEventListener('error', event => reject(new Error(event.message)), { once: true });
+                        worker.postMessage({ legacy });
+                    });
+                } finally { worker.terminate(); }
+            }, script.file.startsWith('strip/'));
+            expect(result.ad).toEqual({ status: 200, type: 'video/mp4', text: null });
+            expect(result.live).toEqual({ status: 206, type: 'video/mp2t', text: 'LIVE!!' });
+            expect(result.aborted).toEqual({ error: 'AbortError' });
+            expect(result.abortedRequest).toEqual({ error: 'AbortError' });
+            expect(ranges).toEqual(script.file.startsWith('strip/') ? ['bytes=0-5', 'bytes=6-11'] : ['bytes=6-11']);
+            if (!script.file.startsWith('strip/')) {
+                expect(result.recovery).toContain('#EXTINF:2,live\n#EXT-X-BYTERANGE:6@6\nhttps://www.twitch.tv/fixtures/shared.ts');
+                expect(result.recovery).not.toContain('#EXTINF:2,ad');
+            }
+        });
+
         test('synthetic resilience: ' + script.file + ' runs its injected worker and replaces cached ad media', async ({ page, context }) => {
             const state = await boot(page, context, script.file);
             const result = await page.evaluate(async () => {
@@ -737,7 +854,9 @@ for (const script of scripts) {
                         if (!event.data.fixture) return;
                         try {
                             if (event.data.cache) AdSegmentCache.set(event.data.url, Date.now());
-                            const response = await fetch(event.data.url);
+                            const url = event.data.url;
+                            const input = event.data.shape === 'request' ? new Request(url) : event.data.shape === 'url' ? new URL(url) : url;
+                            const response = await fetch(input);
                             const body = await response.arrayBuffer();
                             self.postMessage({ fixture: true, status: response.status, type: response.headers.get('content-type'), size: body.byteLength, signature: Array.from(new Uint8Array(body).slice(4, 8)), text: event.data.cache ? null : new TextDecoder().decode(body) });
                         } catch (error) { self.postMessage({ fixture: true, error: error.message }); }
@@ -761,22 +880,99 @@ for (const script of scripts) {
                     const cleanResult = await clean;
                     const blocked = next();
                     worker.postMessage({ fixture: true, cache: true, url: location.origin + '/fixtures/blocked-ad.ts' });
-                    return { ready, clean: cleanResult, blocked: await blocked };
+                    const replacements = [await blocked];
+                    for (const shape of ['request', 'url']) {
+                        const result = next();
+                        worker.postMessage({ fixture: true, cache: true, shape, url: location.origin + '/fixtures/blocked-ad.ts' });
+                        replacements.push(await result);
+                    }
+                    return { ready, clean: cleanResult, replacements };
                 } finally { worker.terminate(); }
             });
             expect(result.ready.ready).toBe(true);
             expect(result.clean.error).toBeUndefined();
             expect(result.clean.status).toBe(200);
             expect(result.clean.text).toBe(cleanPlaylist);
-            expect(result.blocked.error).toBeUndefined();
-            expect(result.blocked.status).toBe(200);
-            expect(result.blocked.type).toBe('video/mp4');
-            expect(result.blocked.size).toBeGreaterThan(200);
-            expect(result.blocked.signature).toEqual([102, 116, 121, 112]);
+            for (const replacement of result.replacements) {
+                expect(replacement.error).toBeUndefined();
+                expect(replacement.status).toBe(200);
+                expect(replacement.type).toBe('video/mp4');
+                expect(replacement.size).toBeGreaterThan(200);
+                expect(replacement.signature).toEqual([102, 116, 121, 112]);
+            }
             // Legacy strip downloads the original before returning its MP4 placeholder.
             expect(state.requests.some(url => url.endsWith('/fixtures/blocked-ad.ts'))).toBe(script.file.startsWith('strip/'));
         });
     }
+}
+
+for (const file of ['video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js', 'strip/strip.user.js']) {
+    test('synthetic resilience: master refreshes and uncommon renditions in ' + file, async ({ page, context }) => {
+        await boot(page, context, file);
+        const masterPath = '/api/v2/channel/hls/fixture-';
+        const header = '#EXTM3U\n#EXT-X-SESSION-DATA:DATA-ID="SERVER-TIME",VALUE="100.1"\n';
+        const video = '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=640x360,CODECS="avc1.4d401e"\n';
+        const live = '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,live\nlive.ts\n';
+        const media = '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,ad\nad.ts\n#EXT-X-TWITCH-PREFETCH:next.ts\n';
+        const mediaUrls = {
+            '/fixtures/query.m3u8': live, '/fixtures/extensionless': media, '/fixtures/audio.m3u8': live,
+            '/fixtures/healthy.m3u8': live
+        };
+        const masters = {
+            'query.m3u8': video + '/fixtures/query.m3u8?playlist_id=fixture\n',
+            'extensionless.m3u8': video + '/fixtures/extensionless\n',
+            'audio.m3u8': '#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS="mp4a.40.2"\n/fixtures/audio.m3u8\n',
+            'unavailable.m3u8': video + '/fixtures/unavailable.m3u8\n' + video + '/fixtures/healthy.m3u8\n',
+            'offline.m3u8': video + '/fixtures/healthy.m3u8\n'
+        };
+        let offlineRequests = 0;
+        await context.route('https://www.twitch.tv' + masterPath + '*', route => {
+            const name = new URL(route.request().url()).pathname.slice(masterPath.length);
+            if (name === 'offline.m3u8' && ++offlineRequests > 1) return route.fulfill({ status: 404, body: 'Offline' });
+            return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: header + masters[name] });
+        });
+        await context.route('https://www.twitch.tv/fixtures/**', route => {
+            const body = mediaUrls[new URL(route.request().url()).pathname];
+            return body ? route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body })
+                : route.fulfill({ status: 404, body: 'Unavailable' });
+        });
+        const results = await page.evaluate(async ({ masterPath, strip }) => {
+            const source = `onmessage = async ({data}) => {
+                try {
+                    const results = [];
+                    for (const path of data) {
+                        const response = await fetch('https://www.twitch.tv' + path);
+                        results.push({ status: response.status, body: await response.text() });
+                    }
+                    postMessage({ fixture: true, results });
+                } catch (error) { postMessage({ fixture: true, error: error.message }); }
+            };`;
+            const urls = ['query', 'query', 'extensionless', 'audio', 'unavailable', 'offline', 'offline']
+                .map(name => masterPath + name + '.m3u8');
+            if (strip) urls.push('/fixtures/extensionless');
+            const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+            try {
+                return await new Promise((resolve, reject) => {
+                    worker.addEventListener('message', event => { if (event.data.fixture) resolve(event.data); });
+                    worker.addEventListener('error', event => reject(new Error(event.message)), { once: true });
+                    worker.postMessage(urls);
+                });
+            } finally { worker.terminate(); }
+        }, { masterPath, strip: file.startsWith('strip/') });
+        expect(results.error).toBeUndefined();
+        const [first, query, extensionless, audio, unavailable, online, offline, stripped] = results.results;
+        expect(first.status).toBe(200);
+        expect(query).toMatchObject({ status: 200, body: expect.stringContaining('/fixtures/query.m3u8?playlist_id=fixture') });
+        expect(extensionless).toMatchObject({ status: 200, body: expect.stringContaining('/fixtures/extensionless') });
+        expect(audio).toMatchObject({ status: 200, body: expect.stringContaining('CODECS="mp4a.40.2"') });
+        expect(unavailable).toMatchObject({ status: 200, body: expect.stringContaining('/fixtures/healthy.m3u8') });
+        expect(online.status).toBe(200);
+        expect(offline).toEqual({ status: 404, body: 'Offline' });
+        if (stripped) {
+            expect(stripped.body).toContain('https://www.twitch.tv/fixtures/ad.ts');
+            expect(stripped.body).not.toContain('TWITCH-PREFETCH');
+        }
+    });
 }
 
 for (const file of scripts.filter(script => script.file.includes('brave-fix')).map(script => script.file)) {
@@ -869,8 +1065,9 @@ test('synthetic resilience: Brave userscript preserves the original response whe
     await boot(page, context, 'vaft/twitch-brave-fix.user.js');
     expect(await page.evaluate(async () => {
         window.__gmFail = true;
-        return (await fetch('https://gql.twitch.tv/gql', { method: 'POST', body: '{}' })).json();
-    })).toEqual({ errors: [{ message: 'failed integrity check' }] });
+        const response = await fetch('https://gql.twitch.tv/gql', { method: 'POST', body: '{}' });
+        return { url: response.url, type: response.type, status: response.status, body: await response.json() };
+    })).toEqual({ url: 'https://gql.twitch.tv/gql', type: 'cors', status: 200, body: { errors: [{ message: 'failed integrity check' }] } });
 });
 
 test('synthetic resilience: Brave preserves byte-array bodies through the retry transport', async ({ page, context }) => {
@@ -944,10 +1141,42 @@ test('synthetic resilience: Brave userscript bounds a silent manager request', a
 });
 
 for (const file of scripts.filter(script => /^(vaft\/vaft|video-swap-new\/)/.test(script.file)).map(script => script.file)) {
+    test('synthetic resilience: token player type applies to Request bodies without changing fetch options in ' + file, async ({ page, context }) => {
+        await boot(page, context, file);
+        await context.route('https://gql.twitch.tv/gql', route => route.fulfill({
+            contentType: 'application/json', json: route.request().postDataJSON()
+        }));
+        const result = await page.evaluate(async () => {
+            const url = 'https://gql.twitch.tv/gql';
+            const body = JSON.stringify({ operationName: 'PlaybackAccessToken', variables: { playerType: 'site' } });
+            const init = Object.freeze({ method: 'POST', body });
+            const plain = await (await fetch(url, init)).json();
+            const request = await (await fetch(new Request(url, init))).json();
+            return [plain.variables.playerType, request.variables.playerType, JSON.parse(init.body).variables.playerType];
+        });
+        expect(result).toEqual(['popout', 'popout', 'site']);
+    });
+
     test('synthetic resilience: settings button moves, hides and reopens with the keyboard in ' + file, async ({ page, context }) => {
         await boot(page, context, file);
         const trigger = page.getByRole('button', { name: 'Ad blocker settings', exact: true });
         const dialog = page.getByRole('dialog', { name: 'Ad blocker settings' });
+        const priorControl = await page.evaluate(() => {
+            const control = document.createElement('button');
+            control.id = 'fixture-player-control';
+            control.textContent = 'Player control';
+            document.body.appendChild(control);
+            return control.id;
+        });
+        await page.locator('#' + priorControl).focus();
+        await page.keyboard.press('Alt+Shift+A');
+        await expect(dialog).toBeVisible();
+        await dialog.evaluate(element => {
+            element.addEventListener('close', () => { element.dataset.fixtureClosed = 'true'; }, { once: true });
+        });
+        await page.keyboard.press('Escape');
+        await expect(page.locator('dialog')).toHaveAttribute('data-fixture-closed', 'true');
+        await expect(page.locator('#' + priorControl)).toBeFocused();
         await trigger.click();
         await dialog.getByLabel('Settings button position').selectOption('top-left');
         await dialog.getByRole('button', { name: 'Save settings' }).click();
@@ -1018,6 +1247,38 @@ for (const file of scripts.filter(script => /^(vaft\/vaft|video-swap-new\/)/.tes
         await page.evaluate(() => window.__diagnosticWorker.terminate());
     });
 
+    test('synthetic resilience: numeric settings keep their values across save, import and reload in ' + file, async ({ page, context }) => {
+        await boot(page, context, file);
+        const script = file.startsWith('vaft/') ? 'vaft' : 'video-swap-new';
+        const settings = () => page.evaluate(() => [window.ReloadCooldownSeconds, window.EarlyReloadPollThreshold]);
+        const trigger = page.getByRole('button', { name: 'Ad blocker settings', exact: true });
+        const dialog = page.getByRole('dialog', { name: 'Ad blocker settings' });
+        await trigger.click();
+        await dialog.getByLabel('Reload cooldown in seconds').fill('1e2');
+        await dialog.getByLabel('Early reload poll threshold').fill('1e1');
+        await dialog.getByRole('button', { name: 'Save settings' }).click();
+        await page.reload();
+        expect(await settings()).toEqual([100, 10]);
+
+        await trigger.click();
+        await dialog.locator('input[type=file]').setInputFiles({
+            name: 'invalid-numeric-settings.json', mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify({ schemaVersion: 1, script, settings: { reloadCooldownSeconds: '0x10' } }))
+        });
+        await expect(dialog.getByRole('status')).toContainText('Invalid value for reloadCooldownSeconds');
+        await expect(dialog.getByLabel('Reload cooldown in seconds')).not.toHaveValue('');
+        expect(await settings()).toEqual([100, 10]);
+        await dialog.locator('input[type=file]').setInputFiles({
+            name: 'numeric-settings.json', mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify({
+                schemaVersion: 1, script, settings: { reloadCooldownSeconds: '2e2', earlyReloadPollThreshold: '2e1' }
+            }))
+        });
+        await expect(dialog.getByRole('status')).toContainText('Settings imported');
+        await page.reload();
+        expect(await settings()).toEqual([200, 20]);
+    });
+
     test('synthetic resilience: playback timeline, shareable report and settings backup in ' + file, async ({ page, context }) => {
         await boot(page, context, file);
         const script = file.startsWith('vaft/') ? 'vaft' : 'video-swap-new';
@@ -1027,7 +1288,9 @@ for (const file of scripts.filter(script => /^(vaft\/vaft|video-swap-new\/)/.tes
         await dialog.getByLabel('Reload cooldown in seconds').fill('45');
         await dialog.getByRole('button', { name: 'Save settings' }).click();
         await page.evaluate(() => {
-            const source = `self.postMessage({key:'TASDiagnostic',event:'backup-selected',playerType:'autoplay',quality:'640x360',durationMs:120,authorization:'OAuth private',url:'https://private.invalid/token'});`
+            const source = `self.postMessage({key:'TASDiagnostic',event:'ad-start'});`
+                + `self.postMessage({key:'TASDiagnostic',event:'ad-end'});`
+                + `self.postMessage({key:'TASDiagnostic',event:'backup-selected',playerType:'autoplay',quality:'640x360',durationMs:120,authorization:'OAuth private',url:'https://private.invalid/token'});`
                 + `self.postMessage({key:'TASLog',text:'[AD DEBUG] New stream session — channel: privatechannel, API: v2 https://edge.invalid/privatepath.m3u8?sig=private'});`;
             window.__diagnosticWorker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
         });
@@ -1050,6 +1313,7 @@ for (const file of scripts.filter(script => /^(vaft\/vaft|video-swap-new\/)/.tes
         expect(reportText).toContain('### Other Twitch extensions installed');
         expect(reportText).toContain('### Troubleshooting');
         expect(reportText).toContain('local diagnostic events; not proof of live playback');
+        expect(reportText).toMatch(/Recent events \(oldest first\)[\s\S]*Ad break started[\s\S]*Ad break ended/);
         expect(reportText).toContain('Backup selected: autoplay / 640x360');
         expect(reportText).not.toContain('private');
 

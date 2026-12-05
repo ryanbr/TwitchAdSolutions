@@ -157,6 +157,8 @@ Browser tests use offline Twitch fixtures in Chromium, Firefox, and WebKit. Wind
 
 Captured fixtures contain sanitized master and media playlists, capture time, endpoint, player type, request parameters, HTTP status, final URL, redirect history, and redaction notes. Tests verify body hashes and report whether enhanced-codec rewriting and the missing-resolution guard were exercised. Successful requests without the trigger do not validate those paths.
 
+`twitch-trigger` and `twitch-maf-ad` are metadata, not ad markers. Synthetic ad playlists should use `twitch-stitched-ad` or `EXT-X-CUE-OUT`.
+
 To capture a currently live channel, run:
 
 ```sh
@@ -171,7 +173,7 @@ To check live playback in a background tab through an ad break (issue #74), run:
 npm run live:background -- CHANNEL
 ```
 
-It opens the channel in a real Chrome with `vaft/vaft.user.js` injected (`--script` picks another userscript), hides the page behind a blank tab (`--hide minimize` or `none`), samples playback every 3 seconds through the ad break, then shows the page again. It drives Chrome over the DevTools protocol, because Playwright reports a hidden page as visible. It needs a Chrome or Edge build that decodes H.264: pass `--chrome PATH` or set `CHROME_PATH`, otherwise it looks for a system install and then Playwright's Chromium. Results go to `background-runs/` (ignored by git): the log, every sample, the diagnostics export while hidden and after showing the page, and `summary.json`. Exit code 0 means an ad break ended while hidden and playback kept moving, 1 means it stalled, and 2 means no break ended while hidden, so the run proves nothing. Channels that serve prerolls to logged-out viewers give the most reliable runs. Chrome treats a fully covered window as hidden too, so leave the window alone while the page is meant to be visible. `npm run live:background -- --help` lists the options.
+It opens the channel in a real Chrome with `vaft/vaft.user.js` injected (`--script` picks another userscript), hides the page behind a blank tab (`--hide minimize` or `none`), samples playback every 3 seconds through the ad break, then shows the page again. It drives Chrome over the DevTools protocol, because Playwright reports a hidden page as visible. It needs a Chrome or Edge build that decodes H.264: pass `--chrome PATH` or set `CHROME_PATH`, otherwise it looks for a system install and then Playwright's Chromium. Results go to `background-runs/` (ignored by git): the log, every sample, the diagnostics export while hidden and after showing the page, and `summary.json`. Exit code 0 means Chrome reported a hidden ad break end and playback advanced over at least six seconds of valid post-break samples. Exit code 1 means the harness observed a post-break stall. Exit code 2 means the observations were inconclusive. Channels that serve prerolls to logged-out viewers give the most reliable runs. Chrome treats a fully covered window as hidden too, so leave the window alone while the page is meant to be visible. `npm run live:background -- --help` lists the options.
 
 Findings and PRs must state `confirmed live`, `reproduced from a captured response`, or `synthetic edge case`, plus any missing evidence. Offline replay does not prove live playback impact. Synthetic-only fixes are preventive hardening.
 
@@ -186,6 +188,8 @@ This command requires the selected tests to fail before the fix with the expecte
 ## Credits and license
 
 Fork of [ryanbr/TwitchAdSolutions](https://github.com/ryanbr/TwitchAdSolutions), originally based on [pixeltris/TwitchAdSolutions](https://github.com/pixeltris/TwitchAdSolutions).
+
+Thanks to [@ryanbr](https://github.com/ryanbr) for maintaining the upstream project and for the research and fixes selectively incorporated into this fork.
 
 Several vaft fixes were ported from [Helli24/TwitchAdSolutions](https://github.com/Helli24/TwitchAdSolutions) by [@Helli24](https://github.com/Helli24): backup media-sequence alignment, unhooked-worker and unregistered-playlist recovery, and kept ad-laden backup sessions.
 

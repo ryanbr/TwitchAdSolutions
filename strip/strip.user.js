@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (strip) - BAD, DON'T USE THIS
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.13
+// @version      1.14
 // @description  Multiple solutions for blocking Twitch ads (strip)
 // @updateURL    https://github.com/xBandaku/TwitchAdSolutions/raw/master/strip/strip.user.js
 // @downloadURL  https://github.com/xBandaku/TwitchAdSolutions/raw/master/strip/strip.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 30;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 31;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping strip as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
@@ -119,7 +119,12 @@
                 const alreadyHooked = prefetchedWorkerJs.includes('hookWorkerFetch');
                 const newBlobStr = `
                     ${stripAdSegments.toString()}
+                    ${hlsByteRange.toString()}
+                    ${getHlsSegments.toString()}
+                    ${adSegmentKey.toString()}
+                    ${hasCachedAdSegment.toString()}
                     ${resolvePlaylistUrls.toString()}
+                    ${getVariantUrls.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
                     ${getWasmWorkerJs.toString()}
@@ -207,21 +212,33 @@
             return line.replace(/([,:])URI="([^"]+)"/g, (_, prefix, uri) => prefix + 'URI="' + resolve(uri) + '"');
         }).join('\n');
     }
+    function getVariantUrls(playlist) {
+        const lines = playlist.split(/\r?\n/);
+        const urls = [];
+        for (let i = 0; i < lines.length - 1; i++) {
+            const uri = lines[i + 1].trim();
+            if (lines[i].startsWith('#EXT-X-STREAM-INF:') && uri && !uri.startsWith('#')) urls.push(uri);
+        }
+        return urls;
+    }
     function hookWorkerFetch() {
         console.log('hookWorkerFetch (strip)');
         const realFetch = fetch;
         fetch = async function(url, options) {
-            if (typeof url === 'string') {
-                if (AdSegmentCache.has(url)) {
+            const input = url;
+            const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input instanceof Request ? input.url : null;
+            if (requestUrl) {
+                url = requestUrl.trimEnd();
+                if (hasCachedAdSegment(url, input, options)) {
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
-                            if (response.status === 200) {
+                            if (response.status === 200 || response.status === 206) {
                                 resolve(await realFetch('data:video/mp4;base64,AAAAKGZ0eXBtcDQyAAAAAWlzb21tcDQyZGFzaGF2YzFpc282aGxzZgAABEltb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAYagAAAAAAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAABqHRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAURtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAALuAAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAADvbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAACzc3RibAAAAGdzdHNkAAAAAAAAAAEAAABXbXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAALuAAAAAAAAzZXNkcwAAAAADgICAIgABAASAgIAUQBUAAAAAAAAAAAAAAAWAgIACEZAGgICAAQIAAAAQc3R0cwAAAAAAAAAAAAAAEHN0c2MAAAAAAAAAAAAAABRzdHN6AAAAAAAAAAAAAAAAAAAAEHN0Y28AAAAAAAAAAAAAAeV0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAoAAAAFoAAAAAAGBbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAA9CQAAAAABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABLG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAOxzdGJsAAAAoHN0c2QAAAAAAAAAAQAAAJBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAoABaABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAAOmF2Y0MBTUAe/+EAI2dNQB6WUoFAX/LgLUBAQFAAAD6AAA6mDgAAHoQAA9CW7y4KAQAEaOuPIAAAABBzdHRzAAAAAAAAAAAAAAAQc3RzYwAAAAAAAAAAAAAAFHN0c3oAAAAAAAAAAAAAAAAAAAAQc3RjbwAAAAAAAAAAAAAASG12ZXgAAAAgdHJleAAAAAAAAAABAAAAAQAAAC4AAAAAAoAAAAAAACB0cmV4AAAAAAAAAAIAAAABAACCNQAAAAACQAAA'));
                             } else {
                                 resolve(response);
                             }
                         };
-                        realFetch(url, options).then(function(response) {
+                        realFetch(input, options).then(function(response) {
                             return processAfter(response);
                         })['catch'](function(err) {
                             reject(err);
@@ -237,7 +254,7 @@
                                 resolve(response);
                             }
                         };
-                        realFetch(url, options).then(function(response) {
+                        realFetch(input, options).then(function(response) {
                             return processAfter(response);
                         })['catch'](function(err) {
                             reject(err);
@@ -251,23 +268,19 @@
                                 const channelName = (new URL(url)).pathname.match(/([^\/]+)(?=\.\w+$)/)?.[0];
                                 let encodingsM3u8 = resolvePlaylistUrls(await response.text(), response.url || url);
                                 const cachedM3u8 = M3U8ChannelCache.get(channelName);
-                                if (cachedM3u8 && (await realFetch(cachedM3u8.match(/^https:.*\.m3u8$/m)?.[0])).status === 200) {
+                                const cachedUrl = cachedM3u8 && getVariantUrls(cachedM3u8)[0];
+                                if (cachedUrl && (await realFetch(cachedUrl)).status === 200) {
                                     encodingsM3u8 = replaceServerTimeInM3u8(cachedM3u8, getServerTimeFromM3u8(encodingsM3u8));
-                                } else if (encodingsM3u8.includes('.m3u8')) {
+                                } else if (getVariantUrls(encodingsM3u8).length > 0) {
                                     M3U8ChannelCache.set(channelName, encodingsM3u8);
                                 }
-                                const lines = encodingsM3u8.replaceAll('\r', '').split('\n');
-                                for (let i = 0; i < lines.length - 1; i++) {
-                                    if (lines[i].startsWith('#EXT-X-STREAM-INF') && lines[i + 1].includes('.m3u8')) {
-                                        M3U8Whitelist.add(lines[i + 1]);
-                                    }
-                                }
+                                for (const variantUrl of getVariantUrls(encodingsM3u8)) M3U8Whitelist.add(variantUrl);
                                 resolve(new Response(encodingsM3u8));
                             } else {
                                 resolve(response);
                             }
                         };
-                        realFetch(url, options).then(function(response) {
+                        realFetch(input, options).then(function(response) {
                             return processAfter(response);
                         })['catch'](function(err) {
                             reject(err);
@@ -275,7 +288,7 @@
                     });
                 }
             }
-            return realFetch.apply(this, arguments);
+            return realFetch.call(this, input, options);
         };
     }
     function getServerTimeFromM3u8(encodingsM3u8) {
@@ -292,10 +305,59 @@
         }
         return newServerTime ? encodingsM3u8.replace(/(SERVER-TIME=")[0-9.]+"/, `SERVER-TIME="${newServerTime}"`) : encodingsM3u8;
     }
+    function hlsByteRange(length, offset) {
+        const start = Number(offset);
+        const end = start + Number(length) - 1;
+        return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start
+            ? { start, end } : null;
+    }
+    function getHlsSegments(lines) {
+        const segments = new Map();
+        let extinfIndex = -1, rangeIndex = -1, previousRange = null, previousUrl;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (line.startsWith('#EXTINF:')) {
+                // An unfinished segment must not donate its tags or offset to the next one.
+                if (extinfIndex !== -1) {
+                    rangeIndex = -1;
+                    previousRange = null;
+                }
+                extinfIndex = i;
+            } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+                rangeIndex = i;
+            } else if (line && !line.startsWith('#')) {
+                let range = null;
+                if (extinfIndex !== -1) {
+                    const match = rangeIndex === -1 ? null : lines[rangeIndex].trim().match(/^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?$/);
+                    if (match) {
+                        const offset = match[2] ?? (previousRange && previousUrl === line ? previousRange.end + 1 : undefined);
+                        range = hlsByteRange(match[1], offset);
+                    }
+                    segments.set(extinfIndex, { url: line, uriIndex: i, rangeIndex, range });
+                }
+                previousRange = range;
+                previousUrl = line;
+                extinfIndex = -1;
+                rangeIndex = -1;
+            }
+        }
+        return segments;
+    }
+    function adSegmentKey(url, range) {
+        return range ? url + '\n' + range.start + '-' + range.end : url;
+    }
+    function hasCachedAdSegment(url, input, options) {
+        if (AdSegmentCache.has(url)) return true;
+        const headers = options?.headers ?? (input instanceof Request ? input.headers : null);
+        if (!headers) return false;
+        const range = /^bytes=(\d+)-(\d+)$/i.exec(new Headers(headers).get('Range')?.trim());
+        return !!range && AdSegmentCache.has(adSegmentKey(url, { start: Number(range[1]), end: Number(range[2]) }));
+    }
     function stripAdSegments(textStr, stripAllSegments) {
         let hasStrippedAdSegments = false;
         let isMidroll = false;
         const lines = textStr.replaceAll('\r', '').split('\n');
+        const segments = getHlsSegments(lines);
         const newAdUrl = 'https://twitch.tv';
         let isLastSegmentLive = false;
         for (let i = 0; i < lines.length; i++) {
@@ -303,12 +365,13 @@
             // Remove tracking urls which appear in the overlay UI
             lines[i] = line
                 .replaceAll(/(X-TV-TWITCH-AD(?:-[A-Z]+)*-URLS?=")[^"]*(")/g, `$1${newAdUrl}$2`);
-            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments)) {
-                const segmentUrl = lines[i + 1];
-                if (!AdSegmentCache.has(segmentUrl)) {
+            const segment = segments.get(i);
+            if (segment && (segment.rangeIndex === -1 || segment.range) && (!line.includes(',live') || stripAllSegments)) {
+                const key = adSegmentKey(segment.url, segment.range);
+                if (!AdSegmentCache.has(key)) {
                     NumStrippedSegments++;
                 }
-                AdSegmentCache.set(segmentUrl, Date.now());
+                AdSegmentCache.set(key, Date.now());
                 hasStrippedAdSegments = true;
             }
             if (line.startsWith('#EXTINF')) {

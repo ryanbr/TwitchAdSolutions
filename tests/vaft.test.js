@@ -1118,14 +1118,14 @@ for (const file of files) {
         for (let poll = 0; poll <= 6; poll++) {
             now = start + poll * 2500;
             let text = clean.replace('SEQUENCE:100', 'SEQUENCE:' + (100 + poll));
-            if (poll % 2) text = text.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-trigger"\n#EXT-X-TARGETDURATION');
+            if (poll % 2) text = text.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXT-X-TARGETDURATION');
             await bounced.context.processM3U8(bounced.url, text, null);
         }
         assert.equal(bounced.stream.IsShowingAd, false);
         const sustained = make();
         await sustained.context.processM3U8(sustained.url, clean, null);
         now += 13000;
-        await sustained.context.processM3U8(sustained.url, clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-trigger"\n#EXT-X-TARGETDURATION'), null);
+        await sustained.context.processM3U8(sustained.url, clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXT-X-TARGETDURATION'), null);
         assert.equal(sustained.stream.PendingAdEndAt, 0);
         assert.equal(sustained.stream.IsShowingAd, true);
     });
@@ -1230,7 +1230,7 @@ for (const file of files) {
             now += timeout;
             throw new Error('fixture timeout');
         };
-        const marked = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-trigger"\n#EXT-X-TARGETDURATION');
+        const marked = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXT-X-TARGETDURATION');
         await context.processM3U8(url, marked, async () => { throw new Error('unexpected fetch'); });
         assert.equal(now, 108000);
         assert.equal(tokens, 2);
@@ -1243,7 +1243,7 @@ for (const file of files) {
     });
 
     test('synthetic resilience: ' + file + ' probes the pinned backup first right after a reload and never pins an ad-laden pick', async () => {
-        const marked = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-trigger"\n#EXT-X-TARGETDURATION');
+        const marked = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXT-X-TARGETDURATION');
         for (const [pinned, cleanTypes, expectedType, expectedPin] of [
             ['popout', ['popout'], 'popout', 'popout'],
             [null, [], 'site', null]
@@ -1389,7 +1389,7 @@ for (const file of files) {
         };
         return { tokens, realFetch };
     }
-    const markedLive = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-trigger"\n#EXT-X-TARGETDURATION');
+    const markedLive = clean.replace('#EXT-X-TARGETDURATION', '#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXT-X-TARGETDURATION');
     const playlistAt = (sequence, newest, marker = '') => '#EXTM3U\n#EXT-X-TARGETDURATION:2\n' + marker + '#EXT-X-MEDIA-SEQUENCE:' + sequence + '\n'
         + [2, 1, 0].map(back => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(newest - back * 2000).toISOString() + '\n#EXTINF:2.000,live\nhttps://fixture.invalid/seg-' + (sequence + 2 - back) + '.ts\n').join('');
 

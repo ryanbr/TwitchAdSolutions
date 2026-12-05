@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.98
+// @version      1.99
 // @updateURL    https://github.com/xBandaku/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/xBandaku/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 66;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 67;// Used to prevent conflicts with outdated versions of the scripts
     const TAS_INSTALL_METHOD = 'userscript';
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -65,9 +65,11 @@
         // (-ad, -mid, -pod, etc.) without requiring an exact -ad suffix. Twitch-
         // prefixed so we don't re-introduce the PR #120 false-positive from bare
         // 'stitched' substring match.
-        scope.AD_SIGNIFIERS = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"'];
+        scope.AD_SIGNIFIERS = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched'];
         // Confirmed session/source metadata, never ad markers — filter from candidate log.
-        scope.KNOWN_NON_AD_SIGNIFIERS = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment'];
+        // These metadata classes appear on clean playlists; excluding them avoids a false
+        // positive if Twitch reorders CLASS before ID.
+        scope.KNOWN_NON_AD_SIGNIFIERS = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment', 'twitch-maf-ad', 'twitch-trigger'];
         scope.AD_SEGMENT_URL_PATTERNS = ['/adsquared/', '/_404/', '/processing'];
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
@@ -273,6 +275,11 @@
                     ${hasAdTags.toString()}
                     ${getMatchedAdSignifiers.toString()}
                     ${stripAdSegments.toString()}
+                    ${hlsByteRange.toString()}
+                    ${getHlsSegments.toString()}
+                    ${adSegmentKey.toString()}
+                    ${hasCachedAdSegment.toString()}
+                    ${getInlineAdSegmentKey.toString()}
                     ${resolvePlaylistUrls.toString()}
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
@@ -619,12 +626,71 @@
     function getMatchedAdSignifiers(textStr) {
         return AD_SIGNIFIERS.filter((s) => textStr.includes(s));
     }
+    function hlsByteRange(length, offset) {
+        const start = Number(offset);
+        const end = start + Number(length) - 1;
+        return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start
+            ? { start, end } : null;
+    }
+    function getHlsSegments(lines) {
+        const segments = new Map();
+        let extinfIndex = -1, rangeIndex = -1, previousRange = null, previousUrl;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (line.startsWith('#EXTINF:')) {
+                // An unfinished segment must not donate its tags or offset to the next one.
+                if (extinfIndex !== -1) {
+                    rangeIndex = -1;
+                    previousRange = null;
+                }
+                extinfIndex = i;
+            } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+                rangeIndex = i;
+            } else if (line && !line.startsWith('#')) {
+                let range = null;
+                if (extinfIndex !== -1) {
+                    const match = rangeIndex === -1 ? null : lines[rangeIndex].trim().match(/^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?$/);
+                    if (match) {
+                        const offset = match[2] ?? (previousRange && previousUrl === line ? previousRange.end + 1 : undefined);
+                        range = hlsByteRange(match[1], offset);
+                    }
+                    segments.set(extinfIndex, { url: line, uriIndex: i, rangeIndex, range });
+                }
+                previousRange = range;
+                previousUrl = line;
+                extinfIndex = -1;
+                rangeIndex = -1;
+            }
+        }
+        return segments;
+    }
+    function adSegmentKey(url, range) {
+        return range ? url + '\n' + range.start + '-' + range.end : url;
+    }
+    function hasCachedAdSegment(url, input, options) {
+        if (AdSegmentCache.has(url)) return true;
+        const headers = options?.headers ?? (input instanceof Request ? input.headers : null);
+        if (!headers) return false;
+        const range = /^bytes=(\d+)-(\d+)$/i.exec(new Headers(headers).get('Range')?.trim());
+        return !!range && AdSegmentCache.has(adSegmentKey(url, { start: Number(range[1]), end: Number(range[2]) }));
+    }
+    function getInlineAdSegmentKey(line, url) {
+        const part = /[,:]BYTERANGE="(\d+)(?:@(\d+))?"/.exec(line);
+        const offset = /[,:]BYTERANGE-START=(\d+)/.exec(line);
+        const length = /[,:]BYTERANGE-LENGTH=(\d+)/.exec(line);
+        const range = part ? hlsByteRange(part[1], part[2])
+            : offset && length ? hlsByteRange(length[1], offset[1]) : null;
+        // Open-ended hints or unresolved offsets must not cache the entire resource.
+        if (!range && (part || offset || length)) return null;
+        return adSegmentKey(url, range);
+    }
     function stripAdSegments(textStr, stripAllSegments, streamInfo) {
         let hasStrippedAdSegments = false;
         let inCueOut = false;
         const liveSegments = [];
         let segmentNumber = -1;
         const lines = textStr.split(/\r?\n/);
+        const segments = getHlsSegments(lines);
         const newAdUrl = 'https://twitch.tv';
         // Log ad tracking attribute names once per stream (helps identify new beacons)
         if (!streamInfo.HasLoggedAdAttributes) {
@@ -675,28 +741,30 @@
             }
             // Remove tracking urls which appear in the overlay UI
             lines[i] = line.replaceAll(TWITCH_AD_URL_REWRITE_REGEX, `$1${newAdUrl}$2`);
-            if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
-                const segmentUrl = lines[i + 1];
-                if (!AdSegmentCache.has(segmentUrl)) {
+            const segment = segments.get(i);
+            const key = segment && (segment.rangeIndex === -1 || segment.range) ? adSegmentKey(segment.url, segment.range) : null;
+            if (key && (!line.includes(',live') || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
+                if (!AdSegmentCache.has(key)) {
                     streamInfo.NumStrippedAdSegments++;
                 }
-                AdSegmentCache.set(segmentUrl, Date.now());
+                AdSegmentCache.set(key, Date.now());
                 hasStrippedAdSegments = true;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && AD_SEGMENT_URL_PATTERNS.some((p) => lines[i + 1].includes(p))) {
-                console.log('[AD DEBUG] Ad segment detected via URL pattern: ' + lines[i + 1]);
-                AdSegmentCache.set(lines[i + 1], Date.now());
+            } else if (key && AD_SEGMENT_URL_PATTERNS.some((p) => segment.url.includes(p))) {
+                console.log('[AD DEBUG] Ad segment detected via URL pattern: ' + segment.url);
+                AdSegmentCache.set(key, Date.now());
                 hasStrippedAdSegments = true;
                 streamInfo.NumStrippedAdSegments++;
-            } else if (i < lines.length - 1 && line.startsWith('#EXTINF') && line.includes(',live')) {
-                liveSegments.push({ extinf: line, url: lines[i + 1], number: segmentNumber, index: i });
+            } else if (key && line.includes(',live')) {
+                liveSegments.push({ ...segment, extinf: line, number: segmentNumber, index: i });
             } else if (line.startsWith('#EXT-X-PART:')) {
                 // LL-HLS part: URI is inline as an attribute. Strip if it matches a known
                 // ad URL (already in cache from a parallel EXTINF strip, or matches a URL pattern).
                 // Without this, the player may use the parts path to fetch ad media via low-latency.
                 const partUriMatch = line.match(URI_ATTRIBUTE_REGEX);
                 const partUri = partUriMatch ? partUriMatch[1] : '';
-                if (partUri && (AdSegmentCache.has(partUri) || AD_SEGMENT_URL_PATTERNS.some((p) => partUri.includes(p)))) {
-                    AdSegmentCache.set(partUri, Date.now());
+                const partKey = partUri && getInlineAdSegmentKey(line, partUri);
+                if (partUri && (AdSegmentCache.has(partKey) || AD_SEGMENT_URL_PATTERNS.some((p) => partUri.includes(p)))) {
+                    if (partKey) AdSegmentCache.set(partKey, Date.now());
                     lines[i] = '';
                     hasStrippedAdSegments = true;
                 }
@@ -716,8 +784,9 @@
                     const hintMatch = line.match(/URI="([^"]+)"/);
                     hintUrl = hintMatch ? hintMatch[1] : '';
                 }
-                if (hintUrl && (AdSegmentCache.has(hintUrl) || AD_SEGMENT_URL_PATTERNS.some((p) => hintUrl.includes(p)))) {
-                    AdSegmentCache.set(hintUrl, Date.now());
+                const hintKey = hintUrl && getInlineAdSegmentKey(line, hintUrl);
+                if (hintUrl && (AdSegmentCache.has(hintKey) || AD_SEGMENT_URL_PATTERNS.some((p) => hintUrl.includes(p)))) {
+                    if (hintKey) AdSegmentCache.set(hintKey, Date.now());
                     hasStrippedAdSegments = true;
                 }
             }
@@ -762,7 +831,10 @@
                 const active = lines.slice(0, start.index).filter(line => line.startsWith(tag)).pop();
                 if (active) headers.push(active);
             }
-            const body = lines.slice(bodyStart, end.index + 2).filter(line =>
+            // The first retained segment may have inherited its offset from a discarded segment.
+            const explicitRanges = new Map(streamInfo.RecoverySegments.filter(segment => segment.range).map(({ rangeIndex, range }) =>
+                [rangeIndex, '#EXT-X-BYTERANGE:' + (range.end - range.start + 1) + '@' + range.start]));
+            const body = lines.slice(bodyStart, end.uriIndex + 1).map((line, index) => explicitRanges.get(bodyStart + index) ?? line).filter(line =>
                 (line.trim() && !line.startsWith('#')) || /^#EXTINF:|^#EXT-X-(?:KEY|MAP|PROGRAM-DATE-TIME|BYTERANGE|DISCONTINUITY|GAP)(?::|$)/.test(line));
             streamInfo.RecoveryM3U8 = [...headers, ...body].join('\n');
         }
@@ -867,9 +939,9 @@
             streamInfo.LastCleanNativePlaylistAt = Date.now();
         }
         if (streamInfo.BackupEncodings) {
-            const streamM3u8Url = streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0];
-            const streamM3u8Response = await observeTASFetch('media', realFetch, streamM3u8Url);
-            if (streamM3u8Response.status == 200) {
+            const streamM3u8Url = streamInfo.Urls.keys().next().value;
+            const streamM3u8Response = streamM3u8Url && await observeTASFetch('media', realFetch, streamM3u8Url);
+            if (streamM3u8Response?.status === 200) {
                 const streamM3u8 = resolvePlaylistUrls(await readTASPlaylist(streamM3u8Response, 'media'), streamM3u8Response.url || streamM3u8Url);
                 if (streamM3u8 != null) {
                     if (!hasAdTags(streamM3u8) && SimulatedAdsDepth == 0) {
@@ -1011,8 +1083,12 @@
         console.log('[AD DEBUG] hookWorkerFetch (video-swap-new)');
         const realFetch = fetch;
         fetch = async function(url, options) {
-            if (typeof url === 'string') {
-                if (AdSegmentCache.has(url)) {
+            const input = url;
+            const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input instanceof Request ? input.url : null;
+            if (requestUrl) {
+                url = requestUrl.trimEnd();
+                if (input instanceof Request) options = { ...options, signal: options?.signal === undefined ? input.signal : options.signal };
+                if (hasCachedAdSegment(url, input, options)) {
                     return new Promise(function(resolve, reject) {
                         realFetch('data:video/mp4;base64,AAAAKGZ0eXBtcDQyAAAAAWlzb21tcDQyZGFzaGF2YzFpc282aGxzZgAABEltb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAYagAAAAAAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAABqHRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAURtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAALuAAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAADvbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAACzc3RibAAAAGdzdHNkAAAAAAAAAAEAAABXbXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAALuAAAAAAAAzZXNkcwAAAAADgICAIgABAASAgIAUQBUAAAAAAAAAAAAAAAWAgIACEZAGgICAAQIAAAAQc3R0cwAAAAAAAAAAAAAAEHN0c2MAAAAAAAAAAAAAABRzdHN6AAAAAAAAAAAAAAAAAAAAEHN0Y28AAAAAAAAAAAAAAeV0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAoAAAAFoAAAAAAGBbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAA9CQAAAAABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABLG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAOxzdGJsAAAAoHN0c2QAAAAAAAAAAQAAAJBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAoABaABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAAOmF2Y0MBTUAe/+EAI2dNQB6WUoFAX/LgLUBAQFAAAD6AAA6mDgAAHoQAA9CW7y4KAQAEaOuPIAAAABBzdHRzAAAAAAAAAAAAAAAQc3RzYwAAAAAAAAAAAAAAFHN0c3oAAAAAAAAAAAAAAAAAAAAQc3RjbwAAAAAAAAAAAAAASG12ZXgAAAAgdHJleAAAAAAAAAABAAAAAQAAAC4AAAAAAoAAAAAAACB0cmV4AAAAAAAAAAIAAAABAACCNQAAAAACQAAA', options).then(function(response) {
                             resolve(response);
@@ -1021,9 +1097,8 @@
                         });
                     });
                 }
-                url = url.trimEnd();
                 let parsedRequestUrl;
-                try { parsedRequestUrl = new URL(url); } catch { return realFetch(url, options); }
+                try { parsedRequestUrl = new URL(url); } catch { return realFetch(input, options); }
                 if (!parsedRequestUrl.pathname.includes('/channel/hls/') && (StreamInfosByUrl[url] || parsedRequestUrl.pathname.endsWith('.m3u8'))) {
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
@@ -1038,7 +1113,7 @@
                                 resolve(response);
                             }
                         };
-                        realFetch(url, options).then(function(response) {
+                        realFetch(input, options).then(function(response) {
                             return processAfter(response);
                         })['catch'](function(err) {
                             const errMsg = String(err?.message || err);
@@ -1047,49 +1122,39 @@
                         });
                     });
                 }
-                else if (url.includes('/channel/hls/') && !url.includes('picture-by-picture')) {
-                    V2API = url.includes('/api/v2/');
-                    const channelName = (new URL(url)).pathname.match(/([^\/]+)(?=\.\w+$)/)?.[0];
+                else if (parsedRequestUrl.pathname.includes('/channel/hls/') && !url.includes('picture-by-picture')) {
+                    V2API = parsedRequestUrl.pathname.includes('/api/v2/');
+                    const channelName = parsedRequestUrl.pathname.match(/([^\/]+)(?=\.\w+$)/)?.[0];
                     if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) {
                         // parent_domains is used to determine if the player is embeded and stripping it gets rid of fake ads
-                        const tempUrl = new URL(url);
-                        tempUrl.searchParams.delete('parent_domains');
-                        url = tempUrl.toString();
+                        parsedRequestUrl.searchParams.delete('parent_domains');
+                        url = parsedRequestUrl.toString();
                     }
+                    const masterInput = input instanceof Request ? (input.url === url ? input : new Request(url, input)) : url;
+                    const masterResponse = await observeTASFetch('master', realFetch, masterInput, options);
+                    if (masterResponse.status !== 200) return masterResponse;
+                    const encodingsM3u8 = resolvePlaylistUrls(await readTASPlaylist(masterResponse, 'master'), masterResponse.url || url);
+                    const serverTime = getServerTimeFromM3u8(encodingsM3u8);
                     // - First m3u8 request is the m3u8 with the video encodings (360p,480p,720p,etc).
                     // - Second m3u8 request is the m3u8 for the given encoding obtained in the first request. At this point we will know if there's ads.
                     let streamInfo = StreamInfos[channelName];
-                    if (streamInfo != null && streamInfo.Encodings != null && (await realFetch(streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0])).status !== 200) {
-                        // The cached encodings are dead (the stream probably restarted)
-                        streamInfo = null;
-                    }
-                    let serverTime = null;
-                    if (streamInfo == null || streamInfo.Encodings == null) {
-                        StreamInfos[channelName] = streamInfo = createStreamInfo(channelName, (new URL(url)).search);
-                        const encodingsM3u8Response = await observeTASFetch('master', realFetch, url, options);
-                        if (encodingsM3u8Response != null && encodingsM3u8Response.status === 200) {
-                            const encodingsM3u8 = resolvePlaylistUrls(await readTASPlaylist(encodingsM3u8Response, 'master'), encodingsM3u8Response.url || url);
-                            streamInfo.Encodings = encodingsM3u8;
-                            setStreamInfoUrls(streamInfo, encodingsM3u8);
-                            serverTime = getServerTimeFromM3u8(encodingsM3u8);
-                            const resolutionInfo = streamInfo.Urls.values().next().value;
-                            const streamM3u8Response = await observeTASFetch('media', realFetch, resolutionInfo.Url);
-                            if (streamM3u8Response.status == 200) {
+                    const cachedUrl = streamInfo?.Urls.keys().next().value;
+                    const probeOptions = { signal: options?.signal };
+                    const cachedResponse = cachedUrl && await realFetch(cachedUrl, probeOptions);
+                    if (cachedResponse?.status !== 200) {
+                        StreamInfos[channelName] = streamInfo = createStreamInfo(channelName, parsedRequestUrl.search);
+                        streamInfo.Encodings = encodingsM3u8;
+                        setStreamInfoUrls(streamInfo, encodingsM3u8);
+                        const resolutionInfo = streamInfo.Urls.values().next().value;
+                        if (resolutionInfo) {
+                            const streamM3u8Response = cachedUrl === resolutionInfo.Url
+                                ? cachedResponse : await observeTASFetch('media', realFetch, resolutionInfo.Url, probeOptions);
+                            if (streamM3u8Response.status === 200) {
                                 const streamM3u8 = resolvePlaylistUrls(await readTASPlaylist(streamM3u8Response, 'media'), streamM3u8Response.url || resolutionInfo.Url);
                                 if (hasAdTags(streamM3u8) || SimulatedAdsDepth > 0) {
                                     await onFoundAd(streamInfo, streamM3u8, false, realFetch, resolutionInfo.Url, resolutionInfo);
                                 }
-                            } else {
-                                return streamM3u8Response;
                             }
-                        } else {
-                            return encodingsM3u8Response;
-                        }
-                    }
-                    if (!serverTime) {
-                        const encodingsM3u8Response = await observeTASFetch('master', realFetch, url, options);
-                        if (encodingsM3u8Response != null && encodingsM3u8Response.status === 200) {
-                            serverTime = getServerTimeFromM3u8(await readTASPlaylist(encodingsM3u8Response, 'master'));
                         }
                     }
                     streamInfo.IsMovingOffBackupEncodings = false;
@@ -1097,7 +1162,7 @@
 
                 }
             }
-            return realFetch.apply(this, arguments);
+            return realFetch.call(this, input, options);
         }
     }
     function getServerTimeFromM3u8(encodingsM3u8) {
@@ -1314,6 +1379,23 @@
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        const rewritePlaybackBody = body => {
+            if (!body.includes('PlaybackAccessToken')) return null;
+            let parsed;
+            try { parsed = JSON.parse(body); } catch { return null; }
+            let replacedPlayerType;
+            for (const operation of Array.isArray(parsed) ? parsed : [parsed]) {
+                const playerType = operation?.variables?.playerType;
+                if (typeof operation?.operationName === 'string' && operation.operationName.includes('PlaybackAccessToken')
+                    && playerType && playerType !== OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) {
+                    replacedPlayerType = playerType;
+                    operation.variables.playerType = OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE;
+                }
+            }
+            if (!replacedPlayerType) return null;
+            console.log(`[AD DEBUG] Replaced '${replacedPlayerType}' player type with '${OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE}' player type`);
+            return JSON.stringify(parsed);
+        };
         window.fetch = maskAsNative(function(url, init) {
             const requestUrl = typeof url === 'string' ? url : url instanceof URL ? url.href : url instanceof Request ? url.url : '';
             if (requestUrl) {
@@ -1339,34 +1421,18 @@
                         hasLoggedHeaders = true;
                         console.log('[AD DEBUG] GQL headers captured — DeviceId: ' + (gql_device_id ? 'yes' : 'no') + ', Auth: ' + (AuthorizationHeader ? 'yes' : 'no') + ', Integrity: ' + (ClientIntegrityHeader ? 'yes' : 'no'));
                     }
-                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && typeof init?.body === 'string' && init.body.includes('PlaybackAccessToken')) {
-                        let replacedPlayerType = '';
-                        let newBody;
-                        try {
-                            newBody = JSON.parse(init.body);
-                        } catch {
-                            // The body merely mentions PlaybackAccessToken but is not valid JSON
-                            // (for example, truncated mid-write). Forward it untouched instead of
-                            // throwing out of window.fetch and failing the caller's request.
-                            return realFetch.apply(this, arguments);
-                        }
-                        if (Array.isArray(newBody)) {
-                            for (let i = 0; i < newBody.length; i++) {
-                                if (newBody[i]?.operationName?.includes('PlaybackAccessToken') && newBody[i]?.variables?.playerType && newBody[i]?.variables?.playerType !== OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) {
-                                    replacedPlayerType = newBody[i].variables.playerType;
-                                    newBody[i].variables.playerType = OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE;
-                                }
-                            }
-                        } else {
-                            if (newBody?.operationName?.includes('PlaybackAccessToken') && newBody?.variables?.playerType && newBody?.variables?.playerType !== OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) {
-                                replacedPlayerType = newBody.variables.playerType;
-                                newBody.variables.playerType = OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE;
-                            }
-                        }
-                        if (replacedPlayerType) {
-                            console.log(`[AD DEBUG] Replaced '${replacedPlayerType}' player type with '${OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE}' player type`);
-                            init.body = JSON.stringify(newBody);
-                        }
+                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && typeof init?.body === 'string') {
+                        const body = rewritePlaybackBody(init.body);
+                        if (body !== null) return realFetch.call(this, url, { ...init, body });
+                    } else if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && url instanceof Request && init?.body == null
+                        && url.method !== 'GET' && url.method !== 'HEAD'
+                        && /^(?:application\/(?:[^;]+\+)?json|text\/plain)(?:;|$)/i.test(url.headers.get('content-type') || '')) {
+                        return (async () => {
+                            let text;
+                            try { text = await url.clone().text(); } catch { return realFetch.call(this, url, init); }
+                            const body = rewritePlaybackBody(text);
+                            return realFetch.call(this, url, body === null ? init : { ...init, body });
+                        })();
                     }
                 }
                 if (requestUrl.includes('edge.ads.twitch.tv')) {
@@ -1668,7 +1734,7 @@
     }
     function getTASDiagnosticState() {
         if (typeof window === 'undefined') return null;
-        return window.__tasDiagnostics || (window.__tasDiagnostics = { script: 'video-swap-new', version: '1.98',
+        return window.__tasDiagnostics || (window.__tasDiagnostics = { script: 'video-swap-new', version: '1.99',
             startedAt: Date.now(), events: [], current: { backup: 'none', quality: 'unknown', recovery: 'none', inAdBreak: false }, render() {} });
     }
     function getTASDiagnostics() {
@@ -1732,6 +1798,10 @@
             if (state.events.length > 100) state.events.shift();
             state.render();
         } catch {} // Passive diagnostics cannot interrupt playback.
+    }
+    function parseTASSettingNumber(value) {
+        const text = value?.trim();
+        return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : NaN;
     }
     function initializeTASControls(script, version) {
         if (!document.body) return;
@@ -1902,7 +1972,7 @@
         let previousFocus;
         const show = () => {
             if (dialog.open) return;
-            previousFocus = document.activeElement;
+            previousFocus = root.activeElement || document.activeElement;
             feedback.textContent = '';
             try { populate(false); } catch { feedback.textContent = 'Browser storage is unavailable. Settings cannot be saved.'; }
             dialog.showModal();
@@ -1910,8 +1980,12 @@
         trigger.addEventListener('click', show);
         close.addEventListener('click', () => dialog.close());
         dialog.addEventListener('close', () => {
-            if (!trigger.hidden) trigger.focus();
-            else if (previousFocus?.isConnected && previousFocus !== host) previousFocus.focus();
+            if (previousFocus?.isConnected && previousFocus !== document.body && previousFocus !== host
+                && !dialog.contains(previousFocus) && (previousFocus !== trigger || !trigger.hidden)) {
+                previousFocus.focus();
+            } else if (!trigger.hidden) {
+                trigger.focus();
+            }
         });
         document.addEventListener('keydown', event => {
             const target = event.composedPath()[0];
@@ -2039,7 +2113,7 @@
                 ] : []),
                 '',
                 '**Recent events (oldest first):**',
-                ...(safeEvents.length ? safeEvents.map(event => '- ' + formatEvent(event)).reverse() : ['- None recorded.']),
+                ...(safeEvents.length ? safeEvents.map(event => '- ' + formatEvent(event)) : ['- None recorded.']),
                 '',
                 '### Console output',
                 '',
@@ -2080,11 +2154,12 @@
             } else if (Array.isArray(field.type) && typeof field.type[0] === 'string') {
                 if (!field.type.includes(value)) throw new Error('Invalid value for ' + field.key + '.');
             } else {
-                const number = Number(value);
+                const number = parseTASSettingNumber(value);
                 const [min, max, step] = field.type;
                 const steps = (number - min) / step;
                 if (!Number.isFinite(number) || number < min || number > max
                     || Math.abs(steps - Math.round(steps)) > 1e-8) throw new Error('Invalid value for ' + field.key + '.');
+                return String(number);
             }
             return value;
         };
@@ -2112,12 +2187,12 @@
                     throw new Error('This is not a compatible settings backup for ' + script + '.');
                 }
                 const byKey = new Map(fields.map(field => [field.key, field]));
-                for (const key of Object.keys(backup.settings)) {
+                const settings = Object.entries(backup.settings).map(([key, value]) => {
                     if (!byKey.has(key)) throw new Error('Unknown setting: ' + key + '.');
-                    validSettingValue(byKey.get(key), backup.settings[key]);
-                }
+                    return [key, validSettingValue(byKey.get(key), value)];
+                });
                 for (const field of fields) snapshot.set(storageKey(field.key), localStorage.getItem(storageKey(field.key)));
-                for (const [key, value] of Object.entries(backup.settings)) {
+                for (const [key, value] of settings) {
                     if (value === null) localStorage.removeItem(storageKey(key));
                     else localStorage.setItem(storageKey(key), value);
                 }
@@ -2141,7 +2216,7 @@
         window.twitchAdSolutionsTools = { openSettings: show, diagnostics: getTASDiagnostics };
     }
     function onContentLoaded() {
-        initializeTASControls('video-swap-new', '1.98');
+        initializeTASControls('video-swap-new', '1.99');
         if (document.getElementById('seventv-extension')) {
             console.log('[AD DEBUG] Warning: 7TV extension detected — may cause black screen or buffering issues. If you experience problems, try disabling 7TV.');
         }
@@ -2151,22 +2226,32 @@
         // extensions that key off real visibility (e.g. BetterTTV "Mute Invisible Player").
         // Resume-on-focus alone is enough to keep playback alive across hidden→visible
         // transitions during ads. Sync'd with TTV-AB v6.5.0.
-        let wasVideoPlaying = false;
+        let hiddenPlayback = null;
+        const playbackChannel = playerAndState => {
+            const route = new URL(window.location.href);
+            if (route.hostname === 'player.twitch.tv') return route.searchParams.get('channel')?.toLowerCase();
+            if (/^\/drops(?:\/|$)/.test(route.pathname)) {
+                return playerAndState.player?.core?.state?.path?.match(/\/channel\/hls\/([^/?#]+)\.m3u8(?:[?#]|$)/i)?.[1]?.toLowerCase();
+            }
+            return route.pathname.split('/')[1]?.toLowerCase();
+        };
         const visibilityChange = () => {
             const playerAndState = getPlayerAndState();
             const video = playerAndState?.player?.getHTMLVideoElement?.();
             if (!video || playerAndState?.state?.props?.content?.type !== 'live') {
-                wasVideoPlaying = false;
+                hiddenPlayback = null;
                 return;
             }
+            const channel = playbackChannel(playerAndState);
             if (document.hidden) {
-                wasVideoPlaying = !video.paused && !video.ended;
+                hiddenPlayback = !video.paused && !video.ended ? { video, channel } : null;
                 return;
             }
-            if (wasVideoPlaying && !video.ended && video.paused) {
+            const hidden = hiddenPlayback;
+            hiddenPlayback = null;
+            if (hidden?.video === video && hidden.channel === channel && !video.ended && video.paused) {
                 video.play()?.catch?.(() => {});
             }
-            wasVideoPlaying = false;
         };
         document.addEventListener('visibilitychange', visibilityChange);
         // Hooks for preserving volume / resolution
@@ -2221,12 +2306,12 @@
         if (lsPinBackup !== null) {
             PinBackupPlayerType = lsPinBackup === 'true';
         }
-        const lsCooldown = parseInt(localStorage.getItem('twitchAdSolutions_reloadCooldownSeconds'));
-        if (!isNaN(lsCooldown) && lsCooldown >= 0) {
+        const lsCooldown = parseTASSettingNumber(localStorage.getItem('twitchAdSolutions_reloadCooldownSeconds'));
+        if (Number.isInteger(lsCooldown) && lsCooldown >= 0) {
             ReloadCooldownSeconds = lsCooldown;
         }
-        const lsEarlyReload = parseInt(localStorage.getItem('twitchAdSolutions_earlyReloadPollThreshold'));
-        if (!isNaN(lsEarlyReload) && lsEarlyReload >= 0) {
+        const lsEarlyReload = parseTASSettingNumber(localStorage.getItem('twitchAdSolutions_earlyReloadPollThreshold'));
+        if (Number.isInteger(lsEarlyReload) && lsEarlyReload >= 0) {
             EarlyReloadPollThreshold = lsEarlyReload;
         }
         const lsHideAdOverlay = localStorage.getItem('twitchAdSolutions_hideAdOverlay');
