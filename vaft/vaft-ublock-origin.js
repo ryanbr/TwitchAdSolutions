@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 170;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 171;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -640,6 +640,10 @@ twitch-videoad.js text/javascript
                         // while playback is moving; otherwise reload after all, as the worker would have.
                         const ev = getPlayerVideoElement();
                         const t0 = ev ? ev.currentTime : NaN;
+                        // Decoded frames too: the playhead follows the audio clock, so it keeps moving when the video
+                        // decoder has stalled on the backup-to-main splice the skipped reload would have flushed.
+                        const readFrames = (el) => { try { return el && typeof el.getVideoPlaybackQuality === 'function' ? Number(el.getVideoPlaybackQuality().totalVideoFrames) : NaN; } catch { return NaN; } };
+                        const f0 = isDocumentHidden() ? NaN : readFrames(ev);
                         const reloadAt0 = playerBufferState.lastReloadAt;
                         setTimeout(() => {
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Skipped-reload check: the player was reloaded by something else meanwhile'); return; }
@@ -657,11 +661,17 @@ twitch-videoad.js text/javascript
                                 }
                             } catch {}
                             const resumed = v && !v.paused && v.readyState >= 3 && advanced >= 2;
-                            if (resumed && behindLive > 7) {
+                            // A hidden page decodes no video by design, so frames count only when visible at both ends.
+                            const frames = (v === ev && Number.isFinite(f0) && !isDocumentHidden()) ? readFrames(v) - f0 : NaN;
+                            if (resumed && frames >= 0 && frames < 5) {
+                                console.log('[AD DEBUG] Skipped-reload check: playhead advanced ' + advanced.toFixed(1) + 's but only ' + frames + ' video frame(s) decoded in 4s (audio playing, video frozen) — reloading after all (' + desc + ')' + fromBackup);
+                                doTwitchPlayerTask(false, true, 'early', true);
+                            } else if (resumed && behindLive > 7) {
                                 console.log('[AD DEBUG] Skipped-reload check: playback resumed but ' + behindLive.toFixed(1) + 's behind live — reloading after all to reset latency (' + desc + ')' + fromBackup);
                                 doTwitchPlayerTask(false, true, 'early');
                             } else if (resumed) {
-                                console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + desc + (Number.isFinite(behindLive) ? ', ' + behindLive.toFixed(1) + 's behind live' : '') + fromBackup);
+                                playerBufferState.reloadSkippedAt = Date.now();
+                                console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + (Number.isFinite(frames) ? frames + ' frames, ' : '') + desc + (Number.isFinite(behindLive) ? ', ' + behindLive.toFixed(1) + 's behind live' : '') + fromBackup);
                             } else if (v && v.paused && playerBufferState.userPauseIntent) {
                                 console.log('[AD DEBUG] Skipped-reload check: paused by the user, leaving it (' + desc + ')');
                             } else {
@@ -3168,6 +3178,7 @@ twitch-videoad.js text/javascript
         lastWorkerPollAt: 0,// Last UpdateAdBlockBanner from the worker — posted on every m3u8 poll, so it doubles as a 'playlists are still arriving' signal for isOfflineNow()
         hasStreamStarted: false,
         position: 0,
+        reloadSkippedAt: 0,// when the end-of-break reload was last skipped and the 4s check kept the skip
         positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
         bufferDuration: 0,
@@ -3483,13 +3494,13 @@ twitch-videoad.js text/javascript
                                     } else if (playerBufferState.wedgeEvidence >= 6) {
                                         playerBufferState.wedgeEvidence = 0;
                                         playerBufferState.wedgeActions = (playerBufferState.wedgeActions || 0) + 1;
-                                        const wedgeReload = playerBufferState.wedgeActions >= 2;// nudge first, reload if it recurs
+                                        const wedgeReload = playerBufferState.wedgeActions >= 2 || (Date.now() - playerBufferState.reloadSkippedAt) < 60000;// nudge first, reload if it recurs; straight to the reload after a skipped end-of-break reload, which a pause/play cannot stand in for
                                         const recentReload = playerBufferState.lastReloadAt && (Date.now() - playerBufferState.lastReloadAt) < 15000;
                                         console.log('[AD DEBUG] Post-break video wedge — playhead advancing at ' + t.toFixed(1) + 's but only ' + Math.max(0, framesDelta) + ' decoded frame(s) over ' + (t - prevT).toFixed(1) + 's (audio-alive/video-frozen after break) — ' + (wedgeReload ? 'hard reload' : 'pause/play nudge') + '');
                                         if (wedgeReload) {
                                             playerBufferState.wedgeEvalsRemaining = 0;
                                             if (!recentReload) {
-                                                doTwitchPlayerTask(false, true, 'early');
+                                                doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen, so the player only looks healthy
                                             } else {
                                                 console.log('[AD DEBUG] Post-break wedge reload SUPPRESSED — a reload fired <15s ago; relying on it');
                                             }
@@ -4004,7 +4015,7 @@ twitch-videoad.js text/javascript
         try { return localStorage.getItem('twitchAdSolutions_iosSoftReload') !== 'false'; } catch { return true; }
     })();
     // Pause/play or fully reload the Twitch player, preserving quality/volume settings
-    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind) {
+    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload) {
         const playerAndState = getPlayerAndState();
         if (!playerAndState) {
             console.log('Could not find react root');
@@ -4054,7 +4065,9 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] Downgraded reload to pause/play to preserve PiP');
             return;
         }
-        if (isReload) {
+        // forceReload: the caller has seen the video decoder frozen while the audio plays on. That player reads
+        // as healthy below (readyState >= 3, playing, near live), and skipping its reload would leave it frozen.
+        if (isReload && !forceReload) {
             // Skip reload if the player is already healthy — avoids disrupting smooth playback.
             // But if we're way behind live edge (e.g. after a long ad break), proceed with reload to reset latency.
             const video = player.getHTMLVideoElement?.();

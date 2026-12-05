@@ -5764,16 +5764,20 @@ function earlyReleaseExperiments() {
         // The main-thread check, run as shipped.
         const check4s = (o) => {
             const block = braceFrom(read(file), "if (e.data.key == 'EarlyReleaseReloadSkipped') {");
+            let frames = 1000, hidden = !!o.hidden0;
             const v = { currentTime: 100, readyState: 4, paused: false, videoHeight: 1080, seekable: { length: 1, end: () => v.currentTime + (o.behind === undefined ? 3 : o.behind) } };
-            const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause };
+            if (!o.noQuality) { v.getVideoPlaybackQuality = () => ({ totalVideoFrames: frames }); }
+            const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause, reloadSkippedAt: 0 };
             const logs = [], reloads = [];
             let timer = null, delay = 0;
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', block)(
-                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a));
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', block)(
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden);
             Object.assign(v, o.after || {});
+            frames += o.decoded === undefined ? 120 : o.decoded;
+            if (o.hidden1 !== undefined) { hidden = o.hidden1; }
             if (o.otherReload) { state.lastReloadAt = 6; }
             timer();
-            return { logs: logs.join('\n'), reloads, delay };
+            return { logs: logs.join('\n'), reloads, delay, state };
         };
         check(file + ': playback moving 4s later keeps the skip, and logs the height', () => {
             const r = check4s({ after: { currentTime: 104 } });
@@ -5792,6 +5796,41 @@ function earlyReleaseExperiments() {
                 const unk = check4s({ after: { currentTime: 104, seekable } });
                 assert.deepStrictEqual(unk.reloads, [], 'unknown latency keeps the skip: playback is already verified moving');
             }
+        });
+        check(file + ': playhead moving but no video frames decoded (audio-only freeze) gets the hard reload after all', () => {
+            for (const decoded of [0, 1, 4]) {
+                const r = check4s({ after: { currentTime: 104 }, decoded });
+                assert.deepStrictEqual(r.reloads, [[false, true, 'early', true]], 'decoded ' + decoded + ': forced, since a frozen player reads as healthy');
+                assert.ok(r.logs.includes('video frozen') && r.logs.includes(decoded + ' video frame(s)'), r.logs);
+                assert.strictEqual(r.state.reloadSkippedAt, 0, 'a frozen player is not a kept skip');
+            }
+            const ok = check4s({ after: { currentTime: 104 }, decoded: 5 });
+            assert.deepStrictEqual(ok.reloads, []);
+            assert.ok(ok.logs.includes('5 frames') && ok.state.reloadSkippedAt > 0, ok.logs);
+        });
+        check(file + ': frames are not judged when hidden at either end, or without the quality API', () => {
+            for (const o of [{ hidden0: true, hidden1: false }, { hidden1: true }, { noQuality: true }]) {
+                const r = check4s(Object.assign({ after: { currentTime: 104 }, decoded: 0 }, o));
+                assert.deepStrictEqual(r.reloads, [], JSON.stringify(o));
+                assert.ok(r.logs.includes('resumed without it') && !r.logs.includes('frames,'), r.logs);
+            }
+        });
+        check(file + ': after a kept skip the wedge check goes straight to the hard reload, since a pause/play cannot flush the buffer', () => {
+            const src = read(file);
+            assert.ok(src.includes('const wedgeReload = playerBufferState.wedgeActions >= 2 || (Date.now() - playerBufferState.reloadSkippedAt) < 60000;'));
+            assert.ok(/\n        reloadSkippedAt: 0,/.test(src), 'declared in playerBufferState');
+            const w = src.indexOf('const wedgeReload = ');
+            const call = src.indexOf("doTwitchPlayerTask(false, true, 'early'", w);
+            assert.ok(src.slice(call, call + 50).startsWith("doTwitchPlayerTask(false, true, 'early', true)"), 'the wedge reload must be forced');
+        });
+        check(file + ': a forced reload bypasses the player-healthy skip, which a frozen decoder passes', () => {
+            const src = read(file);
+            const fn = src.indexOf('    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload) {');
+            assert.ok(fn > 0);
+            const guard = src.indexOf('        if (isReload && !forceReload) {', fn);
+            const skip = src.indexOf('Skipping reload — player healthy', fn);
+            assert.ok(guard > fn && skip > guard, 'the healthy skip must sit inside the !forceReload guard');
+            assert.ok(src.slice(guard, skip).split('\n').filter((l) => /^        \S/.test(l)).length === 1, 'and no other top-level statement between them');
         });
         check(file + ': a stalled player gets the hard reload after all', () => {
             for (const after of [{ currentTime: 100.5 }, { currentTime: 104, readyState: 2 }, { currentTime: 104, paused: true }]) {
