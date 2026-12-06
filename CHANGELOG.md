@@ -1,5 +1,13 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.91 (and vaft-testing 715.0.48) — three more diagnostics in the log.** Log-only; nothing behaves differently.
+  - **Why a backup with ads was served.** A break on 2026-12-06 ended `served from embed` right after `Backup stream (embed) also has ads`, with nothing in between to say why. vaft can take a backup that has ads through more than one path, and only the last-resort path logged. Now `Serving the embed backup with its ads (<reason>)` names the reason once per break: `last type tried, no fallback fetched`, `minimal requests after a reload`, the fallback type, or (testing) `the last 3+ breaks stripped nothing`. When a type that had ads is served clean later in the break, `Backup (embed) clean again 18.2s into the break — its ad ended`.
+  - **How long the picture was frozen during the break.** At the end of each break: `Ad break playback: playhead stalled 6.0s of 29.9s`. This is the loading circle you actually saw, sampled every 1-3s; time you spent paused isn't counted.
+  - **What the player sees at the switch back to the main stream.** On the poll that first releases the main playlist: `Early release switch from the autoplay backup to main — program time: main starts 25.9s after the backup ended; sequence: …; stream time: …`. After breaks served from the 360p backup the picture has frozen right at this switch, in a ~26s hole in the buffer, and this line shows whether the switch itself jumps that far.
+
+  Also a small saving: each backup playlist fetched during a break is now scanned for ads once instead of up to four times. Tested on the shipped helpers and each call site in all four files; mutation-checked.
+
 ### Fixed
 - **vaft 68.5.90 (and vaft-testing 715.0.47) — a picture frozen after an early release is now seeked forward instead of reloaded.** On 2026-12-06, 3 of 5 breaks on `hiimsky` (each served from the 360p fallback) froze right after the ad block was dropped: the playhead stood still with no picture data (`readyState 1`) while Twitch's player reported 20-28s buffered and growing. That is a hole in the buffer with live video loaded past it, about as long as the dropped ad block. vaft waited for the 4s check after the break and then hard-reloaded, about 7s of frozen picture and a fresh viewer session each time. Now:
   - **3s after the release**, if the playhead has not moved and there is buffered video ahead of it, vaft seeks to it (`Post-release gap seek (main) — playhead frozen at …s; seeking …s ahead to …s`) and logs the outcome 3s later.

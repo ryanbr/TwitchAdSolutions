@@ -5474,6 +5474,140 @@ function recoveryDiagnostics() {
     }
 }
 
+// More break diagnostics (68.5.91), log-only. noteBackupCommit says why an ad-laden backup was served (a
+// field break ended "served from embed" after "embed also has ads" with nothing between) and when a type that
+// had ads comes back clean; describeReleaseJump puts the backup-to-main switch on three timelines; the
+// stall pair times the frozen playhead during a break on the main thread.
+function breakDiagnostics() {
+    console.log('--- break diagnostics: commit reasons, release switch, in-break stall time ---');
+    const braceFrom = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    for (const file of VAFT) {
+        const note = (si) => {
+            const logs = [];
+            const fn = new Function('console', 'Date', extractFunction(file, 'noteBackupCommit') + '\nreturn noteBackupCommit;')({ log: (m) => logs.push(m) }, { now: () => 31000 });
+            return { run: (t, r, a) => fn(si, t, r, a), logs };
+        };
+        check(file + ': noteBackupCommit names an ad-laden commit once per type and reason, and a type clean again once', () => {
+            const si = { BreakCommitNotes: new Set(), LoggedBackupAdsByType: new Set(['embed']), AdBreakStartedAt: 1000 };
+            const n = note(si);
+            n.run('embed', 'last type tried, no fallback fetched', true);
+            n.run('embed', 'last type tried, no fallback fetched', true);
+            n.run('embed', 'minimal requests after a reload', true);
+            n.run('autoplay', 'last resort', true);// the hold's own line covers it
+            n.run('popout', 'clean', false);// never had ads: nothing to say
+            n.run('embed', 'clean', false);
+            n.run('embed', 'clean', false);
+            assert.deepStrictEqual(n.logs, [
+                '[AD DEBUG] Serving the embed backup with its ads (last type tried, no fallback fetched)',
+                '[AD DEBUG] Serving the embed backup with its ads (minimal requests after a reload)',
+                '[AD DEBUG] Backup (embed) clean again 30.0s into the break — its ad ended']);
+            const bare = note({ BreakCommitNotes: new Set(), LoggedBackupAdsByType: new Set(['site']), AdBreakStartedAt: 0 });
+            bare.run('site', 'clean', false);
+            assert.deepStrictEqual(bare.logs, ['[AD DEBUG] Backup (site) clean again — its ad ended']);
+            assert.strictEqual(extractFunction(file, 'noteBackupCommit'), extractFunction(VAFT[0], 'noteBackupCommit'));
+            assert.ok(read(file).includes('${noteBackupCommit.toString()}'), 'serialized into the worker blob');
+        });
+        check(file + ': every backup commit records its reason, and hasAdTags runs once per backup fetch', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const sites = fn.split('backupM3u8 = m3u8Text;\n').slice(1);
+            assert.strictEqual(sites.length, file.includes('testing') ? 2 : 3);
+            for (const rest of sites) { assert.ok(/^\s*backupCommitReason = [^\n]+\n\s*backupCommitHasAds = backupHasAds;\n/.test(rest), rest.slice(0, 200)); }
+            assert.ok(/backupM3u8 = fallbackM3u8;\n\s*backupCommitReason = 'fallback type ' \+ FallbackPlayerType;\n\s*backupCommitHasAds = fallbackHasAds;/.test(fn));
+            assert.ok(/fallbackM3u8 = m3u8Text;\n\s*fallbackHasAds = backupHasAds;/.test(fn));
+            assert.strictEqual(fn.split('hasAdTags(m3u8Text)').length - 1, 1, 'computed once, as backupHasAds');
+            assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);"));
+            assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
+            const cs = extractFunction(file, 'createStreamInfo');
+            assert.ok(/BreakCommitNotes: new Set\(\),/.test(cs) && /LastServedBackupM3u8: null,/.test(cs));
+        });
+        const pl = (seq, elapsed, startIso, n, dur) => {
+            let t = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n#EXT-X-TWITCH-ELAPSED-SECS:' + elapsed + '\n';
+            let ms = Date.parse(startIso);
+            for (let i = 0; i < n; i++) { t += '#EXT-X-PROGRAM-DATE-TIME:' + new Date(ms).toISOString() + '\n#EXTINF:' + dur + ',live\nhttps://x/' + seq + '-' + i + '.ts\n'; ms += dur * 1000; }
+            return t;
+        };
+        check(file + ': describeReleaseJump puts the backup-to-main switch on program time, sequence and stream time', () => {
+            const j = new Function(extractFunction(file, 'describeReleaseJump') + '\nreturn describeReleaseJump;')();
+            // Backup: 3 x 2s from 12:00:00 (ends 12:00:06, stream time 100 -> 106); main starts 12:00:31.9 at 131.9.
+            const backup = pl(6447, 100, '2026-12-06T12:00:00.000Z', 3, 2);
+            const main = pl(13618, 131.9, '2026-12-06T12:00:31.900Z', 2, 2);
+            assert.strictEqual(j(backup, main), 'program time: main starts 25.9s after the backup ended; sequence: main starts at 13618, the backup would have gone on at 6450; stream time: main starts at 131.9s, 25.9s after the backup ended (106.0s)');
+            const early = pl(13618, 104, '2026-12-06T12:00:04.000Z', 2, 2);
+            assert.ok(j(backup, early).startsWith('program time: main starts 2.0s before the backup ended') && j(backup, early).includes('2.0s before the backup ended (106.0s)'), j(backup, early));
+            // A segment without its own PROGRAM-DATE-TIME continues from the one before.
+            const sparse = backup.replace(/#EXT-X-PROGRAM-DATE-TIME:2026-12-06T12:00:04.000Z\n/, '');
+            assert.strictEqual(j(sparse, main), j(backup, main));
+            assert.strictEqual(j('#EXTM3U\n', main), '');
+            assert.strictEqual(j(backup, null), '');
+            assert.strictEqual(j(backup.replace(/#EXT-X-TWITCH-ELAPSED-SECS:\S+\n/, ''), main).includes('stream time'), false, 'a missing figure is left out, not guessed');
+            // On a real released poll: the committed fixtures carry all three tags.
+            const polls = JSON.parse(read('tests/fixtures/midroll-warn-2026-12-03.json')).mediaPolls;
+            assert.ok(/^program time: main starts [\d.]+s (after|before) the backup ended; sequence: .+; stream time: .+$/.test(j(polls[0], polls[polls.length - 1])));
+            assert.strictEqual(extractFunction(file, 'describeReleaseJump'), extractFunction(VAFT[0], 'describeReleaseJump'));
+            assert.ok(read(file).includes('${describeReleaseJump.toString()}'), 'serialized into the worker blob');
+        });
+        check(file + ': the release switch is logged once, on the poll that first releases main, and frees the stored backup', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const block = braceFrom(fn, "if (EarlyAdRelease) {\n                const mainReleasedBefore");
+            const logs = [];
+            const run = new Function('EarlyAdRelease', 'streamInfo', 'textStr', 'applyEarlyAdRelease', 'describeReleaseJump', 'console', block + '\nreturn textStr;');
+            const si = { EarlyReleasedSources: new Set(), LastServedBackupM3u8: 'BACKUP', LastCommittedBackupPlayerType: 'autoplay' };
+            const apply = (t, s) => { s.EarlyReleasedSources.add('main'); return t + '-released'; };
+            const jump = (a, b) => a + '>' + b;
+            assert.strictEqual(run(true, si, 'MAIN', apply, jump, { log: (m) => logs.push(m) }), 'MAIN-released');
+            run(true, si, 'MAIN2', apply, jump, { log: (m) => logs.push(m) });
+            assert.strictEqual(si.LastServedBackupM3u8, null);
+            // A backup served again after main was released (an ad poll in between) does not log a second switch.
+            si.LastServedBackupM3u8 = 'BACKUP2';
+            run(true, si, 'MAIN3', apply, jump, { log: (m) => logs.push(m) });
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Early release switch from the autoplay backup to main — BACKUP>MAIN-released']);
+            const none = { EarlyReleasedSources: new Set(), LastServedBackupM3u8: 'B', LastCommittedBackupPlayerType: null };
+            run(true, none, 'M', (t) => t, jump, { log: (m) => logs.push(m) });
+            assert.strictEqual(logs.length, 1, 'no release, no line');
+            assert.ok(fn.includes("if (backupM3u8 && streamInfo.IsShowingAd && streamInfo.LastCommittedBackupPlayerType === backupPlayerType) { streamInfo.LastServedBackupM3u8 = textStr; }"));
+        });
+        check(file + ': the in-break stall time counts frozen ticks, not paused or moving ones, and is logged at break end', () => {
+            let now = 1000000;
+            const logs = [];
+            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0 };
+            const env = new Function('Date', 'console', 'playerBufferState', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
+                { now: () => now }, { log: (m) => logs.push(m) }, pbs);
+            const v = { currentTime: 10, paused: false };
+            const pm = { player: { getHTMLVideoElement: () => v } };
+            env.logAdBreakStall(false);
+            assert.deepStrictEqual(logs, [], 'no break seen, nothing to report');
+            env.logAdBreakStall(true);
+            env.trackAdBreakStall(pm);// baseline
+            now += 2000; env.trackAdBreakStall(pm);// frozen: +2s
+            now += 2000; v.currentTime = 10.05; env.trackAdBreakStall(pm);// still frozen: +2s
+            now += 2000; v.currentTime = 12; env.trackAdBreakStall(pm);// moving
+            now += 2000; v.paused = true; env.trackAdBreakStall(pm);// paused: not counted
+            now += 2000; v.paused = false; env.trackAdBreakStall(null);// mid-reload: baseline dropped
+            now += 2000; env.trackAdBreakStall(pm);// re-baseline, not counted
+            now += 3000; env.trackAdBreakStall(pm);// frozen: +3s
+            now += 1000; env.logAdBreakStall(false);
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Ad break playback: playhead stalled 7.0s of 16.0s (paused time not counted; sampled every 1-3s)']);
+            env.logAdBreakStall(false);
+            assert.strictEqual(logs.length, 1, 'once per break');
+            env.trackAdBreakStall({ player: { getHTMLVideoElement: () => { throw new Error('x'); } } });
+            for (const n of ['trackAdBreakStall', 'logAdBreakStall']) { assert.strictEqual(extractFunction(file, n), extractFunction(VAFT[0], n)); }
+            const src = read(file);
+            assert.ok(src.includes("if (e.data.hasAds !== !!playerBufferState.inAdBreak) {\n                            logAdBreakStall(!!e.data.hasAds);"), 'called on both break edges');
+            assert.ok(src.includes("        if (playerBufferState.inAdBreak) { trackAdBreakStall(playerForMonitoringBuffering); }\n"), 'sampled on each monitor tick in a break');
+            assert.ok(/\n        adStallMs: 0,/.test(src) && /\n        adBreakSeenAt: 0,/.test(src), 'declared in playerBufferState');
+        });
+    }
+}
+
 // All backup types ad-laden. A field log (page opened mid-break, 2026-12-04) ran 22 full backup
 // searches in an 86s break, ~100 fresh access tokens, each search holding the playlist ~4s, and
 // sat on a loading circle for 83s; both early reloads came back "still ads". Two changes: after a
@@ -8204,6 +8338,7 @@ asyncChecks.then(() => {
     bannerWriteGuard();
     bannerLiveUnknown();
     recoveryDiagnostics();
+    breakDiagnostics();
     lastResortHold();
     earlyAdRelease();
     earlyReleaseExperiments();
