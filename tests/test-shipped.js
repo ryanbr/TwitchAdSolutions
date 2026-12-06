@@ -7441,6 +7441,38 @@ function realWarn() {
     });
 }
 
+// Two more full-quality backup types, testing only (TTV-AB 31.0.0, 6e315555): channel_home_live and dashboard,
+// Twitch's own player types for the channel home page and the creator dashboard, tried right after site.
+// Unproven as cleaner; the point is more full-quality sessions before the 360p fallback. Pin that they are in
+// testing only, in that order, that the platform splitter treats them as plain web types, and that they are
+// pinnable like the other full-quality types.
+function testingHdBackupTypes() {
+    console.log('--- testing backup list: channel_home_live and dashboard after site ---');
+    const list = (file) => {
+        const src = read(file);
+        const at = src.indexOf('scope.BackupPlayerTypes = [');
+        return [...src.slice(at, src.indexOf('];', at)).matchAll(/^\s*'([^']+)',/gm)].map((m) => m[1]);
+    };
+    for (const file of VAFT) {
+        const testing = file.includes('testing');
+        check(file + ': channel_home_live and dashboard are ' + (testing ? 'tried right after site' : 'not in the release list'), () => {
+            const l = list(file);
+            if (testing) {
+                assert.deepStrictEqual(l, ['site-PS4', 'site', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
+                assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
+                const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
+                for (const t of ['channel_home_live', 'dashboard']) {
+                    const r = parse(t);
+                    assert.strictEqual(r.playerType, t, t);
+                    assert.strictEqual(r.platform, 'web', t + ' is a plain web type');
+                }
+            } else {
+                assert.ok(!l.includes('channel_home_live') && !l.includes('dashboard'), l.join(','));
+            }
+        });
+    }
+}
+
 // The per-type backup lockout (processM3U8): a type whose token or variant fetch failed is skipped for 5s
 // (15s until the CSAI-flip change; TTV-AB/GosuDRM v8.0.0 shortened it the same way, since a failed type can
 // recover within seconds). Nothing pinned WHEN a locked type becomes eligible again. This runs the shipped
@@ -8679,6 +8711,7 @@ asyncChecks.then(() => {
     realWarn();
     realRotation();
     rotationResumeGuards();
+    testingHdBackupTypes();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
