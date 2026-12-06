@@ -5421,6 +5421,64 @@ function recoveryDiagnostics() {
             assert.strictEqual(seek(bad), null);
             assert.strictEqual(extractFunction(file, 'seekPastBufferGap'), extractFunction(VAFT[0], 'seekPastBufferGap'));
         });
+        check(file + ': nudgeStuckDecoder seeks 2s ahead inside the playhead\'s own range when it has 4s ahead, and only then', () => {
+            const nudge = new Function(extractFunction(file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
+            const mk = (o) => Object.assign({ currentTime: 380.4, readyState: 1, paused: false, ended: false, buffered: ranges([[352, 403.2]]) }, o);
+            const v = mk({});
+            const r = nudge(v);
+            assert.deepStrictEqual(r, { from: 380.4, to: 382.4, skipped: 2, how: 'nudge' });
+            assert.strictEqual(v.currentTime, 382.4);
+            assert.ok(nudge(mk({ buffered: ranges([[300, 340], [352, 403.2]]) })), 'finds the range holding the playhead');
+            assert.ok(nudge(mk({ currentTime: 351.9 })), 'just before a range counts as at it');
+            for (const o of [{ readyState: 3 }, { paused: true }, { ended: true }, { buffered: undefined }, { buffered: ranges([[352, 384.3]]) }, { buffered: ranges([[300, 340]]) }, { buffered: ranges([[390, 420]]) }, { buffered: ranges([]) }]) {
+                const w = mk(o);
+                assert.strictEqual(nudge(w), null, JSON.stringify(o));
+                assert.strictEqual(w.currentTime, 380.4);
+            }
+            const bad = mk({});
+            Object.defineProperty(bad, 'buffered', { get() { throw new Error('x'); } });
+            assert.strictEqual(nudge(bad), null);
+            assert.strictEqual(extractFunction(file, 'nudgeStuckDecoder'), extractFunction(VAFT[0], 'nudgeStuckDecoder'));
+            const gap = new Function(extractFunction(file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
+            assert.strictEqual(gap(mk({ currentTime: 100.2, buffered: ranges([[90, 100.5], [126, 150]]) })).how, 'gap');
+        });
+        // The in-ad block, run as shipped over monitor ticks: a gap seek first, a decoder nudge when frozen inside
+        // the range with nothing ahead, at most twice a break, never while every backup has ads.
+        const runInAd = (o) => {
+            const src = read(file);
+            const at = src.indexOf('        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering');
+            let depth = 0, seen = false, end = -1;
+            for (let i = at; i < src.length; i++) { if (src[i] === '{') { depth++; seen = true; } else if (src[i] === '}') { depth--; if (seen && depth === 0) { end = i + 1; break; } } }
+            const block = src.slice(at, end);
+            const v = Object.assign({ currentTime: 380.4, readyState: 1, paused: false, ended: false, buffered: ranges([[352, 403.2]]) }, o.video || {});
+            const pbs = Object.assign({ inAdBreak: true, gapJumpStuckTicks: 0, gapJumpLastPosition: undefined, allBackupsAdLaden: false, inAdNudges: 0 }, o.state || {});
+            const logs = [], outcomes = [];
+            const pm = { state: { props: { content: { type: 'live' } } }, player: { getHTMLVideoElement: () => v } };
+            const nudgeStuckDecoder = new Function(extractFunction(file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
+            const tick = new Function('playerBufferState', 'isActivelyStrippingAds', 'DisableInAdGapSeek', 'playerForMonitoringBuffering', 'console', 'logRecoveryOutcome', 'nudgeStuckDecoder', block);
+            for (let i = 0; i < (o.ticks || 4); i++) {
+                tick(pbs, false, false, pm, { log: (m) => logs.push(m) }, (...a) => outcomes.push(a), nudgeStuckDecoder);
+            }
+            return { logs: logs.join('\n'), outcomes, v, pbs };
+        };
+        check(file + ': in a break, a playhead frozen inside buffered data is nudged after 3 frozen ticks, at most twice', () => {
+            const r = runInAd({ ticks: 4 });
+            assert.ok(Math.abs(r.v.currentTime - 382.4) < 1e-9, String(r.v.currentTime));
+            assert.ok(r.logs.includes('In-ad decoder nudge — playhead 380.4s frozen 3 ticks inside buffered data (readyState 1); seeking 2.0s ahead to restart decoding [1/2]'), r.logs);
+            assert.deepStrictEqual(r.outcomes, [['In-ad decoder nudge', 3000]]);
+            assert.strictEqual(runInAd({ ticks: 3 }).v.currentTime, 380.4, 'not before 3 frozen ticks');
+            // Still frozen after each nudge: a second one, then no more this break.
+            const capped = runInAd({ ticks: 20 });
+            assert.strictEqual(capped.pbs.inAdNudges, 2);
+            assert.ok(Math.abs(capped.v.currentTime - 384.4) < 1e-9, String(capped.v.currentTime));
+            assert.strictEqual(runInAd({ ticks: 8, state: { allBackupsAdLaden: true } }).v.currentTime, 380.4, 'blanked ad segments carry no frames by design');
+            // A gap ahead is seeked past instead, and no nudge follows on the same tick.
+            const g = runInAd({ ticks: 4, video: { currentTime: 100.2, buffered: ranges([[90, 100.5], [126, 150]]) } });
+            assert.ok(g.logs.includes('In-ad buffer-gap seek') && !g.logs.includes('decoder nudge'), g.logs);
+            const src = read(file);
+            assert.ok(src.includes('if (e.data.hasAds) { playerBufferState.inAdNudges = 0; }'), 'reset at break start');
+            assert.ok(/\n        inAdNudges: 0,/.test(src), 'declared in playerBufferState');
+        });
         check(file + ': describeVariant reads the chosen variant off a real master, and is byte-identical in all four files', () => {
             const master = JSON.parse(read('tests/fixtures/midroll-warn-2026-12-03.json')).master;
             const dv = new Function(extractFunction(file, 'parseAttributes') + '\n' + extractFunction(file, 'describeVariant') + '\nreturn describeVariant;')();
@@ -5509,10 +5567,10 @@ function breakDiagnostics() {
             assert.deepStrictEqual(n.logs, [
                 '[AD DEBUG] Serving the embed backup with its ads (last type tried, no fallback fetched)',
                 '[AD DEBUG] Serving the embed backup with its ads (minimal requests after a reload)',
-                '[AD DEBUG] Backup (embed) clean again 30.0s into the break — its ad ended']);
+                '[AD DEBUG] Backup (embed) clean again 30.0s into the break (no ad markers on this poll)']);
             const bare = note({ BreakCommitNotes: new Set(), LoggedBackupAdsByType: new Set(['site']), AdBreakStartedAt: 0 });
             bare.run('site', 'clean', false);
-            assert.deepStrictEqual(bare.logs, ['[AD DEBUG] Backup (site) clean again — its ad ended']);
+            assert.deepStrictEqual(bare.logs, ['[AD DEBUG] Backup (site) clean again (no ad markers on this poll)']);
             assert.strictEqual(extractFunction(file, 'noteBackupCommit'), extractFunction(VAFT[0], 'noteBackupCommit'));
             assert.ok(read(file).includes('${noteBackupCommit.toString()}'), 'serialized into the worker blob');
         });
@@ -5876,9 +5934,10 @@ function adLadenStallReload() {
             const logs = [], outcomes = [];
             let timer = null;
             const seekPastBufferGap = new Function(extractFunction(o.file || file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'logRecoveryOutcome', block)(
+            const nudgeStuckDecoder = new Function(extractFunction(o.file || file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'logRecoveryOutcome', 'nudgeStuckDecoder', block)(
                 { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) }, () => 'latency: stub', () => 'buffered: stub',
-                seekPastBufferGap, !!o.disabled, (...a) => outcomes.push(a));
+                seekPastBufferGap, !!o.disabled, (...a) => outcomes.push(a), nudgeStuckDecoder);
             v.currentTime = reloadInWindow ? 87 : 103;
             if (reloadInWindow) { state.lastReloadAt = 6; }
             Object.assign(v, o.after || {});
@@ -5894,6 +5953,18 @@ function adLadenStallReload() {
                 assert.strictEqual(r.v.currentTime, 126.52, ff);
                 assert.ok(r.logs.includes('buffered: stub') && r.logs.includes('Post-release gap seek (main)') && r.logs.includes('seeking 26.4s ahead to 126.5s'), r.logs);
                 assert.deepStrictEqual(r.outcomes, [['Post-release gap seek', 3000]]);
+            }
+        });
+        check(file + ': a release frozen inside buffered data gets a decoder nudge at the 3s outcome (all four files)', () => {
+            for (const ff of VAFT) {
+                const inside = { currentTime: 100.1, readyState: 1, buffered: { length: 1, start: () => 80, end: () => 123 } };
+                const r = runOutcome(false, { file: ff, full: true, after: inside });
+                assert.ok(Math.abs(r.v.currentTime - 102.1) < 1e-9, ff + ' ' + r.v.currentTime);
+                assert.ok(r.logs.includes('Post-release decoder nudge (main)') && r.logs.includes('seeking 2.0s ahead to 102.1s inside buffered data, to restart decoding'), r.logs);
+                assert.deepStrictEqual(r.outcomes, [['Post-release decoder nudge', 3000]]);
+                // Too little ahead to nudge within the range: left for the 4s check.
+                const thin = runOutcome(false, { file: ff, full: true, after: Object.assign({}, inside, { buffered: { length: 1, start: () => 80, end: () => 103 } }) });
+                assert.ok(!thin.logs.includes('nudge') && thin.outcomes.length === 0, thin.logs);
             }
         });
         check(file + ': no post-release seek while moving, after a reload, or with the gap seek turned off (all four files)', () => {
@@ -6150,10 +6221,11 @@ function earlyReleaseExperiments() {
             const describeLatencyForLog = new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => null);
             const describeBufferedForLog = new Function(extractFunction(file, 'describeBufferedForLog') + '\nreturn describeBufferedForLog;')();
             const seekPastBufferGap = new Function(extractFunction(file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
+            const nudgeStuckDecoder = new Function(extractFunction(file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
             const followUps = [];
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', block)(
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'nudgeStuckDecoder', block)(
                 { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timers.push([fn, ms]); timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a),
-                describeBufferedForLog, seekPastBufferGap, !!o.disabled);
+                describeBufferedForLog, seekPastBufferGap, !!o.disabled, nudgeStuckDecoder);
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
@@ -6201,6 +6273,20 @@ function earlyReleaseExperiments() {
             d.state.userPauseIntent = true;
             d.next({ paused: true }, 0);
             assert.deepStrictEqual(d.reloads, [], 'a user pause during the re-check is left alone');
+        });
+        check(file + ': a player stuck inside buffered data (the 2026-12-06 shape) gets a decoder nudge before any reload', () => {
+            // playhead 380.4s inside 352.0-403.2 at readyState 1: one range, nothing ahead of it to seek to.
+            const stuck = { currentTime: 380.4, readyState: 1, buffered: { length: 1, start: () => 352, end: () => 403.2 } };
+            const r = check4s({ after: stuck, decoded: 0 });
+            assert.deepStrictEqual(r.reloads, []);
+            assert.ok(Math.abs(r.v.currentTime - 382.4) < 1e-9);
+            assert.ok(r.logs.includes('decoder stuck on buffered data, seeking 2.0s ahead to 382.4s'), r.logs);
+            r.next({ currentTime: 385.4, readyState: 4 });
+            assert.ok(r.allLogs.includes('Skipped-reload decoder nudge: playback resumed') && r.state.reloadSkippedAt > 0, r.allLogs);
+            const still = check4s({ after: stuck, decoded: 0 });
+            still.next({ currentTime: 382.4, readyState: 1 }, 0);
+            assert.deepStrictEqual(still.reloads, [[false, true, 'early']]);
+            assert.ok(still.allLogs.includes('Skipped-reload decoder nudge: still stalled'), still.allLogs);
         });
         check(file + ': with no range ahead, or the gap seek turned off, a stalled player reloads at once as before', () => {
             for (const o of [{ after: Object.assign({}, gapped, { buffered: { length: 1, start: () => 90, end: () => 100.5 } }) }, { after: gapped, disabled: true }]) {

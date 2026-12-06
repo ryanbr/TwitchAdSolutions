@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.49
+// @version      715.0.50
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 764;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 765;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -637,6 +637,7 @@
                         // Track backup stream switches (start and end of ad break)
                         if (e.data.hasAds !== !!playerBufferState.inAdBreak) {
                             logAdBreakStall(!!e.data.hasAds);
+                            if (e.data.hasAds) { playerBufferState.inAdNudges = 0; }
                             playerBufferState.lastBackupSwitchAt = Date.now();
                             // Reset position tracking on ad-end so the stream switch gap isn't detected as a jump
                             if (!e.data.hasAds) {
@@ -671,10 +672,11 @@
                             // still picture until the 4s skipped-reload check reloads. Same element only, and not after a reload.
                             const advanced = (Number.isFinite(t0) && v === ev) ? v.currentTime - t0 : NaN;
                             if (!DisableInAdGapSeek && advanced < 0.5) {
-                                const gap = seekPastBufferGap(v);
+                                const gap = seekPastBufferGap(v) || nudgeStuckDecoder(v);
                                 if (gap) {
-                                    console.log('[AD DEBUG] Post-release gap seek (' + e.data.source + ') — playhead frozen at ' + gap.from.toFixed(1) + 's (readyState ' + v.readyState + '); seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's');
-                                    logRecoveryOutcome('Post-release gap seek', 3000);
+                                    const what = gap.how === 'gap' ? 'gap seek' : 'decoder nudge';
+                                    console.log('[AD DEBUG] Post-release ' + what + ' (' + e.data.source + ') — playhead frozen at ' + gap.from.toFixed(1) + 's (readyState ' + v.readyState + '); seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's' + (gap.how === 'gap' ? ', past a buffer gap' : ' inside buffered data, to restart decoding'));
+                                    logRecoveryOutcome('Post-release ' + what, 3000);
                                 }
                             }
                         }, 3000);// before the end-of-break reload, ~3 polls after the first release
@@ -722,12 +724,12 @@
                                 const notResumed = 'Skipped-reload check: playback did not resume (' + (Number.isFinite(advanced) ? 'advanced ' + advanced.toFixed(1) + 's in 4s, ' : '') + desc + ')' + fromBackup;
                                 // A hole in the buffer is what a reload would get past; a seek gets past it without opening a new
                                 // session. Reload only if there is no range ahead, or the seek does not get playback going.
-                                const gap = DisableInAdGapSeek ? null : seekPastBufferGap(v);
+                                const gap = DisableInAdGapSeek ? null : (seekPastBufferGap(v) || nudgeStuckDecoder(v));
                                 if (!gap) {
                                     console.log('[AD DEBUG] ' + notResumed + ' — reloading after all');
                                     doTwitchPlayerTask(false, true, 'early');
                                 } else {
-                                    console.log('[AD DEBUG] ' + notResumed + ' — playhead in a buffer gap, seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's; reloading in 3s if still stalled');
+                                    console.log('[AD DEBUG] ' + notResumed + ' — ' + (gap.how === 'gap' ? 'playhead in a buffer gap' : 'decoder stuck on buffered data') + ', seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's; reloading in 3s if still stalled');
                                     const reloadAt1 = playerBufferState.lastReloadAt;
                                     const f1 = isDocumentHidden() ? NaN : readFrames(v);
                                     setTimeout(() => {
@@ -740,12 +742,12 @@
                                         if (moving && !(fr >= 0 && fr < 3)) {
                                             playerBufferState.reloadSkippedAt = Date.now();
                                             logRecoveryOutcome('Skipped-reload follow-up', 16000);
-                                            console.log('[AD DEBUG] Skipped-reload gap seek: playback resumed — playhead advanced ' + adv.toFixed(1) + 's in 3s, ' + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2);
+                                            console.log('[AD DEBUG] Skipped-reload ' + (gap.how === 'gap' ? 'gap seek' : 'decoder nudge') + ': playback resumed — playhead advanced ' + adv.toFixed(1) + 's in 3s, ' + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2);
                                         } else if (v2 && v2.paused && playerBufferState.userPauseIntent) {
                                             console.log('[AD DEBUG] Skipped-reload gap seek: paused by the user, leaving it (' + desc2 + ')');
                                         } else {
                                             // Moving without frames is the frozen decoder, which the healthy skip would pass.
-                                            console.log('[AD DEBUG] Skipped-reload gap seek: still stalled (' + (Number.isFinite(adv) ? 'advanced ' + adv.toFixed(1) + 's in 3s, ' : '') + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2 + ') — reloading after all');
+                                            console.log('[AD DEBUG] Skipped-reload ' + (gap.how === 'gap' ? 'gap seek' : 'decoder nudge') + ': still stalled (' + (Number.isFinite(adv) ? 'advanced ' + adv.toFixed(1) + 's in 3s, ' : '') + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2 + ') — reloading after all');
                                             if (moving) { doTwitchPlayerTask(false, true, 'early', true); } else { doTwitchPlayerTask(false, true, 'early'); }
                                         }
                                     }, 3000);
@@ -2008,7 +2010,7 @@
     // The commit-reason log: why the backup now being served was taken, said once per break per type and
     // reason. An ad-laden backup can be committed without the last-resort line -- right after a reload
     // (minimal requests), or as the last type tried when the fallback type was not fetched -- and a type that
-    // had ads can come back clean when its own ad ends; neither was logged, so a break could end "served from
+    // had ads can be served clean when a poll of it carries no ad markers (in the field within seconds of its ads, so not necessarily the end of its ad); neither was logged, so a break could end "served from
     // embed" after "embed also has ads" with nothing in between. Worker-serialized.
     function noteBackupCommit(streamInfo, playerType, reason, hasAds) {
         if (hasAds) {
@@ -2022,7 +2024,7 @@
             if (streamInfo.BreakCommitNotes.has(key)) { return; }
             streamInfo.BreakCommitNotes.add(key);
             const into = streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '';
-            console.log('[AD DEBUG] Backup (' + playerType + ') clean again' + into + ' — its ad ended');
+            console.log('[AD DEBUG] Backup (' + playerType + ') clean again' + into + ' (no ad markers on this poll)');
         }
     }
     // The switch the player sees at an early release: from the backup playlist it was last served to the
@@ -3444,6 +3446,7 @@
         adStallLastT: -1,
         adStallLastAt: 0,
         adBreakSeenAt: 0,// when the main thread saw this break start; 0 outside a break
+        inAdNudges: 0,// in-ad decoder nudges this break (at most 2)
         positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
         bufferDuration: 0,
@@ -3753,6 +3756,18 @@
                             playerBufferState.gapJumpLastPosition = -1;
                             break;
                         }
+                    }
+                }
+                // No gap ahead but frozen inside buffered data: the decoder is stuck (nudgeStuckDecoder). At most twice a
+                // break, and not while every backup has ads, whose blanked segments carry no frames by design.
+                if (v && (playerBufferState.gapJumpStuckTicks || 0) >= 3 && !playerBufferState.allBackupsAdLaden && (playerBufferState.inAdNudges || 0) < 2) {
+                    const nudge = nudgeStuckDecoder(v);
+                    if (nudge) {
+                        playerBufferState.inAdNudges = (playerBufferState.inAdNudges || 0) + 1;
+                        console.log('[AD DEBUG] In-ad decoder nudge — playhead ' + nudge.from.toFixed(1) + 's frozen ' + playerBufferState.gapJumpStuckTicks + ' ticks inside buffered data (readyState ' + v.readyState + '); seeking ' + nudge.skipped.toFixed(1) + 's ahead to restart decoding [' + playerBufferState.inAdNudges + '/2]');
+                        logRecoveryOutcome('In-ad decoder nudge', 3000);
+                        playerBufferState.gapJumpStuckTicks = 0;
+                        playerBufferState.gapJumpLastPosition = -1;
                     }
                 }
             } catch {}
@@ -4184,7 +4199,7 @@
                 if (start > ct + 0.25) {
                     const to = start + 0.05;
                     video.currentTime = to;
-                    return { from: ct, to, skipped: to - ct };
+                    return { from: ct, to, skipped: to - ct, how: 'gap' };
                 }
             }
         } catch {}
@@ -4220,6 +4235,26 @@
             console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's (paused time not counted; sampled every 1-3s)');
             playerBufferState.adBreakSeenAt = 0;
         } catch {}
+    }
+    // Frozen INSIDE buffered data, with video loaded ahead: no gap to seek past, so the decoder itself is stuck.
+    // Seen on 2026-12-06 on the 360p backup (a different H.264 profile and frame rate from the stream it is spliced
+    // into): playhead 380.4s inside 352.0-403.2 at readyState 1, stalled 18.3s of a 24.2s break and still frozen
+    // after the release. A seek within the range makes the browser restart decoding from a keyframe; 2s ahead
+    // lands past the next segment boundary (Twitch segments are 2s). Needs 4s buffered ahead so the seek stays
+    // inside the range. Returns { from, to, skipped, how: 'nudge' }, or null. Main scope; never throws.
+    function nudgeStuckDecoder(video) {
+        try {
+            if (!video || video.paused || video.ended || !((video.readyState ?? 4) < 3) || !video.buffered) { return null; }
+            const ct = video.currentTime;
+            for (let i = 0; i < video.buffered.length; i++) {
+                if (video.buffered.start(i) <= ct + 0.25 && video.buffered.end(i) - ct >= 4) {
+                    const to = ct + 2;
+                    video.currentTime = to;
+                    return { from: ct, to, skipped: 2, how: 'nudge' };
+                }
+            }
+        } catch {}
+        return null;
     }
     // A recovery action logs what it tried; this logs, delayMs later, whether it worked: the playhead, decoded
     // frames (only when the page was visible at both ends, as a hidden page decodes no video), readyState and
