@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 185;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 186;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -84,6 +84,8 @@ twitch-videoad.js text/javascript
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
             // Kept in case it ever succeeds on some channel/user combo.
             'site',//Source
+            'channel_home_live',//Source: the channel home page's player (TTV-AB 31.0.0, 6e315555)
+            'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
             'mobile_web',//Mobile
             'embed',//Source (unreliable — see note above)
@@ -2824,7 +2826,7 @@ twitch-videoad.js text/javascript
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
-                    const sourceQualityTypes = ['embed', 'site', 'popout'];
+                    const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];
                     // Never pin 'autoplay' — must stay at the last position in playerTypesToTry
                     // so the iteration-end last-resort branch commits it when all Source types
                     // are ad-laden (intended 360p clean fallback). Pinning would move it to

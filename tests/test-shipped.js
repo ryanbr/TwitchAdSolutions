@@ -7441,33 +7441,27 @@ function realWarn() {
     });
 }
 
-// Two more full-quality backup types, testing only (TTV-AB 31.0.0, 6e315555): channel_home_live and dashboard,
-// Twitch's own player types for the channel home page and the creator dashboard, tried right after site.
-// Unproven as cleaner; the point is more full-quality sessions before the 360p fallback. Pin that they are in
-// testing only, in that order, that the platform splitter treats them as plain web types, and that they are
-// pinnable like the other full-quality types.
+// Two more full-quality backup types (TTV-AB 31.0.0, 6e315555): channel_home_live and dashboard, Twitch's own
+// player types for the channel home page and the creator dashboard, tried right after site. Testing since
+// 715.0.57, release since 68.5.100, after the first field break (2026-12-06, emongg) served both at 1440p HEVC
+// with no token errors and stayed at full quality throughout. Pin the order in all four files, that the
+// platform splitter treats them as plain web types, and that they pin like the other full-quality types.
 function testingHdBackupTypes() {
-    console.log('--- testing backup list: channel_home_live and dashboard after site ---');
+    console.log('--- backup list: channel_home_live and dashboard after site ---');
     const list = (file) => {
         const src = read(file);
         const at = src.indexOf('scope.BackupPlayerTypes = [');
         return [...src.slice(at, src.indexOf('];', at)).matchAll(/^\s*'([^']+)',/gm)].map((m) => m[1]);
     };
     for (const file of VAFT) {
-        const testing = file.includes('testing');
-        check(file + ': channel_home_live and dashboard are ' + (testing ? 'tried right after site' : 'not in the release list'), () => {
-            const l = list(file);
-            if (testing) {
-                assert.deepStrictEqual(l, ['site-PS4', 'site', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
-                assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
-                const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
-                for (const t of ['channel_home_live', 'dashboard']) {
-                    const r = parse(t);
-                    assert.strictEqual(r.playerType, t, t);
-                    assert.strictEqual(r.platform, 'web', t + ' is a plain web type');
-                }
-            } else {
-                assert.ok(!l.includes('channel_home_live') && !l.includes('dashboard'), l.join(','));
+        check(file + ': channel_home_live and dashboard are tried right after site, as plain web types, and pin', () => {
+            assert.deepStrictEqual(list(file), ['site-PS4', 'site', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
+            assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
+            const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
+            for (const t of ['channel_home_live', 'dashboard']) {
+                const r = parse(t);
+                assert.strictEqual(r.playerType, t, t);
+                assert.strictEqual(r.platform, 'web', t + ' is a plain web type');
             }
         });
     }
