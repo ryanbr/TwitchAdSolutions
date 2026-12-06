@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.94
+// @version      68.5.95
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 180;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 181;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -235,6 +235,7 @@
             BreakTokenFetches: 0,// fresh backup access tokens fetched this break, each a new viewer session (the end-of-break summary)
             BreakCommitNotes: new Set(),// commit-reason and clean-again lines already logged this break (noteBackupCommit)
             LastServedBackupM3u8: null,// the backup playlist last served this break, for the release-switch line
+            LoggedEarlyReloadAfterReload: false,// the early reload skipped right after the codec-swap reload, logged once per break
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
             LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
@@ -2339,6 +2340,7 @@
                 streamInfo.LastCommittedBackupPlayerType = null;
                 streamInfo.BreakTokenFetches = 0;
                 streamInfo.BreakCommitNotes.clear();
+                streamInfo.LoggedEarlyReloadAfterReload = false;
                 streamInfo.LastServedBackupM3u8 = null;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
@@ -2537,7 +2539,18 @@
                 const stickyRecoveryThin = (streamInfo.RecoverySegments?.length || 0) < 3;
                 const stickyMaxEarlyReloads = stickyRecoveryThin ? Math.max(2, streamInfo.PodLength || 1) : Math.max(1, streamInfo.PodLength || 1);
                 const stickyEffectiveThreshold = stickyRecoveryThin ? 1 : EarlyReloadPollThreshold;
-                if (EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= stickyEffectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < stickyMaxEarlyReloads) {
+                // A reload under 3s ago already replaces the player: the HEVC/AV1 codec swap stamps LastPlayerReload
+                // directly, and every other reload via TriggeredPlayerReload. On a break's first poll that is the swap,
+                // whose poll strips every segment of the HEVC playlist the player is leaving and so reads as an
+                // all-stripped freeze (2026-12-06, emongg). A real freeze is still there on the first poll after the 3s.
+                const stickyReloadJustSent = streamInfo.LastPlayerReload > 0 && (Date.now() - streamInfo.LastPlayerReload) < 3000;
+                if (stickyReloadJustSent && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= stickyEffectiveThreshold && !streamInfo.EarlyReloadTriggered) {
+                    if (!streamInfo.LoggedEarlyReloadAfterReload) {
+                        streamInfo.LoggedEarlyReloadAfterReload = true;
+                        console.log('[AD DEBUG] Early reload skipped (sticky path) — the player was reloaded ' + ((Date.now() - streamInfo.LastPlayerReload) / 1000).toFixed(1) + 's ago, so this all-stripped poll is that reload settling (on HEVC/AV1, the codec swap), not a freeze');
+                    }
+                }
+                if (!stickyReloadJustSent && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= stickyEffectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < stickyMaxEarlyReloads) {
                     streamInfo.EarlyReloadTriggered = true;
                     streamInfo.EarlyReloadAwaitingResult = true;
                     streamInfo.EarlyReloadCount = (streamInfo.EarlyReloadCount || 0) + 1;
@@ -3038,7 +3051,15 @@
                 streamInfo.LoggedEarlyReloadSkipThisBreak = true;
                 console.log('[AD DEBUG] Early reload skipped — every backup type had ads, so a new session would too; holding the backup instead');
             }
-            if (!allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < maxEarlyReloads) {
+            // As on the sticky path: no early reload within 3s of a reload, which already replaces the player.
+            const reloadJustSent = streamInfo.LastPlayerReload > 0 && (Date.now() - streamInfo.LastPlayerReload) < 3000;
+            if (reloadJustSent && !allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.EarlyReloadTriggered) {
+                if (!streamInfo.LoggedEarlyReloadAfterReload) {
+                    streamInfo.LoggedEarlyReloadAfterReload = true;
+                    console.log('[AD DEBUG] Early reload skipped — the player was reloaded ' + ((Date.now() - streamInfo.LastPlayerReload) / 1000).toFixed(1) + 's ago, so this all-stripped poll is that reload settling (on HEVC/AV1, the codec swap), not a freeze');
+                }
+            }
+            if (!reloadJustSent && !allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.EarlyReloadTriggered && (streamInfo.EarlyReloadCount || 0) < maxEarlyReloads) {
                 streamInfo.EarlyReloadTriggered = true;
                 streamInfo.EarlyReloadAwaitingResult = true;
                 streamInfo.EarlyReloadCount = (streamInfo.EarlyReloadCount || 0) + 1;
@@ -3530,6 +3551,8 @@
         adStallMs: 0,// playhead-stalled time this ad break (trackAdBreakStall)
         adStallLastT: -1,
         adStallLastAt: 0,
+        adStallEl: null,// the element the last tick saw; a different one means a reload
+        adReloadMs: 0,// the part of adStallMs spent mid-reload
         adBreakSeenAt: 0,// when the main thread saw this break start; 0 outside a break
         inAdNudges: 0,// in-ad decoder nudges this break (at most 2)
         adBreakEndedAt: 0,// when the main thread saw the last break end; tracking runs 15s past it
@@ -4200,8 +4223,10 @@
         return null;
     }
     // How long the viewer sat on a frozen playhead during an ad break: the loading circle, which no other line
-    // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; paused time is not counted, and a
-    // tick with no player (mid-reload) drops the baseline rather than guessing. Also, for the 360p freeze, whose
+    // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; paused time is not counted. A tick
+    // with no element, or a different one from the last tick, is a reload: the time since the last tick counts
+    // as stalled and is also totalled as mid-reload (an HEVC/AV1 break has two reloads in it, which a playhead
+    // diff alone cannot see, since a new element has no baseline). Also, for the 360p freeze, whose
     // trigger is unknown: when each freeze starts and ends (at most 3 a break) with the decoder's own counts, and
     // each change of picture height. These run for 15s past the break too, since the switch back to the main
     // stream's quality usually lands just after it; only the stall total is limited to the break.
@@ -4214,8 +4239,15 @@
             const ct = video ? Number(video.currentTime) : NaN;
             // Relative to the break end once there is one, so a freeze that began just before it is not placed after it.
             const when = (t) => playerBufferState.adBreakEndedAt && t >= playerBufferState.adBreakEndedAt ? ((t - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the break' : ((t - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's into the break';
-            const measurable = video && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0;
-            if (measurable && Math.abs(ct - playerBufferState.adStallLastT) < 0.1) {
+            const sameElement = !!video && video === playerBufferState.adStallEl;
+            const measurable = sameElement && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0;
+            if (playerBufferState.adStallLastAt > 0 && !sameElement) {
+                if (inBreak) {
+                    const span = now - playerBufferState.adStallLastAt;
+                    playerBufferState.adStallMs += span;
+                    playerBufferState.adReloadMs += span;
+                }
+            } else if (measurable && Math.abs(ct - playerBufferState.adStallLastT) < 0.1) {
                 if (inBreak) { playerBufferState.adStallMs += now - playerBufferState.adStallLastAt; }
                 if (!playerBufferState.adStallSince) {
                     playerBufferState.adStallSince = playerBufferState.adStallLastAt;
@@ -4240,6 +4272,7 @@
                 }
                 playerBufferState.adBreakHeight = h;
             }
+            playerBufferState.adStallEl = video || null;
             playerBufferState.adStallLastT = Number.isFinite(ct) ? ct : -1;
             playerBufferState.adStallLastAt = now;
         } catch {}
@@ -4267,7 +4300,10 @@
             const now = Date.now();
             if (hasAds) {
                 playerBufferState.adStallMs = 0;
+                playerBufferState.adReloadMs = 0;
                 playerBufferState.adStallLastT = -1;
+                playerBufferState.adStallLastAt = 0;// no baseline yet: the first tick only records one
+                playerBufferState.adStallEl = null;
                 playerBufferState.adBreakSeenAt = now;
                 playerBufferState.adBreakEndedAt = 0;
                 playerBufferState.adStallSince = 0;
@@ -4278,7 +4314,7 @@
                 return;
             }
             if (!playerBufferState.adBreakSeenAt || playerBufferState.adBreakEndedAt) { return; }
-            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's (paused time not counted; sampled every 1-3s)');
+            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's' + (playerBufferState.adReloadMs > 0 ? ', ' + (playerBufferState.adReloadMs / 1000).toFixed(1) + 's of it mid-reload' : '') + ' (paused time not counted; sampled every 1-3s)');
             playerBufferState.adBreakEndedAt = now;// adBreakSeenAt is kept: the post-break lines place a freeze against both
         } catch {}
     }
