@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.97
+// @version      68.5.98
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 183;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 184;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -757,6 +757,14 @@
                                     setTimeout(() => {
                                         if (playerBufferState.lastReloadAt !== reloadAt1) { console.log('[AD DEBUG] Skipped-reload gap seek: the player was reloaded by something else meanwhile'); return; }
                                         const v2 = getPlayerVideoElement();
+                                        const what = 'Skipped-reload ' + (gap.how === 'gap' ? 'gap seek' : 'decoder nudge');
+                                        // Not judged, and not reloaded, in three cases (rrro0orrr/TwitchAdSolutions cfd5940): a new
+                                        // break started (a reload then is a fresh session mid-break; the in-break recovery owns
+                                        // the player), the element was replaced with no reload stamped (the baseline belongs to the
+                                        // old one), or the video ended. No element at all still reloads below.
+                                        if (playerBufferState.inAdBreak) { console.log('[AD DEBUG] ' + what + ': a new ad break started meanwhile — leaving the player to the in-break recovery'); return; }
+                                        if (v2 && v2 !== v) { console.log('[AD DEBUG] ' + what + ': the video element was replaced meanwhile — not judging the new one against the old'); return; }
+                                        if (v2 && v2.ended) { console.log('[AD DEBUG] ' + what + ': the video ended — leaving it'); return; }
                                         const adv = (v2 && v2 === v) ? v2.currentTime - gap.to : NaN;
                                         const fr = (v2 && v2 === v && Number.isFinite(f1) && !isDocumentHidden()) ? readFrames(v2) - f1 : NaN;
                                         const desc2 = v2 ? 'readyState ' + v2.readyState + ', paused ' + v2.paused + ', ' + (v2.videoHeight || '?') + 'p, ' + describeBufferedForLog(v2) : 'no video element';
