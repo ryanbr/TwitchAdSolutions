@@ -5585,6 +5585,14 @@ function breakDiagnostics() {
             assert.deepStrictEqual(run({ TotalAllStrippedPolls: 0, FreezeStartedAt: 1 }), []);
             assert.ok(!fn.includes('freeze duration'), 'not presented as a freeze');
         });
+        check(file + ': the natural-recovery line prints once per break per backup type', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const at = fn.indexOf("became clean during freeze — natural recovery");
+            assert.ok(at > 0 && fn.indexOf("became clean during freeze — natural recovery", at + 1) === -1, 'one such line');
+            const before = fn.slice(fn.lastIndexOf('\n', fn.lastIndexOf('\n', fn.lastIndexOf('\n', at) - 1) - 1), at);
+            assert.ok(before.includes("if (!streamInfo.BreakCommitNotes.has('natural:' + playerType)) {") && before.includes("streamInfo.BreakCommitNotes.add('natural:' + playerType);"), before);
+            assert.ok(fn.includes('streamInfo.BreakCommitNotes.clear();'), 'the per-break notes are cleared at break start');
+        });
         check(file + ': every backup commit records its reason, and hasAdTags runs once per backup fetch', () => {
             const fn = extractFunction(file, 'processM3U8');
             const sites = fn.split('backupM3u8 = m3u8Text;\n').slice(1);
@@ -8465,9 +8473,28 @@ function variantNameMatch() {
             assert.ok(src.includes('LoggedCodecUnknownThisBreak: false,'), f + ': unknown flag not declared');
             assert.ok(src.includes('streamInfo.LoggedCodecMismatchThisBreak = false;'), f + ': mismatch flag never reset');
             assert.ok(src.includes('streamInfo.LoggedCodecUnknownThisBreak = false;'), f + ': unknown flag never reset');
-            assert.ok(src.includes('getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo)'),
-                f + ': call site does not pass streamInfo, so the logs can never dedup');
+            assert.ok(src.includes('getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8)'),
+                f + ': call site does not pass streamInfo (the logs can never dedup) or the codec-swap blank flag');
+            assert.ok(src.includes('LoggedCodecSwapBlankThisBreak: false,') && src.includes('streamInfo.LoggedCodecSwapBlankThisBreak = false;'), f + ': swap-poll flag not declared or never reset');
         }
+    });
+    check('variant: on the codec-swap poll the cross-family warning is reworded, once per break, and a later real splice still warns', () => {
+        for (const f of SELECTOR_FILES) {
+            const logs = [];
+            globalThis.__swapPollLogs = logs;
+            const fn = load([extractFunction(f, 'videoCodecFamily'), extractFunction(f, 'parseAttributes'), extractFunction(f, 'getStreamUrlForResolution')],
+                ['getStreamUrlForResolution'], 'const console = { log: (m) => globalThis.__swapPollLogs.push(m) };');
+            const m = '#EXTM3U\n#EXT-X-STREAM-INF:CODECS="avc1.4D401F,mp4a.40.2",RESOLUTION=640x360,FRAME-RATE=30.000\nhttps://h/360.m3u8\n';
+            const hevc = { Resolution: '2560x1440', FrameRate: '60.000', Codecs: 'hev1.1.6.L150.90.0.0.0.0.0,mp4a.40.2' };
+            const si = { LoggedCodecMismatchThisBreak: false, LoggedCodecUnknownThisBreak: false, LoggedCodecSwapBlankThisBreak: false };
+            assert.strictEqual(fn.getStreamUrlForResolution(m, hevc, si, true), 'https://h/360.m3u8', 'same pick as without the flag');
+            fn.getStreamUrlForResolution(m, hevc, si, true);
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Backup selection: no hevc variant in backup master for 2560x1440 — not used this poll (the player is switching to AVC, so this playlist is blanked)'], f);
+            assert.strictEqual(si.LoggedCodecMismatchThisBreak, false, 'the real warning stays armed');
+            assert.strictEqual(fn.getStreamUrlForResolution(m, hevc, si, false), 'https://h/360.m3u8');
+            assert.ok(logs[1] && logs[1].includes('falling back cross-family (error-4000 risk on splice)'), logs.join(' | '));
+        }
+        delete globalThis.__swapPollLogs;
     });
     for (const f of SELECTOR_FILES) {
         const { getStreamUrlForResolution: pick } = load(

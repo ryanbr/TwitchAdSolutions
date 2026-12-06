@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 184;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 185;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -213,6 +213,7 @@ twitch-videoad.js text/javascript
             LoggedBackupAdsByType: null,
             CycleRescuedThisBreak: false,
             LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
+            LoggedCodecSwapBlankThisBreak: false,// once-per-break dedup for its codec-swap-poll wording (the playlist is blanked)
             LoggedCodecUnknownThisBreak: false,// once-per-break dedup for the unverified-codec (variant with no recognisable video codec) warning
             LoggedContamReorderThisBreak: false,
             LoggedFastAutoplayThisBreak: false,
@@ -2014,7 +2015,7 @@ twitch-videoad.js text/javascript
         }
         return '';
     }
-    function getStreamUrlForResolution(encodingsM3u8, resolutionInfo, streamInfo) {
+    function getStreamUrlForResolution(encodingsM3u8, resolutionInfo, streamInfo, blankedForSwap) {
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
         const targetFamily = videoCodecFamily(resolutionInfo.Codecs);
@@ -2101,6 +2102,16 @@ twitch-videoad.js text/javascript
         // Not a known mismatch, but nothing confirms the codec either — worth a line of
         // its own rather than folding it into the mismatch counter, so a field dump can
         // tell "spliced a different family" apart from "spliced something unlabelled".
+        // On the poll that swaps an HEVC/AV1 player to its AVC copy the playlist is blanked whole, so no
+        // backup segment reaches the decoder and neither warning below can come true; say so instead,
+        // once per break, and keep those warnings for a poll that really splices (2026-12-06, emongg).
+        if ((unknownClosestUrl || fallbackClosestUrl) && blankedForSwap) {
+            if (streamInfo && !streamInfo.LoggedCodecSwapBlankThisBreak) {
+                streamInfo.LoggedCodecSwapBlankThisBreak = true;
+                console.log('[AD DEBUG] Backup selection: no ' + targetFamily + ' variant in backup master for ' + resolutionInfo.Resolution + ' — not used this poll (the player is switching to AVC, so this playlist is blanked)');
+            }
+            return unknownClosestUrl || fallbackClosestUrl;
+        }
         if (unknownClosestUrl) {
             if (streamInfo && !streamInfo.LoggedCodecUnknownThisBreak) {
                 streamInfo.LoggedCodecUnknownThisBreak = true;
@@ -2697,7 +2708,7 @@ twitch-videoad.js text/javascript
                     }
                     if (encodingsM3u8) {
                         try {
-                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo);
+                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8);
                             backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);
                             const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status == 200) {
@@ -2719,7 +2730,10 @@ twitch-videoad.js text/javascript
                                                 // stuck with low buffer and the buffer monitor unable to recover.
                                                 streamInfo.CycleRescuedThisBreak = true;
                                             } else {
-                                                console.log('[AD DEBUG] Same backup type (' + playerType + ') became clean during freeze — natural recovery');
+                                                if (!streamInfo.BreakCommitNotes.has('natural:' + playerType)) {// once per break per type: it repeats every clean poll of a freeze
+                                                    streamInfo.BreakCommitNotes.add('natural:' + playerType);
+                                                    console.log('[AD DEBUG] Same backup type (' + playerType + ') became clean during freeze — natural recovery');
+                                                }
                                             }
                                         }
                                         backupPlayerType = playerType;
@@ -3096,6 +3110,7 @@ twitch-videoad.js text/javascript
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
                 streamInfo.EarlyReleasedSources.clear();
                 streamInfo.LoggedCodecMismatchThisBreak = false;
+                streamInfo.LoggedCodecSwapBlankThisBreak = false;
                 streamInfo.LoggedCodecUnknownThisBreak = false;
                 streamInfo.CleanPlaylistCount = 0;
                 streamInfo.PendingAdEndAt = 0;

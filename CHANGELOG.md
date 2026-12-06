@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.99 (and vaft-testing 715.0.56) — two misleading log lines on HEVC/AV1 breaks.** Log text only.
+  - On the poll where vaft switches a 1440p/4K (HEVC/AV1) player to its AVC copy, the whole playlist is blanked until the player has switched, so no backup segment can reach the decoder. When the backup had no matching codec (the 360p autoplay backup is AVC only), the log still warned `codec mismatch … falling back cross-family (error-4000 risk on splice)`, a risk that cannot happen on that poll. It now reads `Backup selection: no hevc variant in backup master for 2560x1440 — not used this poll (the player is switching to AVC, so this playlist is blanked)`, and the real warning stays armed for any later poll that would actually mix codecs.
+  - `Same backup type (autoplay) became clean during freeze — natural recovery` printed on every clean poll of a freeze (three times in a row in a 2026-12-06 log); it now prints once per break for each backup type.
+
+  Tested on the shipped variant picker in all four files and the call site; mutation-checked.
+
 ### Fixed
 - **vaft 68.5.98 (and vaft-testing 715.0.55) — no reload in the middle of a new ad break from the post-break re-check.** When the check after a skipped end-of-break reload finds the picture stuck, vaft seeks past a gap or nudges the decoder and looks again 3s later, reloading if playback still has not resumed. If a new ad break started in those 3s, that reload was a hard reload mid-break, which opens a fresh session that can be given its own ad. It now leaves the player to the in-break recovery in that case, and also when the video element was replaced meanwhile (the earlier measurement belongs to the old one) or the video ended. Ported from rrro0orrr/TwitchAdSolutions `cfd5940`. Tested on the shipped check in all four files; mutation-checked.
 
