@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Added
+- **vaft 68.5.100 — two more full-quality backup types: `channel_home_live` and `dashboard`.** Brought from vaft-testing 715.0.57 to release. These are the player types Twitch's own website uses on a channel's home page and in the creator dashboard, tried right after `site`. In the first field break with them (2026-12-06, a 1440p stream), Twitch served both at full quality with no errors, each stayed ad-free for a few seconds before getting its own ad, like the other backup types, and the 15s break stayed at full quality from start to finish instead of dropping to the 360p fallback. Longer breaks may still reach 360p, later than before. Costs: up to four more access-token requests per break, and about 1.2s more searching on a break where every backup type has ads. Same idea as TTV-AB 31.0.0.
+
+### Added
 - **vaft-testing 715.0.57 — two more full-quality backup types to try: `channel_home_live` and `dashboard`.** These are the player types Twitch's own website uses on a channel's home page and in the creator dashboard, tried right after `site`. In recent breaks each backup type stayed ad-free for about 6s before Twitch gave it its own ad, so the search moved through site, popout, mobile_web and embed and reached the 360p fallback around 18-24s in; two more types should keep more of a break at full quality, and may let short breaks end before 360p is ever used (the 360p freeze has only been seen on breaks served from that backup). Unproven: nothing shows these types are cleaner than the others, and a break where every type has ads now takes about 1.2s longer to search. On a break, look for `Blocking … (channel_home_live) … variant 1920x1080`, no token or usher errors for either type, and whether `Picture 1080p → 360p` comes later or not at all. Testing only; same idea as TTV-AB 31.0.0.
 
 ### Changed

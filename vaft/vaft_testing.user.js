@@ -98,8 +98,8 @@
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
             // Kept in case it ever succeeds on some channel/user combo.
             'site',//Source
-            'channel_home_live',//Source: the channel home page's player (testing; TTV-AB 31.0.0, 6e315555)
-            'dashboard',//Source: the creator dashboard's player (testing; TTV-AB 31.0.0)
+            'channel_home_live',//Source: the channel home page's player (TTV-AB 31.0.0, 6e315555)
+            'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
             'mobile_web',//Mobile
             'embed',//Source (unreliable — see note above)
