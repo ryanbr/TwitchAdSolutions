@@ -5599,7 +5599,7 @@ function breakDiagnostics() {
                 assert.ok(uses >= 2, name + ' is used');
             }
             assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);"));
-            assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
+            assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.EarlyReloadSentAt = 0;\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
             const cs = extractFunction(file, 'createStreamInfo');
             assert.ok(/BreakCommitNotes: new Set\(\),/.test(cs) && /LastServedBackupM3u8: null,/.test(cs));
         });
@@ -5921,7 +5921,7 @@ function lastResortHold() {
             assert.ok(embedHeld.logs.some((l) => /Fast-autoplay first-try/.test(l)), embedHeld.logs.join(' | '));
             assert.strictEqual(embedHeld.list[0], 'autoplay');
         });
-        const earlyReload = (allAdAt, calls, lastReloadAgoMs) => {
+        const earlyReload = (allAdAt, calls, lastReloadAgoMs, extra) => {
             const src = fnSrc(file);
             const from = src.indexOf('            const recoveryThin = (streamInfo.RecoverySegments?.length || 0) < 3;');
             const anchor = 'if (!reloadJustSent && !allBackupsAdLaden && EarlyReloadPollThreshold';
@@ -5929,10 +5929,11 @@ function lastResortHold() {
             const logs = [], posted = [];
             const si = { AllBackupsAdLadenAt: allAdAt, RecoverySegments: [], ConsecutiveAllStrippedPolls: 1, PodLength: 2,
                 EarlyReloadTriggered: false, EarlyReloadCount: 0, LoggedEarlyReloadSkipThisBreak: false,
-                LastPlayerReload: lastReloadAgoMs === undefined ? 0 : Date.now() - lastReloadAgoMs, LoggedEarlyReloadAfterReload: false };
+                LastPlayerReload: lastReloadAgoMs === undefined ? 0 : Date.now() - lastReloadAgoMs, LoggedEarlyReloadAfterReload: false, EarlyReloadSentAt: 0 };
+            Object.assign(si, extra || {});
             const f = new Function('streamInfo', 'EarlyReloadPollThreshold', 'postMessage', 'console', block);
             for (let i = 0; i < calls; i++) { f(si, 3, (m) => posted.push(m), { log: (m) => logs.push(String(m)) }); }
-            return { logs, posted };
+            return { logs, posted, si };
         };
         check(file + ': no early reload while every backup type had ads, logged once', () => {
             const r = earlyReload(Date.now(), 3);
@@ -5951,10 +5952,30 @@ function lastResortHold() {
             // With every backup ad-laden, that hold's own skip line stands and this one stays quiet.
             assert.ok(!earlyReload(Date.now(), 1, 500).logs.some((l) => /reload settling/.test(l)));
             const src = fnSrc(file);
-            assert.ok(src.includes('const stickyReloadJustSent = streamInfo.LastPlayerReload > 0 && (Date.now() - streamInfo.LastPlayerReload) < 3000;'));
+            assert.ok(src.includes('const stickyReloadJustSent = streamInfo.LastPlayerReload > 0 && (Date.now() - streamInfo.LastPlayerReload) < 3000 && !stickyOwnEarlyReload;'));
             assert.ok(src.includes('if (!stickyReloadJustSent && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= stickyEffectiveThreshold'), 'the sticky path is guarded too');
             assert.ok(src.includes('streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;'), 'reset at break start');
             assert.ok(/LoggedEarlyReloadAfterReload: false,/.test(extractFunction(file, 'createStreamInfo')));
+        });
+        check(file + ': back-to-back early reloads keep their old timing: an early reload\'s own stamp does not hold the next one', () => {
+            // Poll N sent early reload #1 (2s ago); poll N+1 stamped LastPlayerReload from it (0.1s ago), saw
+            // "still ads" and cleared EarlyReloadTriggered. Before 68.5.95 #2 fired here, and it still must.
+            const own = earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 2000, EarlyReloadCount: 1 });
+            assert.deepStrictEqual(own.posted, [{ key: 'ReloadPlayer', kind: 'early' }], own.logs.join(' | '));
+            // A search can delay the stamping poll: still ours at 4.9s.
+            assert.strictEqual(earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 4900, EarlyReloadCount: 1 }).posted.length, 1);
+            // A reload stamped well after our early reload (a main-thread reload) is not ours, and holds it.
+            assert.deepStrictEqual(earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 9000, EarlyReloadCount: 1 }).posted, []);
+            // An early reload sent after the last stamp (a stale stamp) does not make that stamp ours.
+            assert.deepStrictEqual(earlyReload(0, 1, 1000, { EarlyReloadSentAt: Date.now() - 500, EarlyReloadCount: 1 }).posted, []);
+            // Firing stamps EarlyReloadSentAt, on both paths, and break start clears it.
+            const si = earlyReload(0, 1).si;
+            assert.ok(si.EarlyReloadSentAt > 0);
+            const src = fnSrc(file);
+            assert.strictEqual(src.split('streamInfo.EarlyReloadSentAt = Date.now();').length - 1, 2, 'stamped where each early reload fires');
+            assert.ok(src.includes('const stickyOwnEarlyReload = ') && src.includes('&& !stickyOwnEarlyReload;'), 'the sticky path exempts it too');
+            assert.ok(src.includes('streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.EarlyReloadSentAt = 0;'), 'reset at break start');
+            assert.ok(/EarlyReloadSentAt: 0,/.test(extractFunction(file, 'createStreamInfo')));
         });
     }
 }
