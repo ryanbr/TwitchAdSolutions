@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 763;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 764;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2697,7 +2697,7 @@ twitch-videoad.js text/javascript
                                         }
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
-                                        backupCommitReason = backupHasAds ? 'last type tried, no fallback fetched' : 'clean';
+                                        backupCommitReason = backupHasAds ? (holdingLastResort ? 'last resort' : 'last type tried, no fallback fetched') : 'clean';// a held poll tries only the held type, so it lands here unless that is the fallback type
                                         backupCommitHasAds = backupHasAds;
                                         break;
                                     }
