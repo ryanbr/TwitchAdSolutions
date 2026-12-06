@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.104 / vaft-testing 715.0.63 — no false "Player not found" warning on pages without a player.** Opening Twitch on the directory, Following or a settings page and staying there for 10s printed `Player not found for 10s+ — Twitch may have renamed …` and the matching `Player state not found …` line, although those pages simply have no player. It sent log readers looking for an API change that had not happened, and because each warning prints only once per page, a real change later on a channel page would have gone unreported. The warnings now only count time while the page has a player. Log lines only.
+
+### Fixed
 - **vaft 68.5.103 / vaft-testing 715.0.62 / video-swap-new 1.114 / strip 1.20 — blocking an ad no longer takes the player off Auto quality** (#342). Before reloading the player, the scripts saved the quality currently playing so a chosen quality would survive the reload. With the quality on Auto, that replaced Auto with whatever Auto had picked at that moment, so after the reload the stream stayed at that quality, sometimes very low while watching, sometimes high in a background tab, until changed by hand. The quality is now saved only when it was set to a fixed value; on Auto the player comes back on Auto. Streams set to a fixed quality behave as before. Same guard as TTV-AB.
 
 ### Changed

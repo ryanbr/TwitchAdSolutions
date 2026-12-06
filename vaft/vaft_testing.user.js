@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.62
+// @version      715.0.63
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 777;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 778;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4612,7 +4612,12 @@
         // log that fires once on every page load. Only log if the null state persists
         // for 10+ seconds — by then React is definitely mounted and a persistent null
         // indicates real API drift (Twitch renamed setPlayerActive/setSrc/etc).
-        if (!player) {
+        // Only where the page has a player: the directory, Following and settings pages have none, so not finding one
+        // there is not API drift. Without this, opening Twitch on one of them printed both warnings after 10s and used
+        // up their once-per-page flags, so a real rename on a later channel page went unreported (#266's log).
+        // .video-player is the container the banner and getPlayerVideoElement already locate the player by.
+        const playerExpected = (!player || !playerState) && !!document.querySelector('.video-player');
+        if (!player && playerExpected) {
             if (!getPlayerAndState.firstPlayerNullAt) getPlayerAndState.firstPlayerNullAt = Date.now();
             if (!getPlayerAndState.loggedNoPlayer && (Date.now() - getPlayerAndState.firstPlayerNullAt) > 10000) {
                 getPlayerAndState.loggedNoPlayer = true;
@@ -4621,7 +4626,7 @@
         } else {
             getPlayerAndState.firstPlayerNullAt = 0;// reset on successful find
         }
-        if (!playerState) {
+        if (!playerState && playerExpected) {
             if (!getPlayerAndState.firstStateNullAt) getPlayerAndState.firstStateNullAt = Date.now();
             if (!getPlayerAndState.loggedNoState && (Date.now() - getPlayerAndState.firstStateNullAt) > 10000) {
                 getPlayerAndState.loggedNoState = true;
