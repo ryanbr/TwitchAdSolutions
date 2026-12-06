@@ -7450,6 +7450,31 @@ function realWarn() {
     });
 }
 
+// "Player not found for 10s+" fired on pages with no player (directory, Following), blaming an API rename that never
+// happened and using up the once-per-page warning (#266's log). Run the shipped getPlayerAndState on a fake page whose
+// React tree has no player, with and without a player container.
+function playerWarningGate() {
+    console.log('--- player-not-found warnings only on pages with a player ---');
+    for (const file of VAFT) {
+        check(file + ': no warning without a player container; both warnings after 10s with one', () => {
+            let now = 1000000, container = false;
+            const logs = [];
+            const fiber = { stateNode: {}, child: null, sibling: null };
+            const root = { _reactRootContainer: { _internalRoot: { current: fiber } } };
+            const doc = { querySelector: (sel) => (sel === '#root' ? root : sel === '.video-player' ? (container ? {} : null) : null) };
+            const get = new Function('document', 'Date', 'console', 'let cachedRootNode = null;\n' + extractFunction(file, 'getPlayerAndState') + '\nreturn getPlayerAndState;')(
+                doc, { now: () => now }, { log: (m) => logs.push(m) });
+            for (let i = 0; i < 15; i++) { get(); now += 2000; }// 30s on a directory page
+            assert.deepStrictEqual(logs, [], 'nothing on a page without a player');
+            container = true;
+            get(); now += 9000; get();
+            assert.deepStrictEqual(logs, [], 'the 10s starts when the container appears');
+            now += 2000; get();
+            assert.deepStrictEqual(logs.map((l) => l.split(' — ')[0]), ['[AD DEBUG] Player not found for 10s+', '[AD DEBUG] Player state not found for 10s+']);
+        });
+    }
+}
+
 // #342: a reload overwrote the saved video-quality with the rendition playing, so a viewer on Auto came back pinned to
 // whatever Auto had picked. The write now happens only when the saved preference is a fixed quality (TTV-AB keeps Auto
 // the same way). Run each file's shipped block: the testing files keep their snapshot in lsSnapshot, the rest in
@@ -8843,6 +8868,7 @@ asyncChecks.then(() => {
     testingHdBackupTypes();
     breakContextLogs();
     keepAutoQuality();
+    playerWarningGate();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
