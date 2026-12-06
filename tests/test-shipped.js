@@ -5359,10 +5359,12 @@ function recoveryDiagnostics() {
             const mk = (t) => ({ currentTime: t, readyState: 4, paused: false, videoHeight: 1080, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
             const v0 = mk(50);
             let cur = v0;
+            const pbs = { inAdBreak: !!o.inAd, lastReloadAt: 1 };
             const run = new Function('getPlayerVideoElement', 'isDocumentHidden', 'setTimeout', 'console', 'playerBufferState', 'describeLatencyForLog',
                 extractFunction(file, 'logRecoveryOutcome') + '\nreturn logRecoveryOutcome;')(
-                () => cur, () => hidden, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, { inAdBreak: !!o.inAd }, () => 'latency: stub');
+                () => cur, () => hidden, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, pbs, () => 'latency: stub');
             run(o.label || 'Test', o.ms || 3000);
+            if (o.reloaded) { pbs.lastReloadAt = 2; }
             if (o.newElement) { cur = mk(7); } else { v0.currentTime += o.advance === undefined ? 3 : o.advance; }
             frames += o.decoded === undefined ? 180 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
@@ -5379,6 +5381,10 @@ function recoveryDiagnostics() {
         });
         check(file + ': after a reload it reports the new element, and frames are skipped when hidden at either end', () => {
             assert.ok(outcome({ newElement: true, ms: 6000 }).logs[0].includes('outcome after 6s: new element, now 7.0s, readyState 4'));
+            assert.ok(outcome({ newElement: true, reloaded: true }).logs[0].includes('new element, now 7.0s, reloaded, readyState'));
+            // A reload that keeps the element (iosSoftReload) must not be diffed as playback.
+            const kept = outcome({ reloaded: true, advance: -380 }).logs[0];
+            assert.ok(kept.includes('same element, now -330.0s, reloaded, readyState') && !kept.includes('advanced') && !kept.includes('frames'), kept);
             assert.ok(!outcome({ hidden0: true, hidden1: false }).logs[0].includes('frames'));
             assert.ok(!outcome({ hidden1: true }).logs[0].includes('frames'));
             assert.deepStrictEqual(outcome({ noElement: true }).logs, ['[AD DEBUG] Test outcome: no video element']);

@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.89 (and vaft-testing 715.0.46) — a recovery outcome line no longer misreads a reload that kept the video element.** The outcome lines added in 68.5.87 worked out "playhead advanced Xs" whenever the video element was unchanged. A reload usually replaces it, but on Apple touch devices it is kept, so the line would have printed a meaningless figure such as `-380.0s`; and where a reload became a pause/play (picture-in-picture) or was skipped (paused by you), the line read like a reload that worked. Each line now checks whether a reload happened while it waited: if so it says `reloaded` and gives the new position instead of a difference; if not, it reads as before. Log text only. Tested on the shipped helper with a reload on the same element and on a new one; mutation-checked.
+
 ### Added
 - **vaft 68.5.88 (and vaft-testing 715.0.45) — three more diagnostics in the log.** Log-only; nothing behaves differently.
   - **A second look after a skipped reload.** The 4s check is one moment, and a freeze can start after it (the 2026-12-06 lockup did). When the skip is kept, vaft now logs `Skipped-reload follow-up outcome after 16s: playhead advanced …s, N frames, readyState …, 936p, latency …`, about 20s after the break. Every recovery outcome line now includes the video height as well.
