@@ -5368,7 +5368,7 @@ function bannerLiveUnknown() {
 // Log-only diagnostics (68.5.87). On 2026-12-06 four skipped-reload checks in a row printed no
 // "behind live" figure, so the seekable-based latency the 7s checks rely on was unknown each time;
 // describeLatencyForLog puts the player's own figure beside it. logRecoveryOutcome reports whether a
-// recovery action (gap seek, wedge nudge or reload, in-ad freeze reload) worked, which the field logs
+// recovery action (gap seek, wedge nudge or reload) worked, which the field logs
 // could not show.
 function recoveryDiagnostics() {
     console.log('--- recovery diagnostics: latency sources and recovery outcomes ---');
@@ -5555,13 +5555,12 @@ function recoveryDiagnostics() {
             assert.ok(fn.includes('streamInfo.LastCommittedBackupPlayerType = null;\n                streamInfo.BreakTokenFetches = 0;'), 'reset at break start');
             assert.ok(/BreakTokenFetches: 0,/.test(extractFunction(file, 'createStreamInfo')), 'declared in createStreamInfo');
         });
-        check(file + ': the gap seek and both wedge actions log their outcome' + (TESTING.includes(file) ? ', and so does the in-ad freeze reload' : ''), () => {
+        check(file + ': the gap seek and both wedge actions log their outcome', () => {
             const src = read(file);
             const after = (a, b) => { const i = src.indexOf(a); return i > 0 && src.indexOf(b, i) > i && src.indexOf(b, i) - i < a.length + 120; };
             assert.ok(after('v.currentTime = gapStart + 0.05;', "logRecoveryOutcome('In-ad buffer-gap seek', 3000);"));
             assert.ok(after("doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen", "logRecoveryOutcome('Post-break wedge reload', 6000);"));
             assert.ok(src.includes("doTwitchPlayerTask(true, false);\n                                            logRecoveryOutcome('Post-break wedge pause/play nudge', 3000);"));
-            if (TESTING.includes(file)) { assert.ok(src.includes("doTwitchPlayerTask(false, true, 'early');\n                            logRecoveryOutcome('In-ad freeze reload', 6000);")); }
             assert.ok(src.includes("', paused ' + v.paused + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));\n"), 'the early-release outcome line carries the latency and the buffered ranges');
             assert.ok(src.includes("(v.videoHeight || '?') + 'p, ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v) : 'no video element';"), 'and so does the 4s check');
         });
@@ -6089,14 +6088,6 @@ function adLadenStallReload() {
         });
     }
     for (const file of VAFT.filter((f) => f.includes('testing'))) {
-        check(file + ': the in-ad freeze reload is suppressed while every backup type has ads', () => {
-            const src = read(file);
-            const esc = braceFrom(src, '                    if (frozenMs > 10000) {');
-            const hold = esc.indexOf('if (playerBufferState.allBackupsAdLaden) {');
-            const reload = esc.indexOf('} else if (cooldownOk && !recentReload) {');
-            assert.ok(hold > 0 && reload > hold, 'hold branch precedes the reload branch');
-            assert.ok(!esc.slice(hold, reload).includes('doTwitchPlayerTask'));
-        });
         // The early-release outcome check, run as shipped with and without a reload in its window.
         const runOutcome = (reloadInWindow, o = {}) => {
             const block = braceFrom(read(o.file || file), "if (e.data.key == 'EarlyAdRelease') {");
@@ -8151,11 +8142,13 @@ function inAdGapSeek() {
             assert.ok(src.includes('gapJumpLastPosition: -1,'), 'last position not declared in playerBufferState');
         });
     }
-    check('gapseek: the separate in-ad freeze reload stays testing-only', () => {
-        // PR #244 is the gap seek; the freeze-reload escalation beside it in the testing scripts
-        // is a different feature and was deliberately not ported with it.
-        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-            assert.ok(!read(f).includes('DisableInAdFreezeReload'), f + ' pulled in the freeze reload');
+    check('gapseek: the in-ad freeze reload is gone from every vaft file', () => {
+        // A mid-break hard reload opens a fresh session, which Twitch can give its own ad (TTV-AB #114);
+        // the gap seek and the decoder nudge cover in-break freezes instead. Removed from testing in
+        // 715.0.58; it was never in release.
+        for (const f of VAFT) {
+            const src = read(f);
+            assert.ok(!src.includes('DisableInAdFreezeReload') && !src.includes('adFreezeStartAt') && !src.includes('In-ad freeze reload'), f);
         }
     });
 }

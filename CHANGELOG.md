@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Removed
+- **vaft-testing 715.0.58 — the in-ad freeze reload.** The testing scripts hard-reloaded the player when its playhead stayed frozen for 10s during an ad break (`twitchAdSolutions_disableInAdFreezeReload` turned it off). A reload mid-break opens a fresh viewer session, which Twitch can give its own ad within a fraction of a second (TTV-AB #114), and it already had to be suppressed while every backup type had ads. In-break freezes are now handled by the buffer-gap seek and the decoder nudge, both in release, and the end-of-break check still reloads if playback has not resumed. It was never in release. The localStorage key now does nothing.
+
 ### Added
 - **vaft 68.5.100 — two more full-quality backup types: `channel_home_live` and `dashboard`.** Brought from vaft-testing 715.0.57 to release. These are the player types Twitch's own website uses on a channel's home page and in the creator dashboard, tried right after `site`. In the first field break with them (2026-12-06, a 1440p stream), Twitch served both at full quality with no errors, each stayed ad-free for a few seconds before getting its own ad, like the other backup types, and the 15s break stayed at full quality from start to finish instead of dropping to the 360p fallback. Longer breaks may still reach 360p, later than before. Costs: up to four more access-token requests per break, and about 1.2s more searching on a break where every backup type has ads. Same idea as TTV-AB 31.0.0.
 
