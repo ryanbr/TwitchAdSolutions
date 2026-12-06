@@ -3194,6 +3194,19 @@ function streamInfoFieldCounts() {
 // fixture no longer depends on the in-page capture flag working. The property that matters is
 // that it reuses the SHIPPED worker functions: a second copy of the redaction rules is the one
 // thing it must never contain, because a capture exists to be pasted into a public issue.
+
+// fs.mkdtempSync fails with ENOENT when os.tmpdir() points at a path that does not exist -- which
+// happens on sandboxed runners whose TMP sits inside a per-process package tree the OS never
+// creates (three of the tool tests below died exactly this way on Windows, while every real
+// assertion in them passed). The scratch location is incidental to what those tests pin, so
+// materialise TMP when missing instead of failing; where TMP already exists this is one stat per
+// call and changes nothing.
+function scratchDir(prefix) {
+    const os = require('os'), fs = require('fs'), path = require('path');
+    if (!fs.existsSync(os.tmpdir())) fs.mkdirSync(os.tmpdir(), { recursive: true });
+    return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
 function fixtureTool() {
     console.log('--- fixture tool: tools/fixture-from-polls.js ---');
     const tool = require('../tools/fixture-from-polls.js');
@@ -3277,7 +3290,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
     // A playlist served from a path without '.m3u8' must still be found. The master is the input
     // the in-page flag can never supply, so dropping it on a URL guess is the worst case.
     check('tool: a HAR playlist is found by media type, not only by URL', () => {
-        const os = require('os'), fs = require('fs'), path = require('path');
+        const fs = require('fs'), path = require('path');
         const har = { log: { entries: [
             { startedDateTime: '2026-12-02T10:00:00.000Z',
               request: { url: 'https://x/api/channel/hls/chan' },
@@ -3288,7 +3301,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
               response: { content: { mimeType: 'application/x-mpegURL',
                   text: '#EXTM3U\n#EXTINF:2.000,live\nhttps://x/s.ts\n' } } }
         ] } };
-        const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tas-mime-')), 'c.har');
+        const f = path.join(scratchDir('tas-mime-'), 'c.har');
         fs.writeFileSync(f, JSON.stringify(har));
         try {
             const out = tool.readHar(f);
@@ -3567,7 +3580,12 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             { encoding: 'utf8', timeout: 15000 });
         const out = (r.stderr || '') + (r.stdout || '');
         assert.ok(!/is not defined|TypeError|SyntaxError/.test(out), 'the CLI died before connecting: ' + out.trim());
-        assert.ok(/ECONNREFUSED/.test(out), 'expected a refused connection, got: ' + out.trim());
+        // ECONNREFUSED is what nothing-listening on 127.0.0.1 yields; some sandbox network
+        // stacks answer loopback with EACCES instead (observed locally, where the test was
+        // otherwise fully green). Either errno means the CLI survived init and reached the
+        // network layer -- which is all this smoke test stands for. The match is anchored on
+        // node's 'ERR connect' prefix so an unrelated fs EACCES cannot pass it green.
+        assert.ok(/ERR connect E(CONNREFUSED|ACCES)/.test(out), 'expected a refused connection, got: ' + out.trim());
     });
 
     check('tool: preroll mode recognises a client-side ad request by host, as vaft does', () => {
@@ -3685,7 +3703,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
     });
 
     check('tool: a fixture bigger than the pipe buffer survives a pipeline', () => {
-        const os = require('os'), fs = require('fs'), path = require('path');
+        const fs = require('fs'), path = require('path');
         const cp = require('child_process');
         const entries = [];
         for (let i = 0; i < 40; i++) {
@@ -3693,13 +3711,28 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
                 request: { url: 'https://x/p.m3u8' },
                 response: { content: { text: fx.mediaPolls[i % fx.mediaPolls.length] } } });
         }
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tas-pipe-'));
+        const dir = scratchDir('tas-pipe-');
         const f = path.join(dir, 'c.har');
         fs.writeFileSync(f, JSON.stringify({ log: { entries: entries } }));
         try {
             const tp = path.join(__dirname, '..', 'tools', 'fixture-from-polls.js');
-            const out = cp.execSync('"' + process.execPath + '" "' + tp + '" --har "' + f + '" 2>/dev/null | cat',
-                { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+            // A real shell pipeline into `cat` is what reproduces the truncation: with an early
+            // process.exit() in the tool it fails here with 'Unexpected end of JSON input' (checked on
+            // Linux, node 24), while spawnSync, whose parent drains the pipe itself, passed the same
+            // broken tool. So POSIX keeps the pipeline. Windows has neither `cat` nor /dev/null, so the
+            // pipeline could not run there at all; spawnSync at least runs the size and parse checks
+            // and the exit status (ported from rrro0orrr/TwitchAdSolutions 94abdd8). The source check
+            // above forbids process.exit() on every platform either way.
+            let out;
+            if (process.platform === 'win32') {
+                const r = cp.spawnSync(process.execPath, [tp, '--har', f],
+                    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+                assert.strictEqual(r.status, 0, 'the tool died at exit: ' + (r.stderr || r.error || ''));
+                out = r.stdout;
+            } else {
+                out = cp.execSync('"' + process.execPath + '" "' + tp + '" --har "' + f + '" 2>/dev/null | cat',
+                    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+            }
             assert.ok(out.length > 65536,
                 'this only bites above the 64KB pipe buffer; got ' + out.length);
             const parsed = JSON.parse(out);   // throws on a truncated write
@@ -3715,7 +3748,6 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
     });
 
     check('tool: a HAR gives real gaps, in time order, media playlists only', () => {
-        const os = require('os');
         const fs = require('fs');
         const path = require('path');
         const ad = (seq) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n'
@@ -3739,7 +3771,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
             { startedDateTime: '2026-12-02T10:00:02.000Z', request: { url: 'https://x/seg.ts' },
               response: { content: { text: 'not a playlist' } } }
         ] } };
-        const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tas-har-')), 'c.har');
+        const f = path.join(scratchDir('tas-har-'), 'c.har');
         fs.writeFileSync(f, JSON.stringify(har));
         try {
             const har2 = tool.readHar(f);
