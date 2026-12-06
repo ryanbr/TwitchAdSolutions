@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.45
+// @version      715.0.46
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 760;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 761;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -4035,14 +4035,18 @@
             const ev = getPlayerVideoElement();
             const t0 = ev ? ev.currentTime : NaN;
             const f0 = isDocumentHidden() ? NaN : readFrames(ev);
+            const reloadAt0 = playerBufferState.lastReloadAt;
             setTimeout(() => {
                 try {
                     const v = getPlayerVideoElement();
                     if (!v) { console.log('[AD DEBUG] ' + label + ' outcome: no video element'); return; }
-                    const same = v === ev && Number.isFinite(t0);
-                    const frames = (v === ev && Number.isFinite(f0) && !isDocumentHidden()) ? readFrames(v) - f0 : NaN;
+                    // A reload can keep the element (iosSoftReload): a playhead diff across it measures the reload.
+                    const reloaded = playerBufferState.lastReloadAt !== reloadAt0;
+                    const same = v === ev && Number.isFinite(t0) && !reloaded;
+                    const frames = (same && Number.isFinite(f0) && !isDocumentHidden()) ? readFrames(v) - f0 : NaN;
                     console.log('[AD DEBUG] ' + label + ' outcome after ' + (delayMs / 1000) + 's: '
-                        + (same ? 'playhead advanced ' + (v.currentTime - t0).toFixed(1) + 's' : 'new element, now ' + v.currentTime.toFixed(1) + 's')
+                        + (same ? 'playhead advanced ' + (v.currentTime - t0).toFixed(1) + 's' : (v === ev ? 'same element' : 'new element') + ', now ' + v.currentTime.toFixed(1) + 's')
+                        + (reloaded ? ', reloaded' : '')
                         + (Number.isFinite(frames) ? ', ' + frames + ' frames' : '')
                         + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p'
                         + (playerBufferState.inAdBreak ? ', still in the ad break' : '')
