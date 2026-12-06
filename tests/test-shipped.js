@@ -7397,6 +7397,52 @@ function realWarn() {
     });
 }
 
+// The per-type backup lockout (processM3U8): a type whose token or variant fetch failed is skipped for 5s
+// (15s until the CSAI-flip change; TTV-AB/GosuDRM v8.0.0 shortened it the same way, since a failed type can
+// recover within seconds). Nothing pinned WHEN a locked type becomes eligible again. This runs the shipped
+// gate on a fake clock at the boundary, and asserts the removed native-ad retry path (a ~12s deadline that
+// held the backup search) stays out. Ported from rrro0orrr/TwitchAdSolutions 4b9ea85.
+function rotationResumeGuards() {
+    console.log('--- backup-search lockout: expires exactly at 5s, the old retry stall stays out ---');
+    const braceBlock = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    // The gate ends in `continue`, which only runs inside a loop, so it is evaluated in a one-pass probe
+    // loop: reaching the line after it means the type would be probed; `continue` skipping it means locked.
+    const runLockoutGate = (fnSrc, failedAtMap, now) => {
+        const gate = braceBlock(fnSrc, 'if (failedAt &&');
+        return new Function('streamInfo', 'realPlayerType', '__now',
+            'let __probed = false;\n' +
+            'const failedAt = streamInfo.FailedBackupPlayerTypes.get(realPlayerType);\n' +
+            'const Date = { now: () => __now };\n' +
+            'for (let __probe = 0; __probe < 1; __probe++) {\n' + gate + '\n__probed = true;\n}\nreturn __probed;'
+        )({ FailedBackupPlayerTypes: new Map(failedAtMap) }, 'site', now);
+    };
+    for (const file of VAFT) {
+        check(file + ': a type locked out after a failed fetch is probed again the instant its 5s lockout expires', () => {
+            const fnSrc = extractFunction(file, 'processM3U8');
+            assert.ok(fnSrc.includes('const failedAt = streamInfo.FailedBackupPlayerTypes.get(realPlayerType);'), 'the gate reads the per-type failure time');
+            assert.strictEqual(runLockoutGate(fnSrc, [['site', -4999]], 0), false, 'still locked 1ms before expiry');
+            assert.strictEqual(runLockoutGate(fnSrc, [['site', -5000]], 0), true, 'probed the instant it expires');
+            assert.strictEqual(runLockoutGate(fnSrc, [['site', -1]], 0), false, 'locked right after failing');
+            assert.strictEqual(runLockoutGate(fnSrc, [['popout', -1]], 0), true, 'another type failing does not lock this one');
+            assert.strictEqual(runLockoutGate(fnSrc, [], 0), true, 'a never-failed type is always probed');
+        });
+        check(file + ': the removed native-ad retry stall is not back in the script', () => {
+            for (const name of ['NativeAdRetryAt', 'BackupRetryAt', 'serveNativeAd', 'retryingNativeAd']) {
+                assert.ok(!read(file).includes(name), file + ' contains ' + name + ': if the native-retry path is returning, it needs a resume guard so the backup search does not stall');
+            }
+        });
+    }
+}
+
 // A second complete 30s one-ad pod (2026-12-03), and the first capture in which Twitch moved the
 // variant to a new serving assignment mid-break: at one poll every segment URL in the window,
 // ad segments included, was replaced. Like complete30 it is a real user capture, committed only
@@ -8569,6 +8615,7 @@ asyncChecks.then(() => {
     uboResourceParse();
     realWarn();
     realRotation();
+    rotationResumeGuards();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
