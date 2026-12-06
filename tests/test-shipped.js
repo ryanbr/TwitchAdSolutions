@@ -6350,8 +6350,9 @@ function earlyReleaseExperiments() {
             const seekPastBufferGap = new Function(extractFunction(file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
             const nudgeStuckDecoder = new Function(extractFunction(file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
             const followUps = [];
+            const current = { el: v };
             new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'nudgeStuckDecoder', block)(
-                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timers.push([fn, ms]); timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a),
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => current.el, state, (fn, ms) => { timers.push([fn, ms]); timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a),
                 describeBufferedForLog, seekPastBufferGap, !!o.disabled, nudgeStuckDecoder);
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
@@ -6359,8 +6360,9 @@ function earlyReleaseExperiments() {
             if (o.otherReload) { state.lastReloadAt = 6; }
             timers.shift()[0]();
             // The gap seek's re-check, when there is one.
-            const next = (after2, decoded2, otherReload2) => {
+            const next = (after2, decoded2, otherReload2, swap) => {
                 Object.assign(v, after2 || {});
+                if (swap) { swap(state, current); }
                 frames += decoded2 === undefined ? 90 : decoded2;
                 if (otherReload2) { state.lastReloadAt = 7; }
                 const t = timers.shift();
@@ -6414,6 +6416,23 @@ function earlyReleaseExperiments() {
             still.next({ currentTime: 382.4, readyState: 1 }, 0);
             assert.deepStrictEqual(still.reloads, [[false, true, 'early']]);
             assert.ok(still.allLogs.includes('Skipped-reload decoder nudge: still stalled'), still.allLogs);
+        });
+        check(file + ': the re-check after a seek leaves the player alone if a new break started, the element was replaced, or it ended', () => {
+            const cases = [
+                [(st) => { st.inAdBreak = true; }, 'a new ad break started meanwhile'],
+                [(st, cur) => { cur.el = { currentTime: 0, readyState: 1, paused: false, ended: false }; }, 'the video element was replaced meanwhile'],
+                [(st, cur) => { cur.el.ended = true; }, 'the video ended'],
+            ];
+            for (const [swap, text] of cases) {
+                const r = check4s({ after: gapped, decoded: 0 });
+                r.next({ currentTime: 126.52, readyState: 1 }, 0, false, swap);
+                assert.deepStrictEqual(r.reloads, [], text);
+                assert.ok(r.allLogs.includes(text), r.allLogs);
+            }
+            // No element at all is a broken player: that still reloads.
+            const none = check4s({ after: gapped, decoded: 0 });
+            none.next({}, 0, false, (st, cur) => { cur.el = null; });
+            assert.deepStrictEqual(none.reloads, [[false, true, 'early']]);
         });
         check(file + ': with no range ahead, or the gap seek turned off, a stalled player reloads at once as before', () => {
             for (const o of [{ after: Object.assign({}, gapped, { buffered: { length: 1, start: () => 90, end: () => 100.5 } }) }, { after: gapped, disabled: true }]) {

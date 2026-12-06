@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.98 (and vaft-testing 715.0.55) — no reload in the middle of a new ad break from the post-break re-check.** When the check after a skipped end-of-break reload finds the picture stuck, vaft seeks past a gap or nudges the decoder and looks again 3s later, reloading if playback still has not resumed. If a new ad break started in those 3s, that reload was a hard reload mid-break, which opens a fresh session that can be given its own ad. It now leaves the player to the in-break recovery in that case, and also when the video element was replaced meanwhile (the earlier measurement belongs to the old one) or the video ended. Ported from rrro0orrr/TwitchAdSolutions `cfd5940`. Tested on the shipped check in all four files; mutation-checked.
+
 ### Changed
 - **vaft 68.5.97 (and vaft-testing 715.0.54) — the break stats line no longer reports a "freeze duration".** It printed the time from the first poll where every segment was stripped to the end of the break, labelled as a freeze. On an HEVC/AV1 stream the one such poll is usually the codec swap at the start of the break, so a 2026-12-06 log read `freeze duration: 24.2s` on a break where the picture never stopped (`playhead stalled 0.0s of 25.1s`). It now reads `Ad break stats: 1 all-stripped poll(s), the first 24.2s before break end`; how long the viewer was actually frozen is the `Ad break playback: playhead stalled` line. Log text only. Tested on the shipped block in all four files; mutation-checked.
 
