@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.57
+// @version      715.0.58
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 772;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 773;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -116,7 +116,6 @@
         scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];// Candidates worth probing only on a PREROLL. Mirrors twizen's per-shape `rolls` field: they measured site/ps4 clean at full quality on 41/41 channels with active prerolls, but reaching the break within seconds on midrolls — and local logs agree, 2/2 midrolls contaminated (2026-12-01). Probing it on a midroll costs a token + m3u8 fetch (~0.5s warm, ~0.9s cold) for a source the data says will be contaminated, so it is dropped from the iteration there. Gating it this way also makes the preroll test free: the candidate only fires on the case it claims.
         scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
-        scope.DisableInAdFreezeReload = false;// In-ad frozen-playhead reload escalation — readyState-independent backstop for audio-gap CSAI freezes the gap-seek can't catch (observed ~60s stalls). Default on. Set twitchAdSolutions_disableInAdFreezeReload=true to turn it OFF.
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
         scope.DisableBackgroundResume = false;// Issue #255: resume a Twitch-initiated pause while the tab is hidden (retry chain, strike-capped so a deliberate media-key pause is respected). Default on. Set twitchAdSolutions_disableBackgroundResume=true to turn it OFF.
@@ -3843,82 +3842,10 @@
                 }
             } catch {}
         }
-        // In-ad frozen-playhead reload escalation (readyState-independent backstop). The gap-seek above only
-        // fires on a video-buffer gap with readyState < 3, and the loading-circle reload below is gated
-        // isActivelyStrippingAds (false on a CSAI break). An audio-only buffer gap (video buffered ahead keeps
-        // readyState high) freezes the pinned autoplay backup with NO recovery until the end-of-break reload —
-        // observed ~60s CSAI stalls. Detect a frozen playhead purely by "currentTime not advancing while playing"
-        // (no readyState / buffered-shape requirement), give the gap-seek + native handling a ~10s grace window,
-        // then hard reload (rebuilds the MediaSource). Cooldown-guarded against storms. twitchAdSolutions_disableInAdFreezeReload=true to disable.
-        if (playerBufferState.inAdBreak && !DisableInAdFreezeReload && !playerBufferState.userPauseIntent && playerForMonitoringBuffering
-            && playerForMonitoringBuffering.state?.props?.content?.type === 'live') {
-            try {
-                const fv = playerForMonitoringBuffering.player?.getHTMLVideoElement?.();
-                const fct = fv ? fv.currentTime : 0;
-                const flast = playerBufferState.adFreezeLastPosition;
-                const frozen = fv && !fv.paused && !fv.ended && fct > 0
-                    && flast !== undefined && flast >= 0 && Math.abs(fct - flast) < 0.2;
-                playerBufferState.adFreezeLastPosition = fct;
-                const fnow = Date.now();
-                if (!frozen) {
-                    if (playerBufferState.adFreezeStartAt && (fnow - playerBufferState.adFreezeStartAt) > 3000) {
-                        console.log('[AD DEBUG] In-ad frozen-playhead recovered before escalation — was frozen ' + ((fnow - playerBufferState.adFreezeStartAt) / 1000).toFixed(1) + 's, now advancing (gap-seek / native handling recovered it)');
-                    }
-                    playerBufferState.adFreezeStartAt = 0;
-                    playerBufferState.adFreezeSuppressLogged = false;
-                    playerBufferState.adFreezeDetectedLogged = false;
-                } else if (!playerBufferState.adFreezeStartAt) {
-                    // First frozen tick — start the timer SILENTLY. Don't log here: stuttering/slow playback
-                    // alternates frozen/advancing every tick, which would re-arm and re-log "detected" on
-                    // every sit-tick (observed spam). Announce only once the freeze is SUSTAINED (>3s, below).
-                    playerBufferState.adFreezeStartAt = fnow;
-                    playerBufferState.adFreezeSuppressLogged = false;
-                    playerBufferState.adFreezeDetectedLogged = false;
-                } else {
-                    const frozenMs = fnow - playerBufferState.adFreezeStartAt;
-                    if (frozenMs > 3000 && !playerBufferState.adFreezeDetectedLogged) {
-                        playerBufferState.adFreezeDetectedLogged = true;
-                        console.log('[AD DEBUG] In-ad frozen-playhead sustained ' + (frozenMs / 1000).toFixed(1) + 's at ' + fct.toFixed(1) + 's (readyState ' + (fv.readyState ?? '?') + ', buffered ranges ' + (fv.buffered ? fv.buffered.length : '?') + ') — hard-reload if still frozen >10s');
-                    }
-                    const freezeReloadCooldown = 15000;
-                    const cooldownOk = !playerBufferState.lastAdFreezeReloadAt || (fnow - playerBufferState.lastAdFreezeReloadAt) > freezeReloadCooldown;
-                    const recentReload = playerBufferState.lastReloadAt && (fnow - playerBufferState.lastReloadAt) < freezeReloadCooldown;
-                    if (frozenMs > 10000) {
-                        if (playerBufferState.allBackupsAdLaden) {
-                            if (!playerBufferState.adFreezeSuppressLogged) {
-                                playerBufferState.adFreezeSuppressLogged = true;
-                                console.log('[AD DEBUG] In-ad frozen-playhead frozen ' + (frozenMs / 1000).toFixed(1) + 's but reload SUPPRESSED (every backup type had ads, so a new session would too) — relying on end-of-break reload');
-                            }
-                        } else if (cooldownOk && !recentReload) {
-                            console.log('[AD DEBUG] In-ad frozen-playhead escalation — playhead ' + fct.toFixed(1) + 's frozen ' + (frozenMs / 1000).toFixed(1) + 's during ad break (readyState ' + (fv.readyState ?? '?') + ', buffered ranges ' + (fv.buffered ? fv.buffered.length : '?') + ' [length 1 = video contiguous, gap-seek blind], gap-seek did not recover) — hard reload');
-                            playerBufferState.lastAdFreezeReloadAt = fnow;
-                            playerBufferState.adFreezeStartAt = 0;
-                            playerBufferState.adFreezeLastPosition = -1;
-                            doTwitchPlayerTask(false, true, 'early');
-                            logRecoveryOutcome('In-ad freeze reload', 6000);
-                        } else if (!playerBufferState.adFreezeSuppressLogged) {
-                            playerBufferState.adFreezeSuppressLogged = true;
-                            console.log('[AD DEBUG] In-ad frozen-playhead frozen ' + (frozenMs / 1000).toFixed(1) + 's but reload SUPPRESSED (a reload fired <15s ago: cooldownBlocked=' + (!cooldownOk) + ', recentReload=' + (!!recentReload) + ') — relying on end-of-break reload');
-                        }
-                    }
-                }
-            } catch {}
-        } else if (playerBufferState.adFreezeStartAt) {
-            // Not actively monitoring an in-break frozen playhead (break ended / paused / not live).
-            // Clear the freeze timer so a stale adFreezeStartAt can't leak across the inter-break gap:
-            // if the playhead freezes right as a break ends, the block stops running (gated inAdBreak)
-            // before the !frozen reset, leaving a stale timestamp that the NEXT break would read as a
-            // bogus multi-minute freeze (observed 981s "recovered") — and could spuriously escalate at
-            // break start if that first tick read as frozen against the stale position.
-            playerBufferState.adFreezeStartAt = 0;
-            playerBufferState.adFreezeLastPosition = -1;
-            playerBufferState.adFreezeDetectedLogged = false;
-            playerBufferState.adFreezeSuppressLogged = false;
-        }
         // Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0):
         // the "frozen video with running audio after an ad break" case (often after switching tabs and
         // coming back). The playhead keeps ADVANCING (audio clock alive) but the decoder stops emitting
-        // frames — so the currentTime-based freeze checks above (adFreezeStartAt / gap-seek) are
+        // frames — so the currentTime-based freeze checks above (the gap-seek) are
         // structurally blind to it. Detect it directly by decoded-frame count: arm a watch on the
         // ad→no-ad edge, then flag ticks where currentTime advanced but
         // getVideoPlaybackQuality().totalVideoFrames did not. Escalate pause/play, then hard reload.
@@ -5506,11 +5433,6 @@
         if (lsDisableInAdGapSeek === 'true') {
             DisableInAdGapSeek = true;
             console.log('[AD DEBUG] In-ad buffer-gap seek DISABLED via localStorage — a mid-break frozen-at-gap backup will not be seeked (A/B isolation)');
-        }
-        const lsDisableInAdFreezeReload = localStorage.getItem('twitchAdSolutions_disableInAdFreezeReload');
-        if (lsDisableInAdFreezeReload === 'true') {
-            DisableInAdFreezeReload = true;
-            console.log('[AD DEBUG] In-ad frozen-playhead reload escalation DISABLED via localStorage — a frozen pinned backup will not be reloaded (A/B isolation)');
         }
         const lsDisablePostBreakWedge = localStorage.getItem('twitchAdSolutions_disablePostBreakWedge');
         if (lsDisablePostBreakWedge === 'true') {
