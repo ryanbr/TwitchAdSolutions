@@ -7450,6 +7450,57 @@ function realWarn() {
     });
 }
 
+// Every shipped script must run on iOS/iPadOS 13.4 (Safari 13.1), the floor set by String.replaceAll, `?.` and `??`.
+// The acorn --ecma2022 parse in CI accepts newer syntax than that, so a regex lookbehind or an `.at()` would break
+// older iPhones with every check green. A Safari userscript extension is the only way these run on iOS (uBlock Origin
+// does not exist there). Raw-source scan, comments included: if a comment trips it, reword the comment.
+function iosCompat() {
+    console.log('--- iOS 13.4 (Safari 13.1) compatibility ---');
+    const SHIPPED = [...VAFT, 'video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js',
+        'video-swap-new/video-swap-new-ublock-origin-testing.js', 'strip/strip.user.js',
+        'vaft/twitch-brave-fix.user.js', 'vaft/twitch-brave-fix-ublock-origin.js'];
+    // [what, pattern, the iOS version that first supports it]
+    const NEWER = [
+        ['regex lookbehind', /\(\?<[=!]/, '16.4'],
+        ['Array/String .at()', /\.at\(/, '15.4'],
+        ['findLast / findLastIndex', /\.findLast(Index)?\(/, '15.4'],
+        ['Object.hasOwn', /\bObject\.hasOwn\(/, '15.4'],
+        ['structuredClone', /\bstructuredClone\(/, '15.4'],
+        ['logical assignment (??=, ||=, &&=)', /(\?\?|\|\||&&)=/, '14'],
+        ['class static block', /\bstatic\s*\{/, '16.4'],
+        ['private class member', /\.#[A-Za-z_$]/, '15'],
+        ['toSorted / toReversed / toSpliced', /\.to(Sorted|Reversed|Spliced)\(/, '16'],
+        ['Object/Map.groupBy', /\b(Object|Map)\.groupBy\(/, '17.4'],
+        ['Promise.withResolvers', /\bPromise\.withResolvers\(/, '17.4'],
+        ['Array.fromAsync', /\bArray\.fromAsync\(/, '16.4'],
+        ['AbortSignal.timeout / .any', /\bAbortSignal\.(timeout|any)\(/, '16'],
+        ['WeakRef / FinalizationRegistry', /\b(WeakRef|FinalizationRegistry)\b/, '14.5'],
+        ['Intl.Segmenter', /\bIntl\.Segmenter\b/, '14.5'],
+        ['requestIdleCallback', /\brequestIdleCallback\(/, 'not in iOS Safari'],
+    ];
+    for (const file of SHIPPED) {
+        check(file + ': uses nothing newer than iOS 13.4', () => {
+            const lines = read(file).split('\n');
+            const hits = [];
+            lines.forEach((line, i) => {
+                for (const [what, re, ios] of NEWER) {
+                    if (re.test(line)) { hits.push(file + ':' + (i + 1) + ' ' + what + ' (iOS ' + ios + '): ' + line.trim().slice(0, 100)); }
+                }
+            });
+            assert.deepStrictEqual(hits, []);
+        });
+    }
+    check('iOS check: the patterns catch what they name', () => {
+        const samples = ['/(?<=x)/', 'a.at(-1)', 'a.findLast(f)', 'Object.hasOwn(o, k)', 'structuredClone(o)', 'x ??= 1', 'x ||= 1', 'x &&= 1',
+            'static {', 'this.#p', 'a.toSorted()', 'Object.groupBy(a, f)', 'Promise.withResolvers()', 'Array.fromAsync(it)', 'AbortSignal.timeout(5)',
+            'new WeakRef(o)', 'new Intl.Segmenter()', 'requestIdleCallback(f)'];
+        const missed = samples.filter((t) => !NEWER.some(([, re]) => re.test(t)));
+        assert.deepStrictEqual(missed, []);
+        const fine = ["s.replaceAll('a', 'b')", 'a?.b ?? c', "'#EXT-X-DATERANGE'", 'format(x)', 'x === y || z', 'a && b'];
+        assert.deepStrictEqual(fine.filter((t) => NEWER.some(([, re]) => re.test(t))), [], 'iOS 13.4 features are not flagged');
+    });
+}
+
 // "Player not found for 10s+" fired on pages with no player (directory, Following), blaming an API rename that never
 // happened and using up the once-per-page warning (#266's log). Run the shipped getPlayerAndState on a fake page whose
 // React tree has no player, with and without a player container.
@@ -8869,6 +8920,7 @@ asyncChecks.then(() => {
     breakContextLogs();
     keepAutoQuality();
     playerWarningGate();
+    iosCompat();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
