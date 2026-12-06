@@ -5574,6 +5574,17 @@ function breakDiagnostics() {
             assert.strictEqual(extractFunction(file, 'noteBackupCommit'), extractFunction(VAFT[0], 'noteBackupCommit'));
             assert.ok(read(file).includes('${noteBackupCommit.toString()}'), 'serialized into the worker blob');
         });
+        check(file + ': the break stats line says when the first all-stripped poll was, not a freeze duration', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const block = braceFrom(fn, 'if (streamInfo.TotalAllStrippedPolls > 0) {');
+            const run = (si) => { const logs = []; new Function('streamInfo', 'Date', 'console', block)(si, { now: () => 100000 }, { log: (m) => logs.push(m) }); return logs; };
+            assert.deepStrictEqual(run({ TotalAllStrippedPolls: 1, FreezeStartedAt: 75800, EarlyReloadAtPoll: 0 }),
+                ['[AD DEBUG] Ad break stats: 1 all-stripped poll(s), the first 24.2s before break end']);
+            assert.deepStrictEqual(run({ TotalAllStrippedPolls: 3, FreezeStartedAt: 0, EarlyReloadAtPoll: 2 }),
+                ['[AD DEBUG] Ad break stats: 3 all-stripped poll(s), early reload at poll 2']);
+            assert.deepStrictEqual(run({ TotalAllStrippedPolls: 0, FreezeStartedAt: 1 }), []);
+            assert.ok(!fn.includes('freeze duration'), 'not presented as a freeze');
+        });
         check(file + ': every backup commit records its reason, and hasAdTags runs once per backup fetch', () => {
             const fn = extractFunction(file, 'processM3U8');
             const sites = fn.split('backupM3u8 = m3u8Text;\n').slice(1);

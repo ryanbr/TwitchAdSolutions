@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Changed
+- **vaft 68.5.97 (and vaft-testing 715.0.54) — the break stats line no longer reports a "freeze duration".** It printed the time from the first poll where every segment was stripped to the end of the break, labelled as a freeze. On an HEVC/AV1 stream the one such poll is usually the codec swap at the start of the break, so a 2026-12-06 log read `freeze duration: 24.2s` on a break where the picture never stopped (`playhead stalled 0.0s of 25.1s`). It now reads `Ad break stats: 1 all-stripped poll(s), the first 24.2s before break end`; how long the viewer was actually frozen is the `Ad break playback: playhead stalled` line. Log text only. Tested on the shipped block in all four files; mutation-checked.
+
+### Changed
 - **vaft 68.5.96 (and vaft-testing 715.0.53) — the "clean again" line now says whether it is a new session.** In a 2026-12-06 log the line always came ~0.6s after that type's `also has ads`, and the code explains why: when a backup's cached session has ads, the search immediately fetches a fresh token for the same type, and that new session is clean until Twitch gives it its own ad a few seconds later. The line now reads `Backup (site) clean 3.9s into the break on a fresh session (its earlier one had ads)`, or `… clean again on the same session (no ad markers on this poll)` when the existing session itself came back clean. Log text only. Tested on the shipped helper and every commit site in all four files; mutation-checked.
 
 ### Fixed
