@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.101 / vaft-testing 715.0.59 — the end-of-break reload line says when it is undoing the HEVC/AV1 codec swap.** On an HEVC or AV1 stream vaft moves the player to AVC when a break starts, and the reload at the end is what returns it to the original quality. The line used to read `End-of-break reload: autoplay (360p) — restoring Source quality` whenever the break ended on the 360p backup, even when early release had already brought the picture back to 1080p (a 2026-12-06 field log: `Picture 360p → 1080p` at 189.3s, then that line). It now reads `… — restoring the original master (the player was moved to AVC for this break)` in that case. Log wording only; the reload itself is unchanged.
+
 ### Removed
 - **vaft-testing 715.0.58 — the in-ad freeze reload.** The testing scripts hard-reloaded the player when its playhead stayed frozen for 10s during an ad break (`twitchAdSolutions_disableInAdFreezeReload` turned it off). A reload mid-break opens a fresh viewer session, which Twitch can give its own ad within a fraction of a second (TTV-AB #114), and it already had to be suppressed while every backup type had ads. In-break freezes are now handled by the buffer-gap seek and the decoder nudge, both in release, and the end-of-break check still reloads if playback has not resumed. It was never in release. The localStorage key now does nothing.
 
