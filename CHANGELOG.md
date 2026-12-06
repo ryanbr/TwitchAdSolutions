@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.103 / vaft-testing 715.0.62 / video-swap-new 1.114 / strip 1.20 — blocking an ad no longer takes the player off Auto quality** (#342). Before reloading the player, the scripts saved the quality currently playing so a chosen quality would survive the reload. With the quality on Auto, that replaced Auto with whatever Auto had picked at that moment, so after the reload the stream stayed at that quality, sometimes very low while watching, sometimes high in a background tab, until changed by hand. The quality is now saved only when it was set to a fixed value; on Auto the player comes back on Auto. Streams set to a fixed quality behave as before. Same guard as TTV-AB.
+
 ### Changed
 - **vaft-testing 715.0.61 — `SameCodecBackup` is on by default in testing.** On an HEVC or AV1 stream, a backup offering exactly the rendition you are watching is served directly, with no reload onto AVC at the start of a break and none back at the end. Two field breaks on a 1440p HEVC channel (2026-12-06): a 15s break stayed at 1440p with no reloads at all, and a 6-ad, 191s pod stayed at 1440p for its first 39s across all six full-quality backup types, then reloaded onto AVC only when it reached the 360p backup. That is the same two reloads release makes on such a pod, but the first part at 1440p instead of 1080p. Streams in AVC are unaffected. Opt out with `localStorage.twitchAdSolutions_sameCodecBackup = 'false'`.
 

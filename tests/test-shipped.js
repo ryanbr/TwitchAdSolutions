@@ -7450,6 +7450,46 @@ function realWarn() {
     });
 }
 
+// #342: a reload overwrote the saved video-quality with the rendition playing, so a viewer on Auto came back pinned to
+// whatever Auto had picked. The write now happens only when the saved preference is a fixed quality (TTV-AB keeps Auto
+// the same way). Run each file's shipped block: the testing files keep their snapshot in lsSnapshot, the rest in
+// currentQualityLS, and a wrong name would be swallowed by the block's own catch, so only behaviour can catch it.
+function keepAutoQuality() {
+    console.log('--- reload keeps Auto quality (#342) ---');
+    const FILES = [...VAFT, 'video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js',
+        'video-swap-new/video-swap-new-ublock-origin-testing.js', 'strip/strip.user.js'];
+    for (const file of FILES) {
+        check(file + ': a reload keeps Auto and a missing preference, and still pins a fixed quality', () => {
+            const src = read(file);
+            const guard = src.indexOf('quality?.group && isFixedQualityPreference(');
+            assert.ok(guard > 0, 'guard missing');
+            const start = Math.max(src.lastIndexOf("const lsKeyQuality = 'video-quality';", guard), src.lastIndexOf('const PRESERVED_LS_KEYS = [', guard));
+            const end = src.indexOf('} catch {}', guard) + '} catch {}'.length;
+            assert.ok(start > 0 && guard - start < 2000, 'block not found');
+            const block = src.slice(start, end);
+            const helper = new Function(extractFunction(file, 'isFixedQualityPreference') + '\nreturn isFixedQualityPreference;')();
+            const run = (saved) => {
+                const store = new Map([['video-quality', saved]]);
+                const ls = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+                const player = { core: { state: { quality: { group: '480p30' }, muted: false, volume: 0.5 } } };
+                new Function('localStorage', 'player', 'localStorageHookFailed', 'isFixedQualityPreference', block)(ls, player, true, helper);
+                return store.get('video-quality');
+            };
+            assert.strictEqual(run('{"default":"auto"}'), '{"default":"auto"}', 'Auto stays Auto');
+            assert.strictEqual(run('{"default":"AUTO"}'), '{"default":"AUTO"}');
+            assert.strictEqual(run(null), null, 'nothing saved: nothing written');
+            assert.strictEqual(run('{"default":"chunked"}'), '{"default":"480p30"}', 'a fixed quality is still carried across the reload');
+            assert.strictEqual(run('not json'), 'not json');
+            assert.strictEqual(extractFunction(file, 'isFixedQualityPreference'), extractFunction(VAFT[0], 'isFixedQualityPreference'), 'identical in every file');
+        });
+    }
+    check('isFixedQualityPreference: fixed names only', () => {
+        const f = new Function(extractFunction(VAFT[0], 'isFixedQualityPreference') + '\nreturn isFixedQualityPreference;')();
+        assert.deepStrictEqual(['{"default":"1080p60"}', '{"default":"chunked"}', '"720p60"', '{"default":"auto"}', '{"default":" Auto "}', '{"default":""}', '{}', 'null', '', null, undefined, 42, '{bad'].map(f),
+            [true, true, true, false, false, false, false, false, false, false, false, false, false]);
+    });
+}
+
 // Four log-only additions (68.5.102 / 715.0.60): each later pod ad as it is disclosed, the browser at start-up,
 // how long the page was hidden during a break, and (testing) when SameCodecBackup gave up on HEVC.
 function breakContextLogs() {
@@ -8802,6 +8842,7 @@ asyncChecks.then(() => {
     rotationResumeGuards();
     testingHdBackupTypes();
     breakContextLogs();
+    keepAutoQuality();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
