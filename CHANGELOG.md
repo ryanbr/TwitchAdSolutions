@@ -1,5 +1,11 @@
 ## Unreleased
 
+### Changed
+- **vaft-testing 715.0.61 — `SameCodecBackup` is on by default in testing.** On an HEVC or AV1 stream, a backup offering exactly the rendition you are watching is served directly, with no reload onto AVC at the start of a break and none back at the end. Two field breaks on a 1440p HEVC channel (2026-12-06): a 15s break stayed at 1440p with no reloads at all, and a 6-ad, 191s pod stayed at 1440p for its first 39s across all six full-quality backup types, then reloaded onto AVC only when it reached the 360p backup. That is the same two reloads release makes on such a pod, but the first part at 1440p instead of 1080p. Streams in AVC are unaffected. Opt out with `localStorage.twitchAdSolutions_sameCodecBackup = 'false'`.
+
+### Fixed
+- **vaft-testing 715.0.61 — no false error-4000 warning when `SameCodecBackup` falls back to AVC.** Picking the 360p autoplay backup on an HEVC stream printed `Backup selection codec mismatch … falling back cross-family (error-4000 risk on splice)`, but that poll is blanked whole and the reload onto AVC follows on it, so nothing could splice. It now prints the existing `not used this poll (the player is switching to AVC, so this playlist is blanked)` line, as the swap poll already did without the flag.
+
 ### Added
 - **vaft 68.5.102 / vaft-testing 715.0.60 — more context in the break logs.** Log lines only; behaviour is unchanged.
   - `Pod ad 3 of 6 marked 61.2s into the break` as Twitch discloses each later ad of a pod, so a long break shows when each ad started instead of only `6 of 6 ads marked` at the end.

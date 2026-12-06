@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 775;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 776;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -115,7 +115,7 @@ twitch-videoad.js text/javascript
         scope.EarlyAdRelease = true;// Default on since v68.5.81 (opt out: twitchAdSolutions_earlyAdRelease=false): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
         scope.EarlyReleaseMinLive = 2;// Testing (twitchAdSolutions_earlyReleaseMinLive=1): live segments that must follow the held ad block before EarlyAdRelease drops it and LiveMarkerBreakEnd counts the poll clean. 1 ends a break ~2s sooner, with a 2s buffer to start on
         scope.EarlyReleaseSkipReload = true;// Default on since v68.5.84 (opt out: twitchAdSolutions_earlyReleaseSkipReload=false; needs EarlyAdRelease): after a break whose main playlist was released, skip the end-of-break hard reload; the page reloads after all if playback has not resumed 4s later
-        scope.SameCodecBackup = false;// Testing, opt-in (twitchAdSolutions_sameCodecBackup=true): on an HEVC/AV1 stream, serve a backup whose variant has exactly the playing CODECS, RESOLUTION and FRAME-RATE without first reloading onto the AVC master, so the break needs no reload in or out; any other backup still gets the AVC reload
+        scope.SameCodecBackup = true;// Testing, default on since 715.0.61 (opt out with twitchAdSolutions_sameCodecBackup=false): on an HEVC/AV1 stream, serve a backup whose variant has exactly the playing CODECS, RESOLUTION and FRAME-RATE without first reloading onto the AVC master, so the break needs no reload in or out; any other backup still gets the AVC reload
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF: spoof beacons' always-100%-watched + audible + visible pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI on more tiers). Opt-in by setting twitchAdSolutions_disableAdSpoofing=false to fire the GQL ad-tracking beacons (notifyAdComplete). Was default ON through v68.2.0.
         scope.PinBackupPlayerType = true;// Remember which backup player type worked and try it first on next ad break
@@ -2722,7 +2722,9 @@ twitch-videoad.js text/javascript
                     }
                     if (encodingsM3u8) {
                         try {
-                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8);
+                            // Blanked for the swap either way under SameCodecBackup: a cross-family pick is never the same codec, so
+                            // that poll is stripped whole (stripEnhanced) and the AVC reload follows on it.
+                            const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && (streamInfo.IsUsingModifiedM3U8 || deferEnhancedReload));
                             backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);
                             if (deferEnhancedReload) { sameCodecByType[playerType] = isSameCodecVariant(currentResolution, encodingsM3u8, streamM3u8Url); }
                             const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
@@ -5356,11 +5358,11 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] Replay (VOD) ad blocking DISABLED via localStorage — client-side ad requests on replay pages will be forwarded');
         }
         const lsSameCodecBackup = localStorage.getItem('twitchAdSolutions_sameCodecBackup');
-        if (lsSameCodecBackup === 'true') {
-            SameCodecBackup = true;
-            console.log('[AD DEBUG] SameCodecBackup ENABLED via localStorage (testing) — on an HEVC/AV1 stream, a backup with the same codec, resolution and frame rate is served without the reload onto AVC');
-        } else if (lsSameCodecBackup !== null && lsSameCodecBackup !== 'false') {
-            console.log('[AD DEBUG] twitchAdSolutions_sameCodecBackup is set to ' + JSON.stringify(lsSameCodecBackup) + ' — ignored; set it to the exact string true to turn it on');
+        if (lsSameCodecBackup === 'false') {
+            SameCodecBackup = false;
+            console.log('[AD DEBUG] SameCodecBackup DISABLED via localStorage (testing) — on an HEVC/AV1 stream every break reloads onto AVC at its start and back at its end');
+        } else if (lsSameCodecBackup !== null && lsSameCodecBackup !== 'true') {
+            console.log('[AD DEBUG] twitchAdSolutions_sameCodecBackup is set to ' + JSON.stringify(lsSameCodecBackup) + ' — ignored, so it stays on; set it to the exact string false to turn it off');
         }
         const lsDisableInAdGapSeek = localStorage.getItem('twitchAdSolutions_disableInAdGapSeek');
         if (lsDisableInAdGapSeek === 'true') {

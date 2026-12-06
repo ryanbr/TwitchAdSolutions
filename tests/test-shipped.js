@@ -6211,16 +6211,16 @@ function sameCodecBackup() {
             assert.strictEqual(same({ Resolution: '2560x1440', FrameRate: 60, Codecs: '' }, withHevc(HEVC, '2560x1440', '60.000'), url), false, 'unknown playing codec');
             assert.strictEqual(same(playing, null, url), false);
         });
-        check(file + ': the flag is off by default, injected, and on only for the exact string true', () => {
+        check(file + ': the flag is on by default (715.0.61), injected, and off only for the exact string false', () => {
             const src = read(file);
-            assert.ok(src.includes('scope.SameCodecBackup = false;') && src.includes('SameCodecBackup = ${SameCodecBackup};'));
+            assert.ok(src.includes('scope.SameCodecBackup = true;') && src.includes('SameCodecBackup = ${SameCodecBackup};'));
             const at = src.indexOf("const lsSameCodecBackup = localStorage.getItem('twitchAdSolutions_sameCodecBackup');");
             const block = src.slice(at, src.indexOf('const lsDisableInAdGapSeek', at));
-            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let SameCodecBackup = false;\n' + block + '\nreturn SameCodecBackup;')(
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let SameCodecBackup = true;\n' + block + '\nreturn SameCodecBackup;')(
                 { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
-            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('false').on, run('false').logs.length], [false, 0, false, 0]);
-            assert.ok(run('true').on && /SameCodecBackup ENABLED/.test(run('true').logs[0]));
-            assert.ok(!run('yes').on && /ignored/.test(run('yes').logs[0]));
+            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('true').on, run('true').logs.length], [true, 0, true, 0], 'default on; the old opt-in value is accepted silently');
+            assert.ok(!run('false').on && /SameCodecBackup DISABLED/.test(run('false').logs[0]));
+            assert.ok(run('yes').on && /ignored, so it stays on/.test(run('yes').logs[0]));
         });
         check(file + ': the break-start AVC reload is held while the flag decides, and the choice is recorded per type', () => {
             const src = read(file);
@@ -8628,8 +8628,10 @@ function variantNameMatch() {
             assert.ok(src.includes('LoggedCodecUnknownThisBreak: false,'), f + ': unknown flag not declared');
             assert.ok(src.includes('streamInfo.LoggedCodecMismatchThisBreak = false;'), f + ': mismatch flag never reset');
             assert.ok(src.includes('streamInfo.LoggedCodecUnknownThisBreak = false;'), f + ': unknown flag never reset');
-            assert.ok(src.includes('getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8)'),
-                f + ': call site does not pass streamInfo (the logs can never dedup) or the codec-swap blank flag');
+            // Testing also counts the SameCodecBackup deferral as a blanked swap poll (715.0.61).
+            const call = f.includes('testing') ? 'getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && (streamInfo.IsUsingModifiedM3U8 || deferEnhancedReload))'
+                : 'getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8)';
+            assert.ok(src.includes(call), f + ': call site does not pass streamInfo (the logs can never dedup) or the codec-swap blank flag');
             assert.ok(src.includes('LoggedCodecSwapBlankThisBreak: false,') && src.includes('streamInfo.LoggedCodecSwapBlankThisBreak = false;'), f + ': swap-poll flag not declared or never reset');
         }
     });
