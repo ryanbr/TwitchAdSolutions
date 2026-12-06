@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.106 / vaft-testing 715.0.65 — a playlist capture names the right stream after a channel switch.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. When the channel changed less than 10s before a break, the captured run could open on one leftover poll from the previous channel, and the fixture's `variantUrl` was taken from that first poll, so it named the old channel's stream. It now comes from the first poll that carries the ad. Nothing changes with the flag off.
+
 ### Changed
 - **vaft 68.5.105 / vaft-testing 715.0.64 — the playlist capture keeps 120 polls instead of 80.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. A 6-ad, 180s pod needs about 90 ad-laden polls plus the clean ones before and after it, so at 80 a capture of one (2026-12-06) stopped in the fifth ad and never reached the end of the break. A late poll in a long pod is about 45KB, so a full capture is a few MB in memory until the page is closed. Nothing changes with the flag off.
 
