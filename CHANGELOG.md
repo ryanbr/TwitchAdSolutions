@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.102 / vaft-testing 715.0.60 — more context in the break logs.** Log lines only; behaviour is unchanged.
+  - `Pod ad 3 of 6 marked 61.2s into the break` as Twitch discloses each later ad of a pod, so a long break shows when each ad started instead of only `6 of 6 ads marked` at the end.
+  - `Browser: Firefox 141, Tampermonkey 5.4.1` right after the version line: the browser's name and major version, and the userscript manager when it can be read. Logs posted outside the issue form say which browser they came from. The full user-agent string is never logged.
+  - `page hidden 42.0s of it` on the `Ad break playback: …` line when the tab was in the background for part of the break: a hidden page decodes no video, which changes how the rest of the log reads.
+  - Testing only: `SameCodecBackup`'s `No same-codec backup … reloading onto AVC` line now says how far into the break it gave up on HEVC.
+
 ### Changed
 - **vaft 68.5.101 / vaft-testing 715.0.59 — the end-of-break reload line says when it is undoing the HEVC/AV1 codec swap.** On an HEVC or AV1 stream vaft moves the player to AVC when a break starts, and the reload at the end is what returns it to the original quality. The line used to read `End-of-break reload: autoplay (360p) — restoring Source quality` whenever the break ended on the 360p backup, even when early release had already brought the picture back to 1080p (a 2026-12-06 field log: `Picture 360p → 1080p` at 189.3s, then that line). It now reads `… — restoring the original master (the player was moved to AVC for this break)` in that case. Log wording only; the reload itself is unchanged.
 

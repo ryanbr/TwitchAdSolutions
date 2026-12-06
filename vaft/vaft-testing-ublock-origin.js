@@ -37,8 +37,9 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 774;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 775;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
         return;
@@ -2320,7 +2321,15 @@ twitch-videoad.js text/javascript
                 // break's first poll too — the detect block above only sets IsShowingAd, and
                 // nothing returns in between — so there is no separate population at detect.
                 if (streamInfo.AdDeclaredStarts) {
+                    const markedBefore = streamInfo.AdDeclaredStarts.size;
                     for (const s of declaredNow.starts) { streamInfo.AdDeclaredStarts.add(s); }
+                    // Each later ad of a pod as Twitch discloses it (the detection line names the first), so a long break
+                    // shows its ads' timing rather than only "N of M marked" at the end. Capped for an odd pod.
+                    const markedNow = streamInfo.AdDeclaredStarts.size;
+                    if (markedNow > markedBefore && markedNow >= 2 && markedNow <= 12) {
+                        console.log('[AD DEBUG] Pod ad' + (markedNow - markedBefore > 1 ? 's ' + (markedBefore + 1) + '-' : ' ') + markedNow + ' of ' + (streamInfo.PodLength || '?') + ' marked'
+                            + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));
+                    }
                 }
                 if (declaredNow.podEndMs > (streamInfo.AdPodEndAt || 0)) {
                     streamInfo.AdPodEndAt = declaredNow.podEndMs;
@@ -2888,7 +2897,7 @@ twitch-videoad.js text/javascript
                 } else if (streamInfo.IsShowingAd && streamInfo.ModifiedM3U8 && !streamInfo.IsUsingModifiedM3U8 && !recentlyReloaded) {
                     // IsShowingAd: polls run concurrently, and a teardown during this poll's search has already
                     // restored the original master; switching to AVC now would outlive the break.
-                    console.log('[AD DEBUG] No same-codec backup (SameCodecBackup)' + (backupPlayerType ? ': ' + backupPlayerType + (sameCodecByType[backupPlayerType] ? ' has the same codec but carries ads' : ' offers a different codec, resolution or frame rate') : '') + ' — reloading onto AVC, as without the flag');
+                    console.log('[AD DEBUG] No same-codec backup (SameCodecBackup)' + (backupPlayerType ? ': ' + backupPlayerType + (sameCodecByType[backupPlayerType] ? ' has the same codec but carries ads' : ' offers a different codec, resolution or frame rate') : '') + (streamInfo.AdBreakStartedAt ? ', ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' — reloading onto AVC, as without the flag');
                     streamInfo.IsUsingModifiedM3U8 = true;
                     streamInfo.LastPlayerReload = Date.now();
                     postMessage({
@@ -3423,6 +3432,7 @@ twitch-videoad.js text/javascript
         adStallLastAt: 0,
         adStallEl: null,// the element the last tick saw; a different one means a reload
         adReloadMs: 0,// the part of adStallMs spent mid-reload
+        adHiddenMs: 0,// the part of the break the page was hidden (trackAdBreakStall)
         adBreakSeenAt: 0,// when the main thread saw this break start; 0 outside a break
         inAdNudges: 0,// in-ad decoder nudges this break (at most 2)
         adBreakEndedAt: 0,// when the main thread saw the last break end; tracking runs 15s past it
@@ -4166,6 +4176,9 @@ twitch-videoad.js text/javascript
                 }
                 playerBufferState.adBreakHeight = h;
             }
+            // A hidden page decodes no video and the hidden-page skips change what the checks do, so the break-end line
+            // says how much of the break the page was hidden (each tick's span, by the state seen at that tick).
+            if (inBreak && playerBufferState.adStallLastAt > 0 && typeof isDocumentHidden === 'function' && isDocumentHidden()) { playerBufferState.adHiddenMs += now - playerBufferState.adStallLastAt; }
             playerBufferState.adStallEl = video || null;
             playerBufferState.adStallLastT = Number.isFinite(ct) ? ct : -1;
             playerBufferState.adStallLastAt = now;
@@ -4195,6 +4208,7 @@ twitch-videoad.js text/javascript
             if (hasAds) {
                 playerBufferState.adStallMs = 0;
                 playerBufferState.adReloadMs = 0;
+                playerBufferState.adHiddenMs = 0;
                 playerBufferState.adStallLastT = -1;
                 playerBufferState.adStallLastAt = 0;// no baseline yet: the first tick only records one
                 playerBufferState.adStallEl = null;
@@ -4208,7 +4222,7 @@ twitch-videoad.js text/javascript
                 return;
             }
             if (!playerBufferState.adBreakSeenAt || playerBufferState.adBreakEndedAt) { return; }
-            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's' + (playerBufferState.adReloadMs > 0 ? ', ' + (playerBufferState.adReloadMs / 1000).toFixed(1) + 's of it mid-reload' : '') + ' (paused time not counted; sampled every 1-3s)');
+            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's' + (playerBufferState.adReloadMs > 0 ? ', ' + (playerBufferState.adReloadMs / 1000).toFixed(1) + 's of it mid-reload' : '') + (playerBufferState.adHiddenMs > 0 ? ', page hidden ' + (playerBufferState.adHiddenMs / 1000).toFixed(1) + 's of it' : '') + ' (paused time not counted; sampled every 1-3s)');
             playerBufferState.adBreakEndedAt = now;// adBreakSeenAt is kept: the post-break lines place a freeze against both
         } catch {}
     }
@@ -5038,6 +5052,22 @@ twitch-videoad.js text/javascript
     // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
     // applied, so the robustness has to be ours.
     // Main scope only — never reference this from a function serialized into the worker blob.
+    // Browser name and major version for the start-up line, so a pasted log says which browser it came from: the issue
+    // form asks, but logs posted elsewhere arrive without it. Never the full user-agent string, since these logs are
+    // posted publicly. Takes its inputs so the test can drive it. Main scope; never throws.
+    function describeBrowserForLog(ua, brave, gm) {
+        try {
+            const s = String(ua || '');
+            const pick = (re, name) => { const m = s.match(re); return m ? name + ' ' + m[1] : ''; };
+            let b = pick(/Edg(?:A|iOS)?\/(\d+)/, 'Edge') || pick(/OPR\/(\d+)/, 'Opera') || pick(/(?:Firefox|FxiOS)\/(\d+)/, 'Firefox')
+                || pick(/(?:Chrome|CriOS)\/(\d+)/, brave ? 'Brave' : 'Chrome') || pick(/Version\/(\d+)[^ ]* (?:Mobile\/\S+ )?Safari\//, 'Safari') || 'unknown browser';
+            if (/Android/.test(s)) { b += ' (Android)'; } else if (/iPhone|iPad/.test(s)) { b += ' (iOS)'; }
+            const handler = gm && typeof gm.scriptHandler === 'string' ? ', ' + gm.scriptHandler + (typeof gm.version === 'string' ? ' ' + gm.version : '') : '';
+            return b + handler;
+        } catch {
+            return 'unknown browser';
+        }
+    }
     function isDocumentHidden() {
         if (isDocumentHidden.read === undefined) {
             isDocumentHidden.read = null;

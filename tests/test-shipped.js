@@ -7450,6 +7450,88 @@ function realWarn() {
     });
 }
 
+// Four log-only additions (68.5.102 / 715.0.60): each later pod ad as it is disclosed, the browser at start-up,
+// how long the page was hidden during a break, and (testing) when SameCodecBackup gave up on HEVC.
+function breakContextLogs() {
+    console.log('--- break context logs: pod progress, browser, hidden time, same-codec timing ---');
+    const braceFrom = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    for (const file of VAFT) {
+        check(file + ': each later pod ad is logged once as it is disclosed, with its time into the break', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const block = braceFrom(fn, '                if (streamInfo.AdDeclaredStarts) {');
+            const logs = [];
+            let now = 100000;
+            const si = { AdDeclaredStarts: new Set(), PodLength: 6, AdBreakStartedAt: 100000 };
+            const run = (starts) => new Function('streamInfo', 'declaredNow', 'console', 'Date', block)(si, { starts }, { log: (m) => logs.push(m) }, { now: () => now });
+            run(['a']);// the first ad: the detection line names it
+            now += 2000; run(['a']);// same ad again: nothing
+            now += 28000; run(['a', 'b']);
+            now += 2000; run(['b', 'c', 'd']);// two at once
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Pod ad 2 of 6 marked 30.0s into the break', '[AD DEBUG] Pod ads 3-4 of 6 marked 32.0s into the break']);
+            assert.strictEqual(si.AdDeclaredStarts.size, 4, 'the union is unchanged');
+            logs.length = 0;
+            for (let i = 0; i < 20; i++) { run(['x' + i]); }
+            assert.strictEqual(logs.length, 8, 'capped at 12 ads');// sizes 5..12
+        });
+        check(file + ': the start-up line names the browser and major version, never the whole user-agent', () => {
+            const f = new Function(extractFunction(file, 'describeBrowserForLog') + '\nreturn describeBrowserForLog;')();
+            const FF = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:141.0) Gecko/20100101 Firefox/141.0';
+            const CH = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+            assert.strictEqual(f(FF, false, null), 'Firefox 141');
+            assert.strictEqual(f(CH, false, null), 'Chrome 142');
+            assert.strictEqual(f(CH, true, null), 'Brave 142');
+            assert.strictEqual(f(CH + ' Edg/142.0.3595.53', false, null), 'Edge 142');
+            assert.strictEqual(f(CH + ' OPR/127.0.0.0', false, null), 'Opera 127');
+            assert.strictEqual(f('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Safari/605.1.15', false, null), 'Safari 19');
+            assert.strictEqual(f('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36', false, null), 'Chrome 142 (Android)');
+            assert.strictEqual(f('Mozilla/5.0 (iPhone; CPU iPhone OS 19_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.1 Mobile/15E148 Safari/604.1', false, null), 'Safari 19 (iOS)');
+            assert.strictEqual(f(FF, false, { scriptHandler: 'Tampermonkey', version: '5.4.1' }), 'Firefox 141, Tampermonkey 5.4.1');
+            assert.strictEqual(f(FF, false, { scriptHandler: 'Violentmonkey' }), 'Firefox 141, Violentmonkey');
+            assert.strictEqual(f(undefined, false, null), 'unknown browser');
+            assert.strictEqual(f({ toString() { throw new Error('x'); } }, false, null), 'unknown browser');
+            assert.strictEqual(extractFunction(file, 'describeBrowserForLog'), extractFunction(VAFT[0], 'describeBrowserForLog'), 'identical across the vaft files');
+            const src = read(file);
+            const load = src.indexOf(" + ourTwitchAdSolutionsVersion + ' loading');\n");
+            assert.ok(load > 0 && src.indexOf("    console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));\n") === src.indexOf('\n', load) + 1, 'printed right after the version line');
+        });
+        check(file + ': the break-end stall line says how long the page was hidden, counted only in the break', () => {
+            let now = 1000000;
+            const logs = [];
+            let hidden = false;
+            const pbs = { adStallMs: 0, adReloadMs: 0, adHiddenMs: 0, adStallEl: null, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', 'isDocumentHidden', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
+                { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => '', () => hidden);
+            const v = { currentTime: 10, paused: false, readyState: 4, videoHeight: 1080 };
+            const pm = { player: { getHTMLVideoElement: () => v } };
+            const tick = (ms) => { now += ms; v.currentTime += ms / 1000; env.trackAdBreakStall(pm); };
+            pbs.adHiddenMs = 99999;// stale from the last break
+            env.logAdBreakStall(true);
+            hidden = true; tick(0);// first tick: baseline only, nothing counted
+            tick(2000); tick(3000);// hidden: +5s
+            hidden = false; tick(2000);// visible
+            now += 1000; env.logAdBreakStall(false);
+            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 0.0s of 8.0s, page hidden 5.0s of it (paused time not counted; sampled every 1-3s)']);
+            pbs.inAdBreak = false; hidden = true; tick(2000);
+            assert.strictEqual(pbs.adHiddenMs, 5000, 'not counted after the break');
+            assert.ok(/\n        adHiddenMs: 0,/.test(read(file)), 'declared in playerBufferState');
+        });
+    }
+    for (const file of VAFT.filter((f) => f.includes('testing'))) {
+        check(file + ': the SameCodecBackup give-up line says when in the break it happened', () => {
+            assert.ok(read(file).includes("(sameCodecByType[backupPlayerType] ? ' has the same codec but carries ads' : ' offers a different codec, resolution or frame rate') : '') + (streamInfo.AdBreakStartedAt ? ', ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' — reloading onto AVC"));
+        });
+    }
+}
+
 // Two more full-quality backup types (TTV-AB 31.0.0, 6e315555): channel_home_live and dashboard, Twitch's own
 // player types for the channel home page and the creator dashboard, tried right after site. Testing since
 // 715.0.57, release since 68.5.100, after the first field break (2026-12-06, emongg) served both at 1440p HEVC
@@ -8717,6 +8799,7 @@ asyncChecks.then(() => {
     realRotation();
     rotationResumeGuards();
     testingHdBackupTypes();
+    breakContextLogs();
     realComplete30();
     realTwoAdPod();
     tailReferenceEnd();
