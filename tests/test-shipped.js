@@ -1254,8 +1254,12 @@ async function vsnBackupSearchEndToEnd() {
             assert.ok(!A.err, A.err && A.err.message);
             assert.ok(A.res && A.res.Resolution === '1280x720', 'the primary 720p variant was not registered');
             assert.deepStrictEqual(A.ev.tokens, ['popout'], 'tokens requested: ' + A.ev.tokens.join(','));
-            assert.ok(A.outs[0].includes('https://popout.backup.example/v1/playlist/') && A.outs[0].includes('seg-popout.ts'),
-                'served ' + JSON.stringify(A.outs[0].slice(0, 120)));
+            // A segment line with that exact origin, path and file name, not the text anywhere in the playlist.
+            const segments = A.outs[0].split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
+            assert.ok(segments.some((line) => {
+                const u = new URL(line);
+                return u.origin === 'https://popout.backup.example' && u.pathname.startsWith('/v1/playlist/') && u.pathname.split('/').at(-1) === 'seg-popout.ts';
+            }), 'served ' + JSON.stringify(A.outs[0].slice(0, 120)));
             assert.ok(!A.outs[0].includes('twitch-stitched-ad'), 'served an ad-laden playlist');
             assert.ok(A.ev.fetched.some((u) => u.startsWith('https://usher.ttvnw.net/api/channel/hls/warn.m3u8?') && u.includes('token=tok-popout') && u.includes('sig=sig')),
                 'usher request malformed: ' + A.ev.fetched[0]);
@@ -2605,7 +2609,7 @@ function playlistCapture() {
         assert.ok(!posted.variantUrl.includes('SECRET'), 'the signed query survived redaction');
         assert.ok(!posted.variantUrl.includes('AnOpaqueSignedPlaylistNameWellOverThirtyTwoChars'),
             'the opaque path segment was not tokenised');
-        assert.ok(posted.variantUrl.includes('video-edge-x.hls.ttvnw.net'), 'host shape lost');
+        assert.strictEqual(new URL(posted.variantUrl).hostname, 'video-edge-x.hls.ttvnw.net', 'host shape lost');
     });
 
     check('capture: the posted-poll cap still bounds a very long break', () => {
