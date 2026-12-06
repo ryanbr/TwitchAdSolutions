@@ -5329,6 +5329,72 @@ function bannerLiveUnknown() {
     }
 }
 
+// Log-only diagnostics (68.5.87). On 2026-12-06 four skipped-reload checks in a row printed no
+// "behind live" figure, so the seekable-based latency the 7s checks rely on was unknown each time;
+// describeLatencyForLog puts the player's own figure beside it. logRecoveryOutcome reports whether a
+// recovery action (gap seek, wedge nudge or reload, in-ad freeze reload) worked, which the field logs
+// could not show.
+function recoveryDiagnostics() {
+    console.log('--- recovery diagnostics: latency sources and recovery outcomes ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    for (const file of VAFT) {
+        const latency = (player) => new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => (player === undefined ? null : { player }));
+        check(file + ': describeLatencyForLog names why seekable is unusable, and reads the player figures beside it', () => {
+            const d = latency();
+            assert.strictEqual(d(null), 'latency: seekable no element, player not found');
+            assert.strictEqual(d({ currentTime: 10, seekable: { length: 0 } }), 'latency: seekable empty, player not found');
+            assert.strictEqual(d({ currentTime: 10, seekable: { length: 1, end: () => Infinity } }), 'latency: seekable not finite, player not found');
+            assert.strictEqual(d({ currentTime: 10, seekable: { length: 1, end: () => 1e9 } }), 'latency: seekable out of range (999999990s), player not found');
+            assert.strictEqual(d({ currentTime: 10, seekable: { length: 1, end: () => 13.25 } }), 'latency: seekable 3.3s, player not found');
+            assert.strictEqual(d({ get seekable() { throw new Error('x'); } }), 'latency: seekable unreadable, player not found');
+            const p = latency({ getLiveLatency: () => 2.04, getBufferDuration: () => 6.5 });
+            assert.strictEqual(p({ currentTime: 0, seekable: { length: 0 } }), 'latency: seekable empty, player 2.0s, buffer 6.5s');
+            assert.strictEqual(latency({})(null), 'latency: seekable no element, player no getLiveLatency');
+            assert.strictEqual(latency({ getLiveLatency: () => { throw new Error('x'); } })(null), 'latency: seekable no element, player unreadable');
+        });
+        const outcome = (o) => {
+            let timer = null, delay = 0, hidden = !!o.hidden0;
+            const logs = [];
+            let frames = 100;
+            const mk = (t) => ({ currentTime: t, readyState: 4, paused: false, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
+            const v0 = mk(50);
+            let cur = v0;
+            const run = new Function('getPlayerVideoElement', 'isDocumentHidden', 'setTimeout', 'console', 'playerBufferState', 'describeLatencyForLog',
+                extractFunction(file, 'logRecoveryOutcome') + '\nreturn logRecoveryOutcome;')(
+                () => cur, () => hidden, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, { inAdBreak: !!o.inAd }, () => 'latency: stub');
+            run(o.label || 'Test', o.ms || 3000);
+            if (o.newElement) { cur = mk(7); } else { v0.currentTime += o.advance === undefined ? 3 : o.advance; }
+            frames += o.decoded === undefined ? 180 : o.decoded;
+            if (o.hidden1 !== undefined) { hidden = o.hidden1; }
+            if (o.noElement) { cur = null; }
+            timer();
+            return { logs, delay };
+        };
+        check(file + ': logRecoveryOutcome reports the playhead, frames, readyState and latency after the delay', () => {
+            const r = outcome({ label: 'In-ad buffer-gap seek', ms: 3000, inAd: true });
+            assert.strictEqual(r.delay, 3000);
+            assert.deepStrictEqual(r.logs, ['[AD DEBUG] In-ad buffer-gap seek outcome after 3s: playhead advanced 3.0s, 180 frames, readyState 4, paused false, still in the ad break, latency: stub']);
+            const frozen = outcome({ advance: 0, decoded: 0 });
+            assert.ok(frozen.logs[0].includes('playhead advanced 0.0s, 0 frames') && !frozen.logs[0].includes('ad break'), frozen.logs[0]);
+        });
+        check(file + ': after a reload it reports the new element, and frames are skipped when hidden at either end', () => {
+            assert.ok(outcome({ newElement: true, ms: 6000 }).logs[0].includes('outcome after 6s: new element, now 7.0s, readyState 4'));
+            assert.ok(!outcome({ hidden0: true, hidden1: false }).logs[0].includes('frames'));
+            assert.ok(!outcome({ hidden1: true }).logs[0].includes('frames'));
+            assert.deepStrictEqual(outcome({ noElement: true }).logs, ['[AD DEBUG] Test outcome: no video element']);
+        });
+        check(file + ': the gap seek and both wedge actions log their outcome' + (TESTING.includes(file) ? ', and so does the in-ad freeze reload' : ''), () => {
+            const src = read(file);
+            const after = (a, b) => { const i = src.indexOf(a); return i > 0 && src.indexOf(b, i) > i && src.indexOf(b, i) - i < a.length + 120; };
+            assert.ok(after('v.currentTime = gapStart + 0.05;', "logRecoveryOutcome('In-ad buffer-gap seek', 3000);"));
+            assert.ok(after("doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen", "logRecoveryOutcome('Post-break wedge reload', 6000);"));
+            assert.ok(src.includes("doTwitchPlayerTask(true, false);\n                                            logRecoveryOutcome('Post-break wedge pause/play nudge', 3000);"));
+            if (TESTING.includes(file)) { assert.ok(src.includes("doTwitchPlayerTask(false, true, 'early');\n                            logRecoveryOutcome('In-ad freeze reload', 6000);")); }
+            assert.ok(/', paused ' \+ v\.paused \+ ', ' \+ describeLatencyForLog\(v\)\);\n\s*\}, 3000\);/.test(src), 'the early-release outcome line carries the latency');
+        });
+    }
+}
+
 // All backup types ad-laden. A field log (page opened mid-break, 2026-12-04) ran 22 full backup
 // searches in an 86s break, ~100 fresh access tokens, each search holding the playlist ~4s, and
 // sat on a loading circle for 83s; both early reloads came back "still ads". Two changes: after a
@@ -5580,8 +5646,8 @@ function adLadenStallReload() {
             const state = { lastReloadAt: 5 };
             const logs = [];
             let timer = null;
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', block)(
-                { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) });
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', block)(
+                { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) }, () => 'latency: stub');
             v.currentTime = reloadInWindow ? 87 : 103;
             if (reloadInWindow) { state.lastReloadAt = 6; }
             timer();
@@ -5830,8 +5896,9 @@ function earlyReleaseExperiments() {
             const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause, reloadSkippedAt: 0 };
             const logs = [], reloads = [];
             let timer = null, delay = 0;
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', block)(
-                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden);
+            const describeLatencyForLog = new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => null);
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', block)(
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog);
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
@@ -7980,6 +8047,7 @@ asyncChecks.then(() => {
     streamInfoFieldsDeclared();
     bannerWriteGuard();
     bannerLiveUnknown();
+    recoveryDiagnostics();
     lastResortHold();
     earlyAdRelease();
     earlyReleaseExperiments();

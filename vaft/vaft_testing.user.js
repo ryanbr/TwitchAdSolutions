@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.43
+// @version      715.0.44
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 758;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 759;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -659,7 +659,7 @@
                             if (!v) { console.log('[AD DEBUG] Early release outcome: no player video element after 3s'); return; }
                             // A reload inside the window resets the playhead, so the difference would measure the reload, not the release.
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
-                            console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused);
+                            console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + describeLatencyForLog(v));
                         }, 3000);// before the end-of-break reload, ~3 polls after the first release
                     } else if (e.data.key == 'EarlyReleaseReloadSkipped') {
                         // Testing: the worker skipped the end-of-break reload after a release. Keep that only
@@ -675,7 +675,7 @@
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Skipped-reload check: the player was reloaded by something else meanwhile'); return; }
                             const v = getPlayerVideoElement();
                             const advanced = (v && v === ev && Number.isFinite(t0)) ? v.currentTime - t0 : NaN;
-                            const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p' : 'no video element';
+                            const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p, ' + describeLatencyForLog(v) : 'no video element';
                             const fromBackup = e.data.backup ? ' (break was served from ' + e.data.backup + (e.data.backup === 'autoplay' ? ', 360p' : '') + ')' : '';
                             // The reload this replaces went through doTwitchPlayerTask, which reloads even a healthy
                             // player when it is more than 7s behind live, to reset latency. Keep that half too.
@@ -3589,6 +3589,7 @@
                         if (gapStart > ct + 0.25) {
                             console.log('[AD DEBUG] In-ad buffer-gap seek — playhead ' + ct.toFixed(1) + 's frozen ' + playerBufferState.gapJumpStuckTicks + ' ticks (readyState ' + v.readyState + '); seeking ' + (gapStart - ct).toFixed(1) + 's past gap to ' + gapStart.toFixed(1) + 's');
                             v.currentTime = gapStart + 0.05;
+                            logRecoveryOutcome('In-ad buffer-gap seek', 3000);
                             playerBufferState.gapJumpStuckTicks = 0;
                             playerBufferState.gapJumpLastPosition = -1;
                             break;
@@ -3649,6 +3650,7 @@
                             playerBufferState.adFreezeStartAt = 0;
                             playerBufferState.adFreezeLastPosition = -1;
                             doTwitchPlayerTask(false, true, 'early');
+                            logRecoveryOutcome('In-ad freeze reload', 6000);
                         } else if (!playerBufferState.adFreezeSuppressLogged) {
                             playerBufferState.adFreezeSuppressLogged = true;
                             console.log('[AD DEBUG] In-ad frozen-playhead frozen ' + (frozenMs / 1000).toFixed(1) + 's but reload SUPPRESSED (a reload fired <15s ago: cooldownBlocked=' + (!cooldownOk) + ', recentReload=' + (!!recentReload) + ') — relying on end-of-break reload');
@@ -3755,11 +3757,13 @@
                                             playerBufferState.wedgeEvalsRemaining = 0;
                                             if (!recentReload) {
                                                 doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen, so the player only looks healthy
+                                                logRecoveryOutcome('Post-break wedge reload', 6000);
                                             } else {
                                                 console.log('[AD DEBUG] Post-break wedge reload SUPPRESSED — a reload fired <15s ago; relying on it');
                                             }
                                         } else {
                                             doTwitchPlayerTask(true, false);
+                                            logRecoveryOutcome('Post-break wedge pause/play nudge', 3000);
                                         }
                                         playerBufferState.lastFixTime = Date.now();
                                     }
@@ -3954,6 +3958,70 @@
     // so the reload line now states both. window.ffz is FFZ's own instance (src/main.ts) and stays
     // in the page after the extension is switched off until the tab reloads, which is exactly the
     // case worth reporting. Main scope only; neither may throw into the reload.
+    // How far behind live the player is, as each source sees it. The latency checks (the 4s skipped-reload
+    // check, doTwitchPlayerTask's healthy skip) read the <video> seekable range, and on 2026-12-06 four checks in
+    // a row could not measure it, so this puts the player's own figures beside it until one is known to work.
+    // Main scope; returns text and never throws, since it runs inside recovery paths.
+    function describeLatencyForLog(video) {
+        let seek = 'no element';
+        try {
+            if (video) {
+                const s = video.seekable;
+                if (!s || s.length === 0) {
+                    seek = 'empty';
+                } else {
+                    const lag = s.end(s.length - 1) - video.currentTime;
+                    seek = !Number.isFinite(lag) ? 'not finite' : (lag >= 0 && lag < 3600 ? lag.toFixed(1) + 's' : 'out of range (' + lag.toFixed(0) + 's)');
+                }
+            }
+        } catch {
+            seek = 'unreadable';
+        }
+        let own = 'not found';
+        try {
+            const p = getPlayerAndState()?.player;
+            if (p) {
+                if (typeof p.getLiveLatency === 'function') {
+                    const l = Number(p.getLiveLatency());
+                    own = Number.isFinite(l) ? l.toFixed(1) + 's' : 'not finite';
+                } else {
+                    own = 'no getLiveLatency';
+                }
+                if (typeof p.getBufferDuration === 'function') {
+                    const b = Number(p.getBufferDuration());
+                    if (Number.isFinite(b)) { own += ', buffer ' + b.toFixed(1) + 's'; }
+                }
+            }
+        } catch {
+            own = 'unreadable';
+        }
+        return 'latency: seekable ' + seek + ', player ' + own;
+    }
+    // A recovery action logs what it tried; this logs, delayMs later, whether it worked: the playhead, decoded
+    // frames (only when the page was visible at both ends, as a hidden page decodes no video), readyState and
+    // latency. A reload replaces the <video>, so a new element is reported as such rather than diffed.
+    function logRecoveryOutcome(label, delayMs) {
+        try {
+            const readFrames = (el) => { try { return el && typeof el.getVideoPlaybackQuality === 'function' ? Number(el.getVideoPlaybackQuality().totalVideoFrames) : NaN; } catch { return NaN; } };
+            const ev = getPlayerVideoElement();
+            const t0 = ev ? ev.currentTime : NaN;
+            const f0 = isDocumentHidden() ? NaN : readFrames(ev);
+            setTimeout(() => {
+                try {
+                    const v = getPlayerVideoElement();
+                    if (!v) { console.log('[AD DEBUG] ' + label + ' outcome: no video element'); return; }
+                    const same = v === ev && Number.isFinite(t0);
+                    const frames = (v === ev && Number.isFinite(f0) && !isDocumentHidden()) ? readFrames(v) - f0 : NaN;
+                    console.log('[AD DEBUG] ' + label + ' outcome after ' + (delayMs / 1000) + 's: '
+                        + (same ? 'playhead advanced ' + (v.currentTime - t0).toFixed(1) + 's' : 'new element, now ' + v.currentTime.toFixed(1) + 's')
+                        + (Number.isFinite(frames) ? ', ' + frames + ' frames' : '')
+                        + ', readyState ' + v.readyState + ', paused ' + v.paused
+                        + (playerBufferState.inAdBreak ? ', still in the ad break' : '')
+                        + ', ' + describeLatencyForLog(v));
+                } catch {}
+            }, delayMs);
+        } catch {}
+    }
     function describeFfzForLog(video) {
         try {
             if (typeof window === 'undefined' || !window.ffz) {
