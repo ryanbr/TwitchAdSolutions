@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 762;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 763;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft-testing v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -197,6 +197,8 @@ twitch-videoad.js text/javascript
             EarlyReleaseCarryOver: false,// EarlyAdRelease: the main playlist was released this break, so keep releasing it after the break until Twitch drops the held block itself
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             BreakTokenFetches: 0,// fresh backup access tokens fetched this break, each a new viewer session (the end-of-break summary)
+            BreakCommitNotes: new Set(),// commit-reason and clean-again lines already logged this break (noteBackupCommit)
+            LastServedBackupM3u8: null,// the backup playlist last served this break, for the release-switch line
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
             LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
@@ -456,6 +458,8 @@ twitch-videoad.js text/javascript
                     ${absolutizePlaylistUris.toString()}
                     ${getStreamUrlForResolution.toString()}
                     ${describeVariant.toString()}
+                    ${noteBackupCommit.toString()}
+                    ${describeReleaseJump.toString()}
                     ${isSameCodecVariant.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
@@ -608,6 +612,7 @@ twitch-videoad.js text/javascript
                         if (!e.data.hasAds) { playerBufferState.loggedAdLadenStallSkip = false; }
                         // Track backup stream switches (start and end of ad break)
                         if (e.data.hasAds !== !!playerBufferState.inAdBreak) {
+                            logAdBreakStall(!!e.data.hasAds);
                             playerBufferState.lastBackupSwitchAt = Date.now();
                             // Reset position tracking on ad-end so the stream switch gap isn't detected as a jump
                             if (!e.data.hasAds) {
@@ -1942,6 +1947,63 @@ twitch-videoad.js text/javascript
     // The chosen backup variant as RESOLUTION, frame rate and video codec, read from its #EXT-X-STREAM-INF
     // line, for the log: only the 360p autoplay fallback said its quality before. '' when the URL is not in the
     // master. Serialized into the worker blob.
+    // The commit-reason log: why the backup now being served was taken, said once per break per type and
+    // reason. An ad-laden backup can be committed without the last-resort line -- right after a reload
+    // (minimal requests), or as the last type tried when the fallback type was not fetched -- and a type that
+    // had ads can come back clean when its own ad ends; neither was logged, so a break could end "served from
+    // embed" after "embed also has ads" with nothing in between. Worker-serialized.
+    function noteBackupCommit(streamInfo, playerType, reason, hasAds) {
+        if (hasAds) {
+            if (reason === 'last resort') { return; }// logged where the hold starts
+            const key = 'ads:' + playerType + ':' + reason;
+            if (streamInfo.BreakCommitNotes.has(key)) { return; }
+            streamInfo.BreakCommitNotes.add(key);
+            console.log('[AD DEBUG] Serving the ' + playerType + ' backup with its ads (' + reason + ')');
+        } else if (streamInfo.LoggedBackupAdsByType && streamInfo.LoggedBackupAdsByType.has(playerType)) {
+            const key = 'clean:' + playerType;
+            if (streamInfo.BreakCommitNotes.has(key)) { return; }
+            streamInfo.BreakCommitNotes.add(key);
+            const into = streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '';
+            console.log('[AD DEBUG] Backup (' + playerType + ') clean again' + into + ' — its ad ended');
+        }
+    }
+    // The switch the player sees at an early release: from the backup playlist it was last served to the
+    // released main one. Three timelines, since which one the player places segments by is the question:
+    // program time (PROGRAM-DATE-TIME), MEDIA-SEQUENCE, and Twitch's stream time (TWITCH-ELAPSED-SECS).
+    // After a 360p-backup break the player has been seen frozen in a ~26s buffer hole right after this
+    // switch. Returns text, or '' when either playlist has no segments. Worker-serialized.
+    function describeReleaseJump(fromText, toText) {
+        const read = (t) => {
+            if (typeof t !== 'string') { return null; }
+            const lines = t.split('\n');
+            let seq = NaN, elapsed = NaN, count = 0, dur = 0, pdt = NaN, firstPdt = NaN, lastEnd = NaN;
+            for (let i = 0; i < lines.length; i++) {
+                const l = lines[i];
+                if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { seq = Number(l.slice(22)); }
+                else if (l.startsWith('#EXT-X-TWITCH-ELAPSED-SECS:')) { elapsed = Number(l.slice(27)); }
+                else if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) { pdt = Date.parse(l.slice(25)); }
+                else if (l.startsWith('#EXTINF:')) {
+                    const d = parseFloat(l.slice(8));
+                    if (!Number.isFinite(d)) { continue; }
+                    const start = Number.isFinite(pdt) ? pdt : lastEnd;
+                    if (count === 0) { firstPdt = start; }
+                    lastEnd = start + d * 1000;
+                    pdt = NaN;
+                    count++;
+                    dur += d;
+                }
+            }
+            return count ? { seq, elapsed, count, dur, firstPdt, lastEnd } : null;
+        };
+        const a = read(fromText), b = read(toText);
+        if (!a || !b) { return ''; }
+        const rel = (s) => Math.abs(s).toFixed(1) + 's ' + (s >= 0 ? 'after' : 'before');
+        const parts = [];
+        if (Number.isFinite(a.lastEnd) && Number.isFinite(b.firstPdt)) { parts.push('program time: main starts ' + rel((b.firstPdt - a.lastEnd) / 1000) + ' the backup ended'); }
+        if (Number.isFinite(a.seq) && Number.isFinite(b.seq)) { parts.push('sequence: main starts at ' + b.seq + ', the backup would have gone on at ' + (a.seq + a.count)); }
+        if (Number.isFinite(a.elapsed) && Number.isFinite(b.elapsed)) { parts.push('stream time: main starts at ' + b.elapsed.toFixed(1) + 's, ' + rel(b.elapsed - (a.elapsed + a.dur)) + ' the backup ended (' + (a.elapsed + a.dur).toFixed(1) + 's)'); }
+        return parts.join('; ');
+    }
     function describeVariant(encodingsM3u8, variantUrl) {
         if (typeof encodingsM3u8 !== 'string' || typeof variantUrl !== 'string') { return ''; }
         const target = variantUrl.trim();
@@ -2153,6 +2215,8 @@ twitch-videoad.js text/javascript
                 streamInfo.SawCSAIFastPath = false;
                 streamInfo.LastCommittedBackupPlayerType = null;
                 streamInfo.BreakTokenFetches = 0;
+                streamInfo.BreakCommitNotes.clear();
+                streamInfo.LastServedBackupM3u8 = null;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedSameCodecBackup = false;
@@ -2403,6 +2467,9 @@ twitch-videoad.js text/javascript
             let backupM3u8 = null;
             const sameCodecByType = {};
             let fallbackM3u8 = null;
+            let backupCommitReason = '';// why the committed backup was taken (noteBackupCommit)
+            let backupCommitHasAds = false;
+            let fallbackHasAds = false;
             let isDoingMinimalRequests = false;
             if (streamInfo.LastPlayerReload > Date.now() - PlayerReloadMinimalRequestsTime) {
                 // When doing player reload there are a lot of requests which causes the backup stream to load in slow. Briefly prefer using a single version to prevent long delays
@@ -2609,11 +2676,13 @@ twitch-videoad.js text/javascript
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                                 if (m3u8Text) {
+                                    const backupHasAds = hasAdTags(m3u8Text);// once per fetch; read below
                                     if (playerType == FallbackPlayerType) {
                                         fallbackM3u8 = m3u8Text;
+                                        fallbackHasAds = backupHasAds;
                                     }
-                                    if ((!hasAdTags(m3u8Text) && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {
-                                        if ((streamInfo.ConsecutiveAllStrippedPolls || 0) >= 2 && !hasAdTags(m3u8Text)) {
+                                    if ((!backupHasAds && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {
+                                        if ((streamInfo.ConsecutiveAllStrippedPolls || 0) >= 2 && !backupHasAds) {
                                             const prevType = streamInfo.LastCommittedBackupPlayerType;
                                             if (prevType && prevType !== playerType) {
                                                 console.log('[AD DEBUG] Cycle switched to different clean type (' + playerType + ', was ' + prevType + ') during freeze — recovered without reload');
@@ -2628,9 +2697,11 @@ twitch-videoad.js text/javascript
                                         }
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
+                                        backupCommitReason = backupHasAds ? 'last type tried, no fallback fetched' : 'clean';
+                                        backupCommitHasAds = backupHasAds;
                                         break;
                                     }
-                                    if (hasAdTags(m3u8Text)) {
+                                    if (backupHasAds) {
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
                                         if (!streamInfo.LoggedBackupAdsByType.has(playerType)) {
                                             streamInfo.LoggedBackupAdsByType.add(playerType);
@@ -2652,6 +2723,8 @@ twitch-videoad.js text/javascript
                                         }
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
+                                        backupCommitReason = isDoingMinimalRequests ? 'minimal requests after a reload' : (streamInfo.ConsecutiveZeroStripBreaks >= 3 ? 'the last 3+ breaks stripped nothing' : 'last resort');
+                                        backupCommitHasAds = backupHasAds;
                                         break;
                                     }
                                 }
@@ -2681,6 +2754,8 @@ twitch-videoad.js text/javascript
                 } else {
                     backupPlayerType = FallbackPlayerType;
                     backupM3u8 = fallbackM3u8;
+                    backupCommitReason = 'fallback type ' + FallbackPlayerType;
+                    backupCommitHasAds = fallbackHasAds;
                 }
             }
             // Stale-commit guard: multiple processM3U8 calls can be in flight concurrently for
@@ -2694,6 +2769,7 @@ twitch-videoad.js text/javascript
                 }
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
+                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
                     // Auto-pin source-quality backup types (embed, site, popout) to skip failed types on next break.
@@ -2779,6 +2855,7 @@ twitch-videoad.js text/javascript
             } else if (!backupM3u8) {
                 console.log('[AD DEBUG] Ad stripping disabled and no backup — ads WILL show');
             }
+            if (backupM3u8 && streamInfo.IsShowingAd && streamInfo.LastCommittedBackupPlayerType === backupPlayerType) { streamInfo.LastServedBackupM3u8 = textStr; }// a reference, for describeReleaseJump
             // Log reload outcome on the poll after early reload triggered
             if (streamInfo.EarlyReloadAwaitingResult) {
                 streamInfo.EarlyReloadAwaitingResult = false;
@@ -2825,7 +2902,16 @@ twitch-videoad.js text/javascript
         } else if (streamInfo.IsShowingAd) {
             // EarlyAdRelease: every poll of the break served from here, not only the marker-carrying
             // ones, so a released main playlist stays released when the marker leaves first.
-            if (EarlyAdRelease) { textStr = applyEarlyAdRelease(textStr, streamInfo, 'main'); }
+            if (EarlyAdRelease) {
+                const mainReleasedBefore = streamInfo.EarlyReleasedSources.has('main');
+                textStr = applyEarlyAdRelease(textStr, streamInfo, 'main');
+                // Once per break: the switch the player sees, from the backup it was last served to the released main playlist.
+                if (!mainReleasedBefore && streamInfo.EarlyReleasedSources.has('main') && streamInfo.LastServedBackupM3u8) {
+                    const jump = describeReleaseJump(streamInfo.LastServedBackupM3u8, textStr);
+                    if (jump) { console.log('[AD DEBUG] Early release switch from the ' + (streamInfo.LastCommittedBackupPlayerType || 'committed') + ' backup to main — ' + jump); }
+                    streamInfo.LastServedBackupM3u8 = null;
+                }
+            }
             if (!streamInfo.PendingAdEndAt) {
                 streamInfo.PendingAdEndAt = Date.now();
             }
@@ -3264,6 +3350,10 @@ twitch-videoad.js text/javascript
         contentType: '',// the player's last reported content type (live, vod, clip); kept when a tick cannot read it
         loggedBannerNotLive: false,// once per break: the banner was hidden because the player reported non-live content
         reloadSkippedAt: 0,// when the end-of-break reload was last skipped and the 4s check kept the skip
+        adStallMs: 0,// playhead-stalled time this ad break (trackAdBreakStall)
+        adStallLastT: -1,
+        adStallLastAt: 0,
+        adBreakSeenAt: 0,// when the main thread saw this break start; 0 outside a break
         positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
         bufferDuration: 0,
@@ -3542,6 +3632,7 @@ twitch-videoad.js text/javascript
                 playerForMonitoringBuffering = null;
             }
         }
+        if (playerBufferState.inAdBreak) { trackAdBreakStall(playerForMonitoringBuffering); }
         // In-ad frozen-buffer-gap seek (mirrors GosuDRM/TTV-AB _trySeekPastFrozenBufferGap, #33 / v9.7.5):
         // the main buffer-stall recovery is gated !inAdBreak and the strip-recovery only fires while
         // stripping, so on a CSAI break a frozen-at-gap autoplay backup has no recovery (loading circle).
@@ -4007,6 +4098,37 @@ twitch-videoad.js text/javascript
             }
         } catch {}
         return null;
+    }
+    // How long the viewer sat on a frozen playhead during an ad break: the loading circle, which no other line
+    // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; paused time is not counted, and a
+    // tick with no player (mid-reload) drops the baseline rather than guessing. Main scope; never throws.
+    function trackAdBreakStall(pm) {
+        try {
+            const now = Date.now();
+            const video = pm && pm.player && typeof pm.player.getHTMLVideoElement === 'function' ? pm.player.getHTMLVideoElement() : null;
+            const ct = video ? Number(video.currentTime) : NaN;
+            if (video && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0 && Math.abs(ct - playerBufferState.adStallLastT) < 0.1) {
+                playerBufferState.adStallMs += now - playerBufferState.adStallLastAt;
+            }
+            playerBufferState.adStallLastT = Number.isFinite(ct) ? ct : -1;
+            playerBufferState.adStallLastAt = now;
+        } catch {}
+    }
+    // Called on the main thread's break-start and break-end edges: resets the stall total at the start and
+    // logs it at the end. Main scope; never throws.
+    function logAdBreakStall(hasAds) {
+        try {
+            const now = Date.now();
+            if (hasAds) {
+                playerBufferState.adStallMs = 0;
+                playerBufferState.adStallLastT = -1;
+                playerBufferState.adBreakSeenAt = now;
+                return;
+            }
+            if (!playerBufferState.adBreakSeenAt) { return; }
+            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's (paused time not counted; sampled every 1-3s)');
+            playerBufferState.adBreakSeenAt = 0;
+        } catch {}
     }
     // A recovery action logs what it tried; this logs, delayMs later, whether it worked: the playhead, decoded
     // frames (only when the page was visible at both ends, as a hidden page decodes no video), readyState and
