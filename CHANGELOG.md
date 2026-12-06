@@ -1,5 +1,13 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.95 (and vaft-testing 715.0.52) — one less reload at the start of every break on a 1440p/4K (HEVC/AV1) stream.** On those streams vaft reloads the player onto an AVC copy of the stream as a break starts. On the same poll, the backup it had just picked still matched the HEVC stream, so all of its video was stripped, which looked like a freeze with nothing to fall back on, and vaft fired its emergency early reload too. That is a second, hard reload on top of the first, and a new viewer session in the middle of the break (seen 2026-12-06 on `emongg`). The early reload now waits while the player was reloaded less than 3s ago (`Early reload skipped — the player was reloaded 0.4s ago, so this all-stripped poll is that reload settling …`, once per break); a real freeze still gets it on the next poll after that. vaft's own early reload is exempt, so when a long freeze needs a second one it comes exactly when it did before; on ordinary (AVC) streams the only difference is that an early reload waits up to 3s after one of vaft's other reloads during a break.
+
+### Changed
+- **The in-break stall figure now includes time spent mid-reload.** It counted only a frozen playhead on the same video element, so a break with reloads in it (every HEVC/AV1 break has two) read `stalled 0.0s` while the viewer sat through loading screens. A reload replaces the video element, and that is now counted, and shown separately: `playhead stalled 6.0s of 25.7s, 4.0s of it mid-reload`. Log-only.
+
+  Tested on the shipped early-reload block (reload 0.5s and 3.5s earlier, with and without every backup ad-laden) and the shipped stall tracker (no element, a swapped element, the first tick of a break); mutation-checked across all four files.
+
 ### Added
 - **vaft 68.5.94 (and vaft-testing 715.0.51) — the log now shows when a freeze starts and ends, and when the picture changes size.** Log-only; nothing behaves differently. The 360p freeze has hit 4 of 7 breaks served from 360p in recent field logs, and nothing so far shows what differs. During each break and for 15s after it (the switch back to full quality usually lands just after):
   - `Playhead froze 17.9s into the break — 360p, readyState 1, buffered …, frames 9000 decoded, 4 dropped, 0 corrupted (this element), media error 3 (…)`, and `Playhead moving again after 6.2s, 24.1s into the break — 1080p, …`, up to 3 of each per break. A media error code 3 (decode error) or a rising corrupted count would confirm the decoder is what stops; clean counts would point elsewhere.

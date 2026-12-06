@@ -5599,7 +5599,7 @@ function breakDiagnostics() {
                 assert.ok(uses >= 2, name + ' is used');
             }
             assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);"));
-            assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
+            assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.EarlyReloadSentAt = 0;\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
             const cs = extractFunction(file, 'createStreamInfo');
             assert.ok(/BreakCommitNotes: new Set\(\),/.test(cs) && /LastServedBackupM3u8: null,/.test(cs));
         });
@@ -5652,7 +5652,7 @@ function breakDiagnostics() {
         check(file + ': the in-break stall time counts frozen ticks, not paused or moving ones, and is logged at break end', () => {
             let now = 1000000;
             const logs = [];
-            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const pbs = { adStallMs: 0, adReloadMs: 0, adStallEl: null, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
             const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
                 { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => 'buffered: stub');
             const v = { currentTime: 10, paused: false };
@@ -5665,12 +5665,12 @@ function breakDiagnostics() {
             now += 2000; v.currentTime = 10.05; env.trackAdBreakStall(pm);// still frozen: +2s
             now += 2000; v.currentTime = 12; env.trackAdBreakStall(pm);// moving
             now += 2000; v.paused = true; env.trackAdBreakStall(pm);// paused: not counted
-            now += 2000; v.paused = false; env.trackAdBreakStall(null);// mid-reload: baseline dropped
-            now += 2000; env.trackAdBreakStall(pm);// re-baseline, not counted
+            now += 2000; v.paused = false; env.trackAdBreakStall(null);// mid-reload, no element: +2s, reload
+            now += 2000; env.trackAdBreakStall(pm);// an element again after none: +2s, reload
             now += 3000; env.trackAdBreakStall(pm);// frozen: +3s
             now += 1000; env.logAdBreakStall(false);
             const total = logs.filter((l) => l.includes('Ad break playback'));
-            assert.deepStrictEqual(total, ['[AD DEBUG] Ad break playback: playhead stalled 7.0s of 16.0s (paused time not counted; sampled every 1-3s)']);
+            assert.deepStrictEqual(total, ['[AD DEBUG] Ad break playback: playhead stalled 11.0s of 16.0s, 4.0s of it mid-reload (paused time not counted; sampled every 1-3s)']);
             env.logAdBreakStall(false);
             assert.strictEqual(logs.filter((l) => l.includes('Ad break playback')).length, 1, 'once per break');
             env.trackAdBreakStall({ player: { getHTMLVideoElement: () => { throw new Error('x'); } } });
@@ -5680,10 +5680,33 @@ function breakDiagnostics() {
             assert.ok(src.includes("        if (playerBufferState.inAdBreak || (playerBufferState.adBreakEndedAt && Date.now() - playerBufferState.adBreakEndedAt < 15000)) { trackAdBreakStall(playerForMonitoringBuffering); }\n"), 'sampled on each monitor tick in a break and for 15s after');
             assert.ok(/\n        adStallMs: 0,/.test(src) && /\n        adBreakSeenAt: 0,/.test(src), 'declared in playerBufferState');
         });
+        check(file + ': a reload that swaps the element between ticks counts as stalled, mid-reload; the first tick of a break only records a baseline', () => {
+            let now = 1000000;
+            const logs = [];
+            const pbs = { adStallMs: 0, adReloadMs: 0, adStallEl: null, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
+                { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => '');
+            const mk = (t) => ({ currentTime: t, paused: false, readyState: 4, videoHeight: 1080 });
+            let el = mk(10);
+            const pm = { player: { getHTMLVideoElement: () => el } };
+            pbs.adStallLastAt = now - 60000;// stale from the last break's tracking
+            env.logAdBreakStall(true);
+            env.trackAdBreakStall(pm);// first tick: baseline only, despite the stale timestamp
+            now += 2000; el.currentTime = 12; env.trackAdBreakStall(pm);// playing
+            now += 2000; el = mk(0); env.trackAdBreakStall(pm);// hard reload: a new element: +2s, reload
+            now += 2000; el.currentTime = 2; env.trackAdBreakStall(pm);// the new element plays
+            now += 1000; env.logAdBreakStall(false);
+            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 2.0s of 7.0s, 2.0s of it mid-reload (paused time not counted; sampled every 1-3s)']);
+            // No reload: the mid-reload clause is left out rather than printed as 0.0s.
+            env.logAdBreakStall(true); logs.length = 0;
+            env.trackAdBreakStall(pm); now += 2000; el.currentTime = 4; env.trackAdBreakStall(pm); now += 1000; env.logAdBreakStall(false);
+            assert.ok(logs.some((l) => l.includes('stalled 0.0s of 3.0s (paused')), logs.join('\n'));
+            assert.ok(/\n        adStallEl: null,/.test(read(file)) && /\n        adReloadMs: 0,/.test(read(file)), 'declared in playerBufferState');
+        });
         check(file + ': freeze starts and ends, and picture-height changes, are logged with when they happened, also just after the break', () => {
             let now = 1000000;
             const logs = [];
-            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const pbs = { adStallMs: 0, adReloadMs: 0, adStallEl: null, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
             const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
                 { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => 'buffered: stub');
             const q = { totalVideoFrames: 900, droppedVideoFrames: 4, corruptedVideoFrames: 0 };
@@ -5898,16 +5921,19 @@ function lastResortHold() {
             assert.ok(embedHeld.logs.some((l) => /Fast-autoplay first-try/.test(l)), embedHeld.logs.join(' | '));
             assert.strictEqual(embedHeld.list[0], 'autoplay');
         });
-        const earlyReload = (allAdAt, calls) => {
+        const earlyReload = (allAdAt, calls, lastReloadAgoMs, extra) => {
             const src = fnSrc(file);
             const from = src.indexOf('            const recoveryThin = (streamInfo.RecoverySegments?.length || 0) < 3;');
-            const block = src.slice(from, src.indexOf('if (!allBackupsAdLaden && EarlyReloadPollThreshold', from)) + braceBlock(src.slice(from), 'if (!allBackupsAdLaden && EarlyReloadPollThreshold');
+            const anchor = 'if (!reloadJustSent && !allBackupsAdLaden && EarlyReloadPollThreshold';
+            const block = src.slice(from, src.indexOf(anchor, from)) + braceBlock(src.slice(from), anchor);
             const logs = [], posted = [];
             const si = { AllBackupsAdLadenAt: allAdAt, RecoverySegments: [], ConsecutiveAllStrippedPolls: 1, PodLength: 2,
-                EarlyReloadTriggered: false, EarlyReloadCount: 0, LoggedEarlyReloadSkipThisBreak: false };
+                EarlyReloadTriggered: false, EarlyReloadCount: 0, LoggedEarlyReloadSkipThisBreak: false,
+                LastPlayerReload: lastReloadAgoMs === undefined ? 0 : Date.now() - lastReloadAgoMs, LoggedEarlyReloadAfterReload: false, EarlyReloadSentAt: 0 };
+            Object.assign(si, extra || {});
             const f = new Function('streamInfo', 'EarlyReloadPollThreshold', 'postMessage', 'console', block);
             for (let i = 0; i < calls; i++) { f(si, 3, (m) => posted.push(m), { log: (m) => logs.push(String(m)) }); }
-            return { logs, posted };
+            return { logs, posted, si };
         };
         check(file + ': no early reload while every backup type had ads, logged once', () => {
             const r = earlyReload(Date.now(), 3);
@@ -5917,6 +5943,39 @@ function lastResortHold() {
         check(file + ': otherwise the thin-cache early reload still fires', () => {
             const r = earlyReload(0, 1);
             assert.deepStrictEqual(r.posted, [{ key: 'ReloadPlayer', kind: 'early' }]);
+        });
+        check(file + ': no early reload within 3s of a reload (the HEVC/AV1 codec swap), logged once; it fires after', () => {
+            const soon = earlyReload(0, 3, 500);
+            assert.deepStrictEqual(soon.posted, []);
+            assert.deepStrictEqual(soon.logs.filter((l) => /reloaded 0\.\ds ago, so this all-stripped poll is that reload settling/.test(l)).length, 1, soon.logs.join(' | '));
+            assert.deepStrictEqual(earlyReload(0, 1, 3500).posted, [{ key: 'ReloadPlayer', kind: 'early' }], 'a real freeze still gets it after the 3s');
+            // With every backup ad-laden, that hold's own skip line stands and this one stays quiet.
+            assert.ok(!earlyReload(Date.now(), 1, 500).logs.some((l) => /reload settling/.test(l)));
+            const src = fnSrc(file);
+            assert.ok(src.includes('const stickyReloadJustSent = streamInfo.LastPlayerReload > 0 && (Date.now() - streamInfo.LastPlayerReload) < 3000 && !stickyOwnEarlyReload;'));
+            assert.ok(src.includes('if (!stickyReloadJustSent && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= stickyEffectiveThreshold'), 'the sticky path is guarded too');
+            assert.ok(src.includes('streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;'), 'reset at break start');
+            assert.ok(/LoggedEarlyReloadAfterReload: false,/.test(extractFunction(file, 'createStreamInfo')));
+        });
+        check(file + ': back-to-back early reloads keep their old timing: an early reload\'s own stamp does not hold the next one', () => {
+            // Poll N sent early reload #1 (2s ago); poll N+1 stamped LastPlayerReload from it (0.1s ago), saw
+            // "still ads" and cleared EarlyReloadTriggered. Before 68.5.95 #2 fired here, and it still must.
+            const own = earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 2000, EarlyReloadCount: 1 });
+            assert.deepStrictEqual(own.posted, [{ key: 'ReloadPlayer', kind: 'early' }], own.logs.join(' | '));
+            // A search can delay the stamping poll: still ours at 4.9s.
+            assert.strictEqual(earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 4900, EarlyReloadCount: 1 }).posted.length, 1);
+            // A reload stamped well after our early reload (a main-thread reload) is not ours, and holds it.
+            assert.deepStrictEqual(earlyReload(0, 1, 100, { EarlyReloadSentAt: Date.now() - 9000, EarlyReloadCount: 1 }).posted, []);
+            // An early reload sent after the last stamp (a stale stamp) does not make that stamp ours.
+            assert.deepStrictEqual(earlyReload(0, 1, 1000, { EarlyReloadSentAt: Date.now() - 500, EarlyReloadCount: 1 }).posted, []);
+            // Firing stamps EarlyReloadSentAt, on both paths, and break start clears it.
+            const si = earlyReload(0, 1).si;
+            assert.ok(si.EarlyReloadSentAt > 0);
+            const src = fnSrc(file);
+            assert.strictEqual(src.split('streamInfo.EarlyReloadSentAt = Date.now();').length - 1, 2, 'stamped where each early reload fires');
+            assert.ok(src.includes('const stickyOwnEarlyReload = ') && src.includes('&& !stickyOwnEarlyReload;'), 'the sticky path exempts it too');
+            assert.ok(src.includes('streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.EarlyReloadSentAt = 0;'), 'reset at break start');
+            assert.ok(/EarlyReloadSentAt: 0,/.test(extractFunction(file, 'createStreamInfo')));
         });
     }
 }
