@@ -5552,7 +5552,7 @@ function breakDiagnostics() {
         const note = (si) => {
             const logs = [];
             const fn = new Function('console', 'Date', extractFunction(file, 'noteBackupCommit') + '\nreturn noteBackupCommit;')({ log: (m) => logs.push(m) }, { now: () => 31000 });
-            return { run: (t, r, a) => fn(si, t, r, a), logs };
+            return { run: (t, r, a, fr) => fn(si, t, r, a, fr), logs };
         };
         check(file + ': noteBackupCommit names an ad-laden commit once per type and reason, and a type clean again once', () => {
             const si = { BreakCommitNotes: new Set(), LoggedBackupAdsByType: new Set(['embed']), AdBreakStartedAt: 1000 };
@@ -5562,15 +5562,15 @@ function breakDiagnostics() {
             n.run('embed', 'minimal requests after a reload', true);
             n.run('autoplay', 'last resort', true);// the hold's own line covers it
             n.run('popout', 'clean', false);// never had ads: nothing to say
-            n.run('embed', 'clean', false);
-            n.run('embed', 'clean', false);
+            n.run('embed', 'clean', false, true);
+            n.run('embed', 'clean', false, true);
             assert.deepStrictEqual(n.logs, [
                 '[AD DEBUG] Serving the embed backup with its ads (last type tried, no fallback fetched)',
                 '[AD DEBUG] Serving the embed backup with its ads (minimal requests after a reload)',
-                '[AD DEBUG] Backup (embed) clean again 30.0s into the break (no ad markers on this poll)']);
+                '[AD DEBUG] Backup (embed) clean 30.0s into the break on a fresh session (its earlier one had ads)']);
             const bare = note({ BreakCommitNotes: new Set(), LoggedBackupAdsByType: new Set(['site']), AdBreakStartedAt: 0 });
             bare.run('site', 'clean', false);
-            assert.deepStrictEqual(bare.logs, ['[AD DEBUG] Backup (site) clean again (no ad markers on this poll)']);
+            assert.deepStrictEqual(bare.logs, ['[AD DEBUG] Backup (site) clean again on the same session (no ad markers on this poll)']);
             assert.strictEqual(extractFunction(file, 'noteBackupCommit'), extractFunction(VAFT[0], 'noteBackupCommit'));
             assert.ok(read(file).includes('${noteBackupCommit.toString()}'), 'serialized into the worker blob');
         });
@@ -5578,7 +5578,8 @@ function breakDiagnostics() {
             const fn = extractFunction(file, 'processM3U8');
             const sites = fn.split('backupM3u8 = m3u8Text;\n').slice(1);
             assert.strictEqual(sites.length, file.includes('testing') ? 2 : 3);
-            for (const rest of sites) { assert.ok(/^\s*backupCommitReason = [^\n]+\n\s*backupCommitHasAds = backupHasAds;\n/.test(rest), rest.slice(0, 200)); }
+            for (const rest of sites) { assert.ok(/^\s*backupCommitReason = [^\n]+\n\s*backupCommitHasAds = backupHasAds;\n\s*backupCommitFresh = isFreshM3u8;\n/.test(rest), rest.slice(0, 200)); }
+            assert.ok(/backupCommitHasAds = fallbackHasAds;\n\s*backupCommitFresh = false;/.test(fn), 'the fallback commit is not a fresh session');
             assert.ok(/backupM3u8 = fallbackM3u8;\n\s*backupCommitReason = 'fallback type ' \+ FallbackPlayerType;\n\s*backupCommitHasAds = fallbackHasAds;/.test(fn));
             assert.ok(/fallbackM3u8 = m3u8Text;\n\s*fallbackHasAds = backupHasAds;/.test(fn));
             assert.strictEqual(fn.split('hasAdTags(m3u8Text)').length - 1, 1, 'computed once, as backupHasAds');
@@ -5587,7 +5588,7 @@ function breakDiagnostics() {
             assert.ok(fn.includes("backupCommitReason = backupHasAds ? (holdingLastResort ? 'last resort' : 'last type tried, no fallback fetched') : 'clean';"));
             // processM3U8 has no harness, so a local used outside its block would be a ReferenceError mid-break
             // (the v68.5.34 failure). Each new local's uses must sit inside the block that declares it.
-            for (const decl of ['const backupHasAds', 'let backupCommitReason', 'let backupCommitHasAds', 'let fallbackHasAds', 'const mainReleasedBefore']) {
+            for (const decl of ['const backupHasAds', 'let backupCommitReason', 'let backupCommitHasAds', 'let backupCommitFresh', 'let fallbackHasAds', 'const mainReleasedBefore']) {
                 const name = decl.split(' ')[1];
                 const d = fn.indexOf(decl);
                 assert.ok(d > 0 && fn.indexOf(decl, d + 1) === -1, decl);
@@ -5598,7 +5599,7 @@ function breakDiagnostics() {
                 while ((m = re.exec(fn))) { uses++; assert.ok(m.index >= d && m.index < end, name + ' used outside its block'); }
                 assert.ok(uses >= 2, name + ' is used');
             }
-            assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);"));
+            assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);"));
             assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LoggedEarlyReloadAfterReload = false;\n                streamInfo.EarlyReloadSentAt = 0;\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
             const cs = extractFunction(file, 'createStreamInfo');
             assert.ok(/BreakCommitNotes: new Set\(\),/.test(cs) && /LastServedBackupM3u8: null,/.test(cs));

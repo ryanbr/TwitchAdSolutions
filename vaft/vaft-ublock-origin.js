@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 181;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 182;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -1940,7 +1940,7 @@ twitch-videoad.js text/javascript
     // (minimal requests), or as the last type tried when the fallback type was not fetched -- and a type that
     // had ads can be served clean when a poll of it carries no ad markers (in the field within seconds of its ads, so not necessarily the end of its ad); neither was logged, so a break could end "served from
     // embed" after "embed also has ads" with nothing in between. Worker-serialized.
-    function noteBackupCommit(streamInfo, playerType, reason, hasAds) {
+    function noteBackupCommit(streamInfo, playerType, reason, hasAds, fresh) {
         if (hasAds) {
             if (reason === 'last resort') { return; }// logged where the hold starts
             const key = 'ads:' + playerType + ':' + reason;
@@ -1952,7 +1952,9 @@ twitch-videoad.js text/javascript
             if (streamInfo.BreakCommitNotes.has(key)) { return; }
             streamInfo.BreakCommitNotes.add(key);
             const into = streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '';
-            console.log('[AD DEBUG] Backup (' + playerType + ') clean again' + into + ' (no ad markers on this poll)');
+            // Usually a new token: the search's second pass refetches a type whose cached session had ads, and
+            // the new session is clean until Twitch gives it its own ad (~6s in, 2026-12-06 field logs).
+            console.log('[AD DEBUG] Backup (' + playerType + ') clean' + into + (fresh ? ' on a fresh session (its earlier one had ads)' : ' again on the same session (no ad markers on this poll)'));
         }
     }
     // The switch the player sees at an early release: from the backup playlist it was last served to the
@@ -2482,6 +2484,7 @@ twitch-videoad.js text/javascript
             let fallbackM3u8 = null;
             let backupCommitReason = '';// why the committed backup was taken (noteBackupCommit)
             let backupCommitHasAds = false;
+            let backupCommitFresh = false;// the committed playlist came from a token fetched on this search (a new session)
             let fallbackHasAds = false;
             let isDoingMinimalRequests = false;
             if (streamInfo.LastPlayerReload > Date.now() - PlayerReloadMinimalRequestsTime) {
@@ -2715,6 +2718,7 @@ twitch-videoad.js text/javascript
                                         backupM3u8 = m3u8Text;
                                         backupCommitReason = backupHasAds ? (holdingLastResort ? 'last resort' : 'last type tried, no fallback fetched') : 'clean';// a held poll tries only the held type, so it lands here unless that is the fallback type
                                         backupCommitHasAds = backupHasAds;
+                                        backupCommitFresh = isFreshM3u8;
                                         break;
                                     }
                                     if (backupHasAds) {
@@ -2729,6 +2733,7 @@ twitch-videoad.js text/javascript
                                         backupM3u8 = m3u8Text;
                                         backupCommitReason = isDoingMinimalRequests ? 'minimal requests after a reload' : 'cached type';
                                         backupCommitHasAds = backupHasAds;
+                                        backupCommitFresh = isFreshM3u8;
                                         break;
                                     }
                                     // Cycle through all player types looking for a clean backup. Only commit
@@ -2746,6 +2751,7 @@ twitch-videoad.js text/javascript
                                         backupM3u8 = m3u8Text;
                                         backupCommitReason = 'last resort';
                                         backupCommitHasAds = backupHasAds;
+                                        backupCommitFresh = isFreshM3u8;
                                         break;
                                     }
                                 }
@@ -2777,6 +2783,7 @@ twitch-videoad.js text/javascript
                     backupM3u8 = fallbackM3u8;
                     backupCommitReason = 'fallback type ' + FallbackPlayerType;
                     backupCommitHasAds = fallbackHasAds;
+                    backupCommitFresh = false;
                 }
             }
             // Stale-commit guard: multiple processM3U8 calls can be in flight concurrently for
@@ -2792,7 +2799,7 @@ twitch-videoad.js text/javascript
                 }
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
-                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);
+                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
                     const sourceQualityTypes = ['embed', 'site', 'popout'];
