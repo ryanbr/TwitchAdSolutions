@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 776;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 777;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4661,7 +4661,7 @@ twitch-videoad.js text/javascript
                     localStorage.setItem('video-muted', JSON.stringify({default:player.core.state.muted}));
                     localStorage.setItem('volume', player.core.state.volume);
                 }
-                if (player?.core?.state?.quality?.group) {
+                if (player?.core?.state?.quality?.group && isFixedQualityPreference(lsSnapshot['video-quality'])) {
                     localStorage.setItem('video-quality', JSON.stringify({default:player.core.state.quality.group}));
                 }
             } catch {}
@@ -5068,6 +5068,20 @@ twitch-videoad.js text/javascript
             return b + handler;
         } catch {
             return 'unknown browser';
+        }
+    }
+    // Whether the saved video-quality preference names a fixed quality, the case where the reload pins the playing
+    // rendition so it survives the reload. Under Auto Twitch saves {"default":"auto"}, and overwriting that with the
+    // rendition Auto had picked left the reloaded player pinned there for the rest of the session (#342). A missing
+    // or unreadable value is not fixed either. TTV-AB keeps Auto the same way. Main scope; never throws.
+    function isFixedQualityPreference(raw) {
+        try {
+            if (typeof raw !== 'string' || !raw) { return false; }
+            const parsed = JSON.parse(raw);
+            const group = parsed && typeof parsed === 'object' ? parsed.default : parsed;
+            return typeof group === 'string' && group.trim() !== '' && group.trim().toLowerCase() !== 'auto';
+        } catch {
+            return false;
         }
     }
     function isDocumentHidden() {
