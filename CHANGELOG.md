@@ -1,6 +1,15 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.90 (and vaft-testing 715.0.47) — a picture frozen after an early release is now seeked forward instead of reloaded.** On 2026-12-06, 3 of 5 breaks on `hiimsky` (each served from the 360p fallback) froze right after the ad block was dropped: the playhead stood still with no picture data (`readyState 1`) while Twitch's player reported 20-28s buffered and growing. That is a hole in the buffer with live video loaded past it, about as long as the dropped ad block. vaft waited for the 4s check after the break and then hard-reloaded, about 7s of frozen picture and a fresh viewer session each time. Now:
+  - **3s after the release**, if the playhead has not moved and there is buffered video ahead of it, vaft seeks to it (`Post-release gap seek (main) — playhead frozen at …s; seeking …s ahead to …s`) and logs the outcome 3s later.
+  - **At the 4s check**, a stalled player with buffered video ahead is seeked there first (`… playhead in a buffer gap, seeking …s ahead …; reloading in 3s if still stalled`), and checked again 3s later. If it plays (moving, ready, and drawing frames when the tab is visible) the skip is kept and gets the usual follow-up line; otherwise it reloads as before.
+  - With nothing buffered ahead, the check reloads straight away, as before.
+  - The early-release outcome line, the 4s check line and every recovery outcome line now end with the video's buffered ranges and playhead (`buffered 90.0-100.5 126.5-150.0 (playhead 100.1s)`), so the next log shows whether the gap was there.
+
+  `twitchAdSolutions_disableInAdGapSeek=true` turns these seeks off along with the in-ad one. The 4s check and the outcome lines are in both release and testing. If a seek does not get playback going, the reload now comes ~3s later than before. Tested on the shipped helpers and both call sites in all four files (a gap, a single range ahead, no range ahead, seek turned off, a reload meanwhile, a user pause, still stalled, moving without frames, creeping while starved); mutation-checked.
+
+### Fixed
 - **vaft 68.5.89 (and vaft-testing 715.0.46) — a recovery outcome line no longer misreads a reload that kept the video element.** The outcome lines added in 68.5.87 worked out "playhead advanced Xs" whenever the video element was unchanged. A reload usually replaces it, but on Apple touch devices it is kept, so the line would have printed a meaningless figure such as `-380.0s`; and where a reload became a pause/play (picture-in-picture) or was skipped (paused by you), the line read like a reload that worked. Each line now checks whether a reload happened while it waited: if so it says `reloaded` and gives the new position instead of a difference; if not, it reads as before. Log text only. Tested on the shipped helper with a reload on the same element and on a new one; mutation-checked.
 
 ### Added

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 175;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 176;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -635,7 +635,17 @@ twitch-videoad.js text/javascript
                             if (!v) { console.log('[AD DEBUG] Early release outcome: no player video element after 3s'); return; }
                             // A reload inside the window resets the playhead, so the difference would measure the reload, not the release.
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
-                            console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + describeLatencyForLog(v));
+                            console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));
+                            // Frozen in a hole with live data loaded past it: seek there now rather than leave the viewer on a
+                            // still picture until the 4s skipped-reload check reloads. Same element only, and not after a reload.
+                            const advanced = (Number.isFinite(t0) && v === ev) ? v.currentTime - t0 : NaN;
+                            if (!DisableInAdGapSeek && advanced < 0.5) {
+                                const gap = seekPastBufferGap(v);
+                                if (gap) {
+                                    console.log('[AD DEBUG] Post-release gap seek (' + e.data.source + ') — playhead frozen at ' + gap.from.toFixed(1) + 's (readyState ' + v.readyState + '); seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's');
+                                    logRecoveryOutcome('Post-release gap seek', 3000);
+                                }
+                            }
                         }, 3000);// before the end-of-break reload, ~3 polls after the first release
                     } else if (e.data.key == 'EarlyReleaseReloadSkipped') {
                         // The worker skipped the end-of-break reload after a release. Keep that only
@@ -651,7 +661,7 @@ twitch-videoad.js text/javascript
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Skipped-reload check: the player was reloaded by something else meanwhile'); return; }
                             const v = getPlayerVideoElement();
                             const advanced = (v && v === ev && Number.isFinite(t0)) ? v.currentTime - t0 : NaN;
-                            const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p, ' + describeLatencyForLog(v) : 'no video element';
+                            const desc = v ? 'readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p, ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v) : 'no video element';
                             const fromBackup = e.data.backup ? ' (break was served from ' + e.data.backup + (e.data.backup === 'autoplay' ? ', 360p' : '') + ')' : '';
                             // The reload this replaces went through doTwitchPlayerTask, which reloads even a healthy
                             // player when it is more than 7s behind live, to reset latency. Keep that half too.
@@ -678,8 +688,37 @@ twitch-videoad.js text/javascript
                             } else if (v && v.paused && playerBufferState.userPauseIntent) {
                                 console.log('[AD DEBUG] Skipped-reload check: paused by the user, leaving it (' + desc + ')');
                             } else {
-                                console.log('[AD DEBUG] Skipped-reload check: playback did not resume (' + (Number.isFinite(advanced) ? 'advanced ' + advanced.toFixed(1) + 's in 4s, ' : '') + desc + ')' + fromBackup + ' — reloading after all');
-                                doTwitchPlayerTask(false, true, 'early');
+                                const notResumed = 'Skipped-reload check: playback did not resume (' + (Number.isFinite(advanced) ? 'advanced ' + advanced.toFixed(1) + 's in 4s, ' : '') + desc + ')' + fromBackup;
+                                // A hole in the buffer is what a reload would get past; a seek gets past it without opening a new
+                                // session. Reload only if there is no range ahead, or the seek does not get playback going.
+                                const gap = DisableInAdGapSeek ? null : seekPastBufferGap(v);
+                                if (!gap) {
+                                    console.log('[AD DEBUG] ' + notResumed + ' — reloading after all');
+                                    doTwitchPlayerTask(false, true, 'early');
+                                } else {
+                                    console.log('[AD DEBUG] ' + notResumed + ' — playhead in a buffer gap, seeking ' + gap.skipped.toFixed(1) + 's ahead to ' + gap.to.toFixed(1) + 's; reloading in 3s if still stalled');
+                                    const reloadAt1 = playerBufferState.lastReloadAt;
+                                    const f1 = isDocumentHidden() ? NaN : readFrames(v);
+                                    setTimeout(() => {
+                                        if (playerBufferState.lastReloadAt !== reloadAt1) { console.log('[AD DEBUG] Skipped-reload gap seek: the player was reloaded by something else meanwhile'); return; }
+                                        const v2 = getPlayerVideoElement();
+                                        const adv = (v2 && v2 === v) ? v2.currentTime - gap.to : NaN;
+                                        const fr = (v2 && v2 === v && Number.isFinite(f1) && !isDocumentHidden()) ? readFrames(v2) - f1 : NaN;
+                                        const desc2 = v2 ? 'readyState ' + v2.readyState + ', paused ' + v2.paused + ', ' + (v2.videoHeight || '?') + 'p, ' + describeBufferedForLog(v2) : 'no video element';
+                                        const moving = v2 && v2 === v && !v2.paused && v2.readyState >= 3 && adv >= 1;
+                                        if (moving && !(fr >= 0 && fr < 3)) {
+                                            playerBufferState.reloadSkippedAt = Date.now();
+                                            logRecoveryOutcome('Skipped-reload follow-up', 16000);
+                                            console.log('[AD DEBUG] Skipped-reload gap seek: playback resumed — playhead advanced ' + adv.toFixed(1) + 's in 3s, ' + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2);
+                                        } else if (v2 && v2.paused && playerBufferState.userPauseIntent) {
+                                            console.log('[AD DEBUG] Skipped-reload gap seek: paused by the user, leaving it (' + desc2 + ')');
+                                        } else {
+                                            // Moving without frames is the frozen decoder, which the healthy skip would pass.
+                                            console.log('[AD DEBUG] Skipped-reload gap seek: still stalled (' + (Number.isFinite(adv) ? 'advanced ' + adv.toFixed(1) + 's in 3s, ' : '') + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2 + ') — reloading after all');
+                                            if (moving) { doTwitchPlayerTask(false, true, 'early', true); } else { doTwitchPlayerTask(false, true, 'early'); }
+                                        }
+                                    }, 3000);
+                                }
                             }
                         }, 4000);
                     } else if (e.data.key == 'ReloadPlayer') {
@@ -3805,6 +3844,40 @@ twitch-videoad.js text/javascript
         }
         return 'latency: seekable ' + seek + ', player ' + own;
     }
+    // The <video> buffered ranges and the playhead, for the outcome lines: a playhead frozen at readyState < 3
+    // while the player reports seconds of buffer means a hole in the buffer, which these show directly.
+    // Main scope; returns text and never throws.
+    function describeBufferedForLog(video) {
+        try {
+            if (!video) { return 'buffered: no element'; }
+            const b = video.buffered;
+            if (!b) { return 'buffered unreadable'; }
+            const parts = [];
+            for (let i = 0; i < b.length && i < 4; i++) { parts.push(b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1)); }
+            return 'buffered ' + (parts.length ? parts.join(' ') : 'none') + (b.length > 4 ? ' (+' + (b.length - 4) + ' more)' : '') + ' (playhead ' + Number(video.currentTime).toFixed(1) + 's)';
+        } catch {
+            return 'buffered unreadable';
+        }
+    }
+    // A playhead stalled before a buffered range (readyState < 3, playing, data loaded further on) is in a
+    // hole: seen after an early release served from the 360p backup, the player's buffer growing to ~25s
+    // while the playhead sat still. Seeks to the start of the next range, as the in-ad gap seek does, and
+    // returns { from, to, skipped }, or null when there is no such range. Main scope; never throws.
+    function seekPastBufferGap(video) {
+        try {
+            if (!video || video.paused || video.ended || !((video.readyState ?? 4) < 3) || !video.buffered) { return null; }
+            const ct = video.currentTime;
+            for (let i = 0; i < video.buffered.length; i++) {
+                const start = video.buffered.start(i);
+                if (start > ct + 0.25) {
+                    const to = start + 0.05;
+                    video.currentTime = to;
+                    return { from: ct, to, skipped: to - ct };
+                }
+            }
+        } catch {}
+        return null;
+    }
     // A recovery action logs what it tried; this logs, delayMs later, whether it worked: the playhead, decoded
     // frames (only when the page was visible at both ends, as a hidden page decodes no video), readyState and
     // latency. A reload replaces the <video>, so a new element is reported as such rather than diffed.
@@ -3829,7 +3902,7 @@ twitch-videoad.js text/javascript
                         + (Number.isFinite(frames) ? ', ' + frames + ' frames' : '')
                         + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p'
                         + (playerBufferState.inAdBreak ? ', still in the ad break' : '')
-                        + ', ' + describeLatencyForLog(v));
+                        + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));
                 } catch {}
             }, delayMs);
         } catch {}
