@@ -5360,9 +5360,9 @@ function recoveryDiagnostics() {
             const v0 = mk(50);
             let cur = v0;
             const pbs = { inAdBreak: !!o.inAd, lastReloadAt: 1 };
-            const run = new Function('getPlayerVideoElement', 'isDocumentHidden', 'setTimeout', 'console', 'playerBufferState', 'describeLatencyForLog',
+            const run = new Function('getPlayerVideoElement', 'isDocumentHidden', 'setTimeout', 'console', 'playerBufferState', 'describeLatencyForLog', 'describeBufferedForLog',
                 extractFunction(file, 'logRecoveryOutcome') + '\nreturn logRecoveryOutcome;')(
-                () => cur, () => hidden, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, pbs, () => 'latency: stub');
+                () => cur, () => hidden, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, pbs, () => 'latency: stub', () => 'buffered: stub');
             run(o.label || 'Test', o.ms || 3000);
             if (o.reloaded) { pbs.lastReloadAt = 2; }
             if (o.newElement) { cur = mk(7); } else { v0.currentTime += o.advance === undefined ? 3 : o.advance; }
@@ -5375,7 +5375,7 @@ function recoveryDiagnostics() {
         check(file + ': logRecoveryOutcome reports the playhead, frames, readyState and latency after the delay', () => {
             const r = outcome({ label: 'In-ad buffer-gap seek', ms: 3000, inAd: true });
             assert.strictEqual(r.delay, 3000);
-            assert.deepStrictEqual(r.logs, ['[AD DEBUG] In-ad buffer-gap seek outcome after 3s: playhead advanced 3.0s, 180 frames, readyState 4, paused false, 1080p, still in the ad break, latency: stub']);
+            assert.deepStrictEqual(r.logs, ['[AD DEBUG] In-ad buffer-gap seek outcome after 3s: playhead advanced 3.0s, 180 frames, readyState 4, paused false, 1080p, still in the ad break, latency: stub, buffered: stub']);
             const frozen = outcome({ advance: 0, decoded: 0 });
             assert.ok(frozen.logs[0].includes('playhead advanced 0.0s, 0 frames') && !frozen.logs[0].includes('ad break'), frozen.logs[0]);
         });
@@ -5388,6 +5388,38 @@ function recoveryDiagnostics() {
             assert.ok(!outcome({ hidden0: true, hidden1: false }).logs[0].includes('frames'));
             assert.ok(!outcome({ hidden1: true }).logs[0].includes('frames'));
             assert.deepStrictEqual(outcome({ noElement: true }).logs, ['[AD DEBUG] Test outcome: no video element']);
+        });
+        const ranges = (list) => ({ length: list.length, start: (i) => list[i][0], end: (i) => list[i][1] });
+        check(file + ': describeBufferedForLog lists the ranges and the playhead, and never throws', () => {
+            const d = new Function(extractFunction(file, 'describeBufferedForLog') + '\nreturn describeBufferedForLog;')();
+            assert.strictEqual(d({ currentTime: 100.2, buffered: ranges([[90, 100.5], [126, 150.25]]) }), 'buffered 90.0-100.5 126.0-150.3 (playhead 100.2s)');
+            assert.strictEqual(d({ currentTime: 0, buffered: ranges([]) }), 'buffered none (playhead 0.0s)');
+            assert.strictEqual(d({ currentTime: 5, buffered: ranges([[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11]]) }), 'buffered 0.0-1.0 2.0-3.0 4.0-5.0 6.0-7.0 (+2 more) (playhead 5.0s)');
+            assert.strictEqual(d(null), 'buffered: no element');
+            assert.strictEqual(d({ currentTime: 1 }), 'buffered unreadable');
+            assert.strictEqual(d({ get buffered() { throw new Error('x'); } }), 'buffered unreadable');
+            assert.strictEqual(extractFunction(file, 'describeBufferedForLog'), extractFunction(VAFT[0], 'describeBufferedForLog'));
+        });
+        check(file + ': seekPastBufferGap seeks a stalled playhead to the next buffered range, and only then', () => {
+            const seek = new Function(extractFunction(file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
+            const mk = (o) => Object.assign({ currentTime: 100.2, readyState: 1, paused: false, ended: false, buffered: ranges([[90, 100.5], [126, 150]]) }, o);
+            const v = mk({});
+            const r = seek(v);
+            assert.strictEqual(v.currentTime, 126.05);
+            assert.deepStrictEqual({ from: r.from, to: r.to, skipped: r.skipped.toFixed(2) }, { from: 100.2, to: 126.05, skipped: '25.85' });
+            // A single range ahead of the playhead (the backup's data already gone) is a gap too.
+            const one = mk({ buffered: ranges([[126, 150]]) });
+            assert.ok(seek(one) && one.currentTime === 126.05);
+            for (const o of [{ readyState: 3 }, { readyState: 4 }, { paused: true }, { ended: true }, { buffered: undefined }, { buffered: ranges([[90, 100.4]]) }, { buffered: ranges([[90, 100.5], [100.4, 110]]) }, { buffered: ranges([]) }]) {
+                const w = mk(o);
+                assert.strictEqual(seek(w), null, JSON.stringify(o));
+                assert.strictEqual(w.currentTime, 100.2, 'no seek: ' + JSON.stringify(o));
+            }
+            assert.strictEqual(seek(null), null);
+            const bad = mk({});
+            Object.defineProperty(bad, 'buffered', { get() { throw new Error('x'); } });
+            assert.strictEqual(seek(bad), null);
+            assert.strictEqual(extractFunction(file, 'seekPastBufferGap'), extractFunction(VAFT[0], 'seekPastBufferGap'));
         });
         check(file + ': describeVariant reads the chosen variant off a real master, and is byte-identical in all four files', () => {
             const master = JSON.parse(read('tests/fixtures/midroll-warn-2026-12-03.json')).master;
@@ -5436,7 +5468,8 @@ function recoveryDiagnostics() {
             assert.ok(after("doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen", "logRecoveryOutcome('Post-break wedge reload', 6000);"));
             assert.ok(src.includes("doTwitchPlayerTask(true, false);\n                                            logRecoveryOutcome('Post-break wedge pause/play nudge', 3000);"));
             if (TESTING.includes(file)) { assert.ok(src.includes("doTwitchPlayerTask(false, true, 'early');\n                            logRecoveryOutcome('In-ad freeze reload', 6000);")); }
-            assert.ok(/', paused ' \+ v\.paused \+ ', ' \+ describeLatencyForLog\(v\)\);\n\s*\}, 3000\);/.test(src), 'the early-release outcome line carries the latency');
+            assert.ok(src.includes("', paused ' + v.paused + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));\n"), 'the early-release outcome line carries the latency and the buffered ranges');
+            assert.ok(src.includes("(v.videoHeight || '?') + 'p, ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v) : 'no video element';"), 'and so does the 4s check');
         });
     }
 }
@@ -5686,19 +5719,40 @@ function adLadenStallReload() {
             assert.ok(!esc.slice(hold, reload).includes('doTwitchPlayerTask'));
         });
         // The early-release outcome check, run as shipped with and without a reload in its window.
-        const runOutcome = (reloadInWindow) => {
-            const block = braceFrom(read(file), "if (e.data.key == 'EarlyAdRelease') {");
-            const v = { currentTime: 100, readyState: 4, paused: false };
+        const runOutcome = (reloadInWindow, o = {}) => {
+            const block = braceFrom(read(o.file || file), "if (e.data.key == 'EarlyAdRelease') {");
+            const v = { currentTime: 100, readyState: 4, paused: false, ended: false, buffered: { length: 0 } };
             const state = { lastReloadAt: 5 };
-            const logs = [];
+            const logs = [], outcomes = [];
             let timer = null;
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', block)(
-                { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) }, () => 'latency: stub');
+            const seekPastBufferGap = new Function(extractFunction(o.file || file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'logRecoveryOutcome', block)(
+                { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) }, () => 'latency: stub', () => 'buffered: stub',
+                seekPastBufferGap, !!o.disabled, (...a) => outcomes.push(a));
             v.currentTime = reloadInWindow ? 87 : 103;
             if (reloadInWindow) { state.lastReloadAt = 6; }
+            Object.assign(v, o.after || {});
             timer();
+            if (o.full) { return { logs: logs.join('\n'), outcomes, v }; }
             return logs.join('\n');
         };
+        const gapAfter = { currentTime: 100.1, readyState: 1, buffered: { length: 2, start: (i) => [90, 126.47][i], end: (i) => [100.5, 150][i] } };
+        // The release pair carries the same block, so run it on all four files.
+        check(file + ': a release frozen in a buffer gap is seeked past at the 3s outcome (all four files)', () => {
+            for (const ff of VAFT) {
+                const r = runOutcome(false, { file: ff, full: true, after: gapAfter });
+                assert.strictEqual(r.v.currentTime, 126.52, ff);
+                assert.ok(r.logs.includes('buffered: stub') && r.logs.includes('Post-release gap seek (main)') && r.logs.includes('seeking 26.4s ahead to 126.5s'), r.logs);
+                assert.deepStrictEqual(r.outcomes, [['Post-release gap seek', 3000]]);
+            }
+        });
+        check(file + ': no post-release seek while moving, after a reload, or with the gap seek turned off (all four files)', () => {
+            for (const ff of VAFT) for (const [reload, o0] of [[false, { after: Object.assign({}, gapAfter, { currentTime: 103 }) }], [true, { after: Object.assign({}, gapAfter, { currentTime: 87 }) }], [false, { after: gapAfter, disabled: true }], [false, { after: { currentTime: 100.1, readyState: 4 } }]]) {
+                const o = Object.assign({ file: ff }, o0);
+                const r = runOutcome(reload, Object.assign({ full: true }, o));
+                assert.ok(!r.logs.includes('gap seek') && r.outcomes.length === 0 && r.v.currentTime !== 126.52, r.logs);
+            }
+        });
         check(file + ': the early-release outcome is not reported as a playhead move when a reload intervened', () => {
             const out = runOutcome(true);
             assert.ok(out.includes('not measured'), out);
@@ -5937,22 +5991,75 @@ function earlyReleaseExperiments() {
         const check4s = (o) => {
             const block = braceFrom(read(file), "if (e.data.key == 'EarlyReleaseReloadSkipped') {");
             let frames = 1000, hidden = !!o.hidden0;
-            const v = { currentTime: 100, readyState: 4, paused: false, videoHeight: 1080, seekable: { length: 1, end: () => v.currentTime + (o.behind === undefined ? 3 : o.behind) } };
+            const v = { currentTime: 100, readyState: 4, paused: false, ended: false, videoHeight: 1080, seekable: { length: 1, end: () => v.currentTime + (o.behind === undefined ? 3 : o.behind) } };
             if (!o.noQuality) { v.getVideoPlaybackQuality = () => ({ totalVideoFrames: frames }); }
             const state = { lastReloadAt: 5, userPauseIntent: !!o.userPause, reloadSkippedAt: 0 };
             const logs = [], reloads = [];
             let timer = null, delay = 0;
+            const timers = [];
             const describeLatencyForLog = new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => null);
+            const describeBufferedForLog = new Function(extractFunction(file, 'describeBufferedForLog') + '\nreturn describeBufferedForLog;')();
+            const seekPastBufferGap = new Function(extractFunction(file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
             const followUps = [];
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', block)(
-                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a));
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', block)(
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timers.push([fn, ms]); timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a),
+                describeBufferedForLog, seekPastBufferGap, !!o.disabled);
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
             if (o.otherReload) { state.lastReloadAt = 6; }
-            timer();
-            return { logs: logs.join('\n'), reloads, delay, state, followUps };
+            timers.shift()[0]();
+            // The gap seek's re-check, when there is one.
+            const next = (after2, decoded2, otherReload2) => {
+                Object.assign(v, after2 || {});
+                frames += decoded2 === undefined ? 90 : decoded2;
+                if (otherReload2) { state.lastReloadAt = 7; }
+                const t = timers.shift();
+                t[0]();
+                return t[1];
+            };
+            return { logs: logs.join('\n'), reloads, delay, state, followUps, timers, next, v, get allLogs() { return logs.join('\n'); } };
         };
+        const gapped = { currentTime: 100.1, readyState: 1, buffered: { length: 2, start: (i) => [90, 126.47][i], end: (i) => [100.5, 150][i] } };
+        check(file + ': a stalled player in a buffer gap is seeked past instead of reloaded, and kept if it plays', () => {
+            const r = check4s({ after: gapped, decoded: 0 });
+            assert.deepStrictEqual(r.reloads, []);
+            assert.strictEqual(r.v.currentTime, 126.52);
+            assert.ok(r.logs.includes('buffer gap, seeking 26.4s ahead to 126.5s') && r.logs.includes('buffered 90.0-100.5 126.5-150.0 (playhead 100.1s)'), r.logs);
+            assert.strictEqual(r.next({ currentTime: 129.52, readyState: 4 }), 3000);
+            assert.deepStrictEqual(r.reloads, []);
+            assert.ok(r.state.reloadSkippedAt > 0 && r.allLogs.includes('gap seek: playback resumed — playhead advanced 3.0s in 3s, 90 frames'), r.allLogs);
+            assert.deepStrictEqual(r.followUps, [['Skipped-reload follow-up', 16000]]);
+        });
+        check(file + ': after the gap seek, still stalled reloads; moving without frames forces the reload', () => {
+            const a = check4s({ after: gapped, decoded: 0 });
+            a.next({ currentTime: 126.52, readyState: 1 }, 0);
+            assert.deepStrictEqual(a.reloads, [[false, true, 'early']]);
+            assert.ok(a.allLogs.includes('still stalled') && a.state.reloadSkippedAt === 0, a.allLogs);
+            const b = check4s({ after: gapped, decoded: 0 });
+            b.next({ currentTime: 129.52, readyState: 4 }, 0);
+            assert.deepStrictEqual(b.reloads, [[false, true, 'early', true]]);
+            // The playhead creeping while still starved is not playback, frames or not.
+            const e2 = check4s({ after: gapped, decoded: 0 });
+            e2.next({ currentTime: 129.52, readyState: 2 }, 90);
+            assert.deepStrictEqual(e2.reloads, [[false, true, 'early']]);
+            assert.strictEqual(e2.state.reloadSkippedAt, 0);
+            const c = check4s({ after: gapped, decoded: 0 });
+            c.next({}, 0, true);
+            assert.deepStrictEqual(c.reloads, [], 'something else reloaded meanwhile');
+            const d = check4s({ after: gapped, decoded: 0 });
+            d.state.userPauseIntent = true;
+            d.next({ paused: true }, 0);
+            assert.deepStrictEqual(d.reloads, [], 'a user pause during the re-check is left alone');
+        });
+        check(file + ': with no range ahead, or the gap seek turned off, a stalled player reloads at once as before', () => {
+            for (const o of [{ after: Object.assign({}, gapped, { buffered: { length: 1, start: () => 90, end: () => 100.5 } }) }, { after: gapped, disabled: true }]) {
+                const r = check4s(o);
+                assert.deepStrictEqual(r.reloads, [[false, true, 'early']]);
+                assert.strictEqual(r.timers.length, 0);
+                assert.strictEqual(r.v.currentTime, 100.1);
+            }
+        });
         check(file + ': playback moving 4s later keeps the skip, and logs the height', () => {
             const r = check4s({ after: { currentTime: 104 } });
             assert.strictEqual(r.delay, 4000);
