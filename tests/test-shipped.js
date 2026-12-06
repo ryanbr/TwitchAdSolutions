@@ -5814,6 +5814,24 @@ function breakDiagnostics() {
             assert.ok(src.includes("') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));"), 'the also-has-ads line is timed');
         });
     }
+    // The end-of-break reload's reason names the codec restore on HEVC/AV1 (68.5.101): it used to say
+    // autoplay's 360p was being restored on a break whose picture early release had already returned to
+    // 1080p. Run the shipped expression for each case.
+    for (const file of VAFT) {
+        check(file + ': the end-of-break reload reason names the codec restore when the master was swapped', () => {
+            const src = read(file);
+            const at = src.indexOf('const reason = wasUsingModifiedM3U8 ?');
+            assert.ok(at > 0, 'reason expression missing');
+            const expr = src.slice(at + 'const reason = '.length, src.indexOf(';\n', at));
+            const reason = (swapped, type) => new Function('wasUsingModifiedM3U8', 'isAutoplay', 'streamInfo', 'return ' + expr + ';')(swapped, type === 'autoplay', { LastCommittedBackupPlayerType: type });
+            assert.strictEqual(reason(true, 'autoplay'), 'autoplay — restoring the original master (the player was moved to AVC for this break)');
+            assert.strictEqual(reason(true, 'embed'), 'embed — restoring the original master (the player was moved to AVC for this break)');
+            assert.strictEqual(reason(false, 'autoplay'), 'autoplay (360p) — restoring Source quality');
+            assert.strictEqual(reason(false, 'embed'), 'embed — flushing MediaSource to prevent A/V desync accumulation');
+            const branch = src.lastIndexOf('if (!hadStrippedSegments) {', at);
+            assert.ok(branch > 0 && src.indexOf('const wasUsingModifiedM3U8 = streamInfo.IsUsingModifiedM3U8;', branch) < at, 'wasUsingModifiedM3U8 is in scope');
+        });
+    }
 }
 
 // All backup types ad-laden. A field log (page opened mid-break, 2026-12-04) ran 22 full backup
