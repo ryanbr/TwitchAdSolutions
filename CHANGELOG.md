@@ -1,6 +1,14 @@
 ## Unreleased
 
 ### Added
+- **vaft 68.5.88 (and vaft-testing 715.0.45) — three more diagnostics in the log.** Log-only; nothing behaves differently.
+  - **A second look after a skipped reload.** The 4s check is one moment, and a freeze can start after it (the 2026-12-06 lockup did). When the skip is kept, vaft now logs `Skipped-reload follow-up outcome after 16s: playhead advanced …s, N frames, readyState …, 936p, latency …`, about 20s after the break. Every recovery outcome line now includes the video height as well.
+  - **Which quality a backup served.** Only the 360p fallback said its quality before. The `Blocking ads (embed) — backup found …` line now ends with `, variant 1920x1080 60fps avc1.64002A`, and adds `(playing 1920x1080)` when the backup's variant differs from the one that was playing.
+  - **A summary of each break.** `Finished blocking ads …` now ends with `; served from embed, 3 backup type(s) had ads, 4 fresh token(s)`: which backup carried the break, how many types had ads, and how many new viewer sessions finding it cost (each fresh token is one, and Twitch can give a new session its own ad).
+
+  Tested on the shipped variant reader against a real captured master, the variant note, the summary and the follow-up; mutation-checked, including removing the new helper from the worker's function list.
+
+### Added
 - **vaft 68.5.87 (and vaft-testing 715.0.44) — the log now says how far behind live the player is, and whether each recovery worked.** Log-only; nothing behaves differently.
   - **Latency from two sources.** vaft's latency checks (the 4s check after a skipped reload, and the check that skips a reload for a healthy player) measure how far behind live the player is from the video element's seekable range. In four field breaks on 2026-12-06 that measurement was unavailable every time, so the 7s-behind-live reload added in 68.5.84 could not have fired. The early-release outcome line and the 4s check line now end with `latency: seekable <figure or why not>, player <Twitch's own figure>, buffer <seconds>`, so the next logs show whether the player's own figure is usable instead.
   - **Recovery outcomes.** The in-ad buffer-gap seek, the post-break wedge pause/play nudge and the wedge reload (and, in the testing script, the in-ad freeze reload) used to log what they tried and never whether it helped. Each now logs `<action> outcome after Ns: playhead advanced …s, N frames, readyState …, paused …, latency …` a few seconds later, or `new element` after a reload.

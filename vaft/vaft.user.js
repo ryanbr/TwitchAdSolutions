@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.87
+// @version      68.5.88
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 173;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 174;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -232,6 +232,7 @@
             EarlyReleasedSources: new Set(),// EarlyAdRelease: playlists ('main' or a backup type) released this break; a released one stays released
             EarlyReleaseCarryOver: false,// EarlyAdRelease: the main playlist was released this break, so keep releasing it after the break until Twitch drops the held block itself
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
+            BreakTokenFetches: 0,// fresh backup access tokens fetched this break, each a new viewer session (the end-of-break summary)
             LoggedBackupAdsByType: null,// lazy-init to Set on first "backup has ads" log
             CycleRescuedThisBreak: false,
             LoggedCodecMismatchThisBreak: false,// once-per-break dedup for the cross-family backup-selection warning
@@ -495,6 +496,7 @@
                     ${videoCodecFamily.toString()}
                     ${absolutizePlaylistUris.toString()}
                     ${getStreamUrlForResolution.toString()}
+                    ${describeVariant.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
@@ -717,6 +719,7 @@
                                 doTwitchPlayerTask(false, true, 'early');
                             } else if (resumed) {
                                 playerBufferState.reloadSkippedAt = Date.now();
+                                logRecoveryOutcome('Skipped-reload follow-up', 16000);// ~20s after the break: did the kept skip stay good
                                 console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + (Number.isFinite(frames) ? frames + ' frames, ' : '') + desc + (Number.isFinite(behindLive) ? ', ' + behindLive.toFixed(1) + 's behind live' : '') + fromBackup);
                             } else if (v && v.paused && playerBufferState.userPauseIntent) {
                                 console.log('[AD DEBUG] Skipped-reload check: paused by the user, leaving it (' + desc + ')');
@@ -2004,6 +2007,21 @@
         console.log('[AD DEBUG] Backup playlist had ' + rewritten + ' relative URI(s) — resolved against the backup\'s own base, which the player would otherwise have resolved against the primary request');
         return lines.join('\n');
     }
+    // The chosen backup variant as RESOLUTION, frame rate and video codec, read from its #EXT-X-STREAM-INF
+    // line, for the log: only the 360p autoplay fallback said its quality before. '' when the URL is not in the
+    // master. Serialized into the worker blob.
+    function describeVariant(encodingsM3u8, variantUrl) {
+        if (typeof encodingsM3u8 !== 'string' || typeof variantUrl !== 'string') { return ''; }
+        const target = variantUrl.trim();
+        const lines = encodingsM3u8.split(/\r?\n/);
+        for (let i = 1; i < lines.length; i++) {
+            if (lines[i].trim() !== target || !lines[i - 1].startsWith('#EXT-X-STREAM-INF')) { continue; }
+            const a = parseAttributes(lines[i - 1]);
+            const fps = parseFloat(a['FRAME-RATE']);
+            return (a.RESOLUTION || '?') + (Number.isFinite(fps) ? ' ' + Math.round(fps) + 'fps' : '') + (a.CODECS ? ' ' + String(a.CODECS).split(',')[0] : '');
+        }
+        return '';
+    }
     function getStreamUrlForResolution(encodingsM3u8, resolutionInfo, streamInfo) {
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
@@ -2216,6 +2234,7 @@
                 streamInfo.HasConfirmedAdAttrs = textStr.includes('X-TV-TWITCH-AD-AD-SESSION-ID') || textStr.includes('X-TV-TWITCH-AD-RADS-TOKEN');
                 streamInfo.CycleRescuedThisBreak = false;
                 streamInfo.LastCommittedBackupPlayerType = null;
+                streamInfo.BreakTokenFetches = 0;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleasedSources.clear();
@@ -2466,6 +2485,7 @@
                 return textStr;
             }
             const backupSearchStart = Date.now();
+            const backupVariantByType = {};// diag: the variant each backup type offered this search, for the commit log
             let backupColdTokenFetches = 0;// diag: cold-cache token round-trips this backup search (0 = warm — encodings cache hit)
             let backupPlayerType = null;
             let backupM3u8 = null;
@@ -2639,6 +2659,7 @@
                     if (!encodingsM3u8) {
                         isFreshM3u8 = true;
                         backupColdTokenFetches++;
+                        streamInfo.BreakTokenFetches++;
                         try {
                             const accessTokenResponse = await getAccessToken(streamInfo.ChannelName, realPlayerType);
                             if (accessTokenResponse.status === 200) {
@@ -2703,6 +2724,7 @@
                     if (encodingsM3u8) {
                         try {
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo);
+                            backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);
                             const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
@@ -2821,7 +2843,9 @@
                             console.log('[AD DEBUG] Backup (' + backupPlayerType + ') carried ads — not pinning it for the next break');
                         }
                     }
-                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}`);
+                    const backupVariant = backupVariantByType[backupPlayerType] || '';
+                    const variantNote = backupVariant ? ', variant ' + backupVariant + (currentResolution && currentResolution.Resolution && backupVariant.split(' ')[0] !== currentResolution.Resolution ? ' (playing ' + currentResolution.Resolution + ')' : '') : '';
+                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${variantNote}`);
                     if (streamInfo.EscapeHatchFired) {
                         const qualityTier = backupPlayerType === 'autoplay' ? '360p' : 'Source';
                         console.log('[AD DEBUG] Post-escape backup: ' + backupPlayerType + ' (' + qualityTier + ') — recovered from sticky-path freeze');
@@ -3019,7 +3043,12 @@
                             : (-sinceLiveSec).toFixed(1) + 's after break end')
                         + ' (' + streamInfo.AdPollsAfterLiveResume + ' ad-marked polls after it)';
                 }
-                console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote);
+                // Which backup carried the break and what finding it cost, so the summary does not have to be pieced
+                // together from the search lines above it. Read before the teardown clears LoggedBackupAdsByType.
+                const breakSummary = '; ' + (streamInfo.LastCommittedBackupPlayerType ? 'served from ' + streamInfo.LastCommittedBackupPlayerType : 'no backup committed')
+                    + ', ' + (streamInfo.LoggedBackupAdsByType ? streamInfo.LoggedBackupAdsByType.size : 0) + ' backup type(s) had ads, '
+                    + streamInfo.BreakTokenFetches + ' fresh token(s)';
+                console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote + breakSummary);
                 if (streamInfo.TotalAllStrippedPolls > 0) {
                     const reloadInfo = streamInfo.EarlyReloadAtPoll ? ', early reload at poll ' + streamInfo.EarlyReloadAtPoll : '';
                     const wallClockFreeze = streamInfo.FreezeStartedAt ? ((Date.now() - streamInfo.FreezeStartedAt) / 1000).toFixed(1) + 's wall-clock' : 'unknown';
@@ -4001,7 +4030,7 @@
                     console.log('[AD DEBUG] ' + label + ' outcome after ' + (delayMs / 1000) + 's: '
                         + (same ? 'playhead advanced ' + (v.currentTime - t0).toFixed(1) + 's' : 'new element, now ' + v.currentTime.toFixed(1) + 's')
                         + (Number.isFinite(frames) ? ', ' + frames + ' frames' : '')
-                        + ', readyState ' + v.readyState + ', paused ' + v.paused
+                        + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + (v.videoHeight || '?') + 'p'
                         + (playerBufferState.inAdBreak ? ', still in the ad break' : '')
                         + ', ' + describeLatencyForLog(v));
                 } catch {}

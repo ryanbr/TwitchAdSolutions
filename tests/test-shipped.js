@@ -5356,7 +5356,7 @@ function recoveryDiagnostics() {
             let timer = null, delay = 0, hidden = !!o.hidden0;
             const logs = [];
             let frames = 100;
-            const mk = (t) => ({ currentTime: t, readyState: 4, paused: false, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
+            const mk = (t) => ({ currentTime: t, readyState: 4, paused: false, videoHeight: 1080, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
             const v0 = mk(50);
             let cur = v0;
             const run = new Function('getPlayerVideoElement', 'isDocumentHidden', 'setTimeout', 'console', 'playerBufferState', 'describeLatencyForLog',
@@ -5373,7 +5373,7 @@ function recoveryDiagnostics() {
         check(file + ': logRecoveryOutcome reports the playhead, frames, readyState and latency after the delay', () => {
             const r = outcome({ label: 'In-ad buffer-gap seek', ms: 3000, inAd: true });
             assert.strictEqual(r.delay, 3000);
-            assert.deepStrictEqual(r.logs, ['[AD DEBUG] In-ad buffer-gap seek outcome after 3s: playhead advanced 3.0s, 180 frames, readyState 4, paused false, still in the ad break, latency: stub']);
+            assert.deepStrictEqual(r.logs, ['[AD DEBUG] In-ad buffer-gap seek outcome after 3s: playhead advanced 3.0s, 180 frames, readyState 4, paused false, 1080p, still in the ad break, latency: stub']);
             const frozen = outcome({ advance: 0, decoded: 0 });
             assert.ok(frozen.logs[0].includes('playhead advanced 0.0s, 0 frames') && !frozen.logs[0].includes('ad break'), frozen.logs[0]);
         });
@@ -5382,6 +5382,46 @@ function recoveryDiagnostics() {
             assert.ok(!outcome({ hidden0: true, hidden1: false }).logs[0].includes('frames'));
             assert.ok(!outcome({ hidden1: true }).logs[0].includes('frames'));
             assert.deepStrictEqual(outcome({ noElement: true }).logs, ['[AD DEBUG] Test outcome: no video element']);
+        });
+        check(file + ': describeVariant reads the chosen variant off a real master, and is byte-identical in all four files', () => {
+            const master = JSON.parse(read('tests/fixtures/midroll-warn-2026-12-03.json')).master;
+            const dv = new Function(extractFunction(file, 'parseAttributes') + '\n' + extractFunction(file, 'describeVariant') + '\nreturn describeVariant;')();
+            assert.strictEqual(dv(master, 'https://aps21.playlist.ttvnw.net/v1/playlist/Raba00e4d.m3u8'), '1920x1080 60fps avc1.64002A');
+            assert.strictEqual(dv(master, 'https://aps21.playlist.ttvnw.net/v1/playlist/R8de73000.m3u8 '), '852x480 30fps avc1.4D401F');
+            assert.strictEqual(dv(master.replace(/\n/g, '\r\n'), 'https://aps21.playlist.ttvnw.net/v1/playlist/R792e8c39.m3u8'), '640x360 30fps avc1.4D401F');
+            assert.strictEqual(dv(master, 'https://example.com/none.m3u8'), '');
+            assert.strictEqual(dv(null, 'x'), '');
+            assert.strictEqual(dv(master, undefined), '');
+            assert.strictEqual(extractFunction(file, 'describeVariant'), extractFunction(VAFT[0], 'describeVariant'));
+            assert.ok(read(file).includes('${describeVariant.toString()}'), 'serialized into the worker blob');
+        });
+        check(file + ': the commit line notes the variant, and the playing resolution only when it differs', () => {
+            const src = read(file);
+            const a = src.indexOf("const variantNote = ");
+            const note = src.slice(a, src.indexOf('\n', a));
+            const run = (variant, playing) => new Function('backupVariant', 'currentResolution', note + '\nreturn variantNote;')(variant, playing);
+            assert.strictEqual(run('1280x720 60fps avc1.4D401F', { Resolution: '1920x1080' }), ', variant 1280x720 60fps avc1.4D401F (playing 1920x1080)');
+            assert.strictEqual(run('1920x1080 60fps avc1.64002A', { Resolution: '1920x1080' }), ', variant 1920x1080 60fps avc1.64002A');
+            assert.strictEqual(run('', { Resolution: '1920x1080' }), '');
+            assert.strictEqual(run('852x480 30fps avc1.4D401F', undefined), ', variant 852x480 30fps avc1.4D401F');
+            assert.ok(src.includes("backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);"));
+            assert.ok(src.includes(" : ' (warm cache)'}${variantNote}`);"));
+        });
+        check(file + ': the break summary names the backup, the ad-laden types and the fresh tokens, read before the teardown clears them', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const a = fn.indexOf("const breakSummary = ");
+            const b = fn.indexOf(";\n", a);
+            const run = (si) => new Function('streamInfo', fn.slice(a, b + 1) + '\nreturn breakSummary;')(si);
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: 'embed', LoggedBackupAdsByType: new Set(['site', 'popout', 'mobile_web']), BreakTokenFetches: 4 }),
+                '; served from embed, 3 backup type(s) had ads, 4 fresh token(s)');
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: null, LoggedBackupAdsByType: null, BreakTokenFetches: 0 }),
+                '; no backup committed, 0 backup type(s) had ads, 0 fresh token(s)');
+            const fin = fn.indexOf("+ tailNote + breakSummary");
+            assert.ok(a > 0 && fin > a, 'summary built before the Finished line uses it');
+            assert.ok(fn.indexOf('streamInfo.LoggedBackupAdsByType.clear();', fin) > fin, 'and before the teardown clears the ad-laden set');
+            assert.ok(fn.includes('backupColdTokenFetches++;\n') && /backupColdTokenFetches\+\+;\n\s*streamInfo\.BreakTokenFetches\+\+;/.test(fn), 'counted beside the per-search counter');
+            assert.ok(fn.includes('streamInfo.LastCommittedBackupPlayerType = null;\n                streamInfo.BreakTokenFetches = 0;'), 'reset at break start');
+            assert.ok(/BreakTokenFetches: 0,/.test(extractFunction(file, 'createStreamInfo')), 'declared in createStreamInfo');
         });
         check(file + ': the gap seek and both wedge actions log their outcome' + (TESTING.includes(file) ? ', and so does the in-ad freeze reload' : ''), () => {
             const src = read(file);
@@ -5897,14 +5937,15 @@ function earlyReleaseExperiments() {
             const logs = [], reloads = [];
             let timer = null, delay = 0;
             const describeLatencyForLog = new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => null);
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', block)(
-                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog);
+            const followUps = [];
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', block)(
+                { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => v, state, (fn, ms) => { timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a));
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
             if (o.otherReload) { state.lastReloadAt = 6; }
             timer();
-            return { logs: logs.join('\n'), reloads, delay, state };
+            return { logs: logs.join('\n'), reloads, delay, state, followUps };
         };
         check(file + ': playback moving 4s later keeps the skip, and logs the height', () => {
             const r = check4s({ after: { currentTime: 104 } });
@@ -5933,6 +5974,8 @@ function earlyReleaseExperiments() {
             }
             const ok = check4s({ after: { currentTime: 104 }, decoded: 5 });
             assert.deepStrictEqual(ok.reloads, []);
+            assert.deepStrictEqual(ok.followUps, [['Skipped-reload follow-up', 16000]], 'a kept skip is checked again ~20s after the break');
+            assert.deepStrictEqual(check4s({ after: { currentTime: 104 }, decoded: 0 }).followUps, [], 'a frozen player reloads instead');
             assert.ok(ok.logs.includes('5 frames') && ok.state.reloadSkippedAt > 0, ok.logs);
         });
         check(file + ': frames are not judged when hidden at either end, or without the quality API', () => {
