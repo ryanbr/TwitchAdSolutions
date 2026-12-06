@@ -1,5 +1,9 @@
 name: Validate JS
 
+# Read-only token: this job only checks out and runs node (ported from rrro0orrr/TwitchAdSolutions 4ff682e).
+permissions:
+  contents: read
+
 on:
   push:
     paths:
