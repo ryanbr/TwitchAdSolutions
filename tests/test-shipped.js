@@ -5524,6 +5524,22 @@ function breakDiagnostics() {
             assert.ok(/backupM3u8 = fallbackM3u8;\n\s*backupCommitReason = 'fallback type ' \+ FallbackPlayerType;\n\s*backupCommitHasAds = fallbackHasAds;/.test(fn));
             assert.ok(/fallbackM3u8 = m3u8Text;\n\s*fallbackHasAds = backupHasAds;/.test(fn));
             assert.strictEqual(fn.split('hasAdTags(m3u8Text)').length - 1, 1, 'computed once, as backupHasAds');
+            // A held poll tries only the held type; unless that is the fallback type it commits through the first
+            // branch, which must call it the last resort (the hold logs itself), not "no fallback fetched".
+            assert.ok(fn.includes("backupCommitReason = backupHasAds ? (holdingLastResort ? 'last resort' : 'last type tried, no fallback fetched') : 'clean';"));
+            // processM3U8 has no harness, so a local used outside its block would be a ReferenceError mid-break
+            // (the v68.5.34 failure). Each new local's uses must sit inside the block that declares it.
+            for (const decl of ['const backupHasAds', 'let backupCommitReason', 'let backupCommitHasAds', 'let fallbackHasAds', 'const mainReleasedBefore']) {
+                const name = decl.split(' ')[1];
+                const d = fn.indexOf(decl);
+                assert.ok(d > 0 && fn.indexOf(decl, d + 1) === -1, decl);
+                let depth = 0, end = -1;
+                for (let i = d; i < fn.length; i++) { if (fn[i] === '{') { depth++; } else if (fn[i] === '}') { if (depth === 0) { end = i; break; } depth--; } }
+                const re = new RegExp('\\b' + name + '\\b', 'g');
+                let m, uses = 0;
+                while ((m = re.exec(fn))) { uses++; assert.ok(m.index >= d && m.index < end, name + ' used outside its block'); }
+                assert.ok(uses >= 2, name + ' is used');
+            }
             assert.ok(fn.includes("streamInfo.LastCommittedBackupPlayerType = backupPlayerType;\n                noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds);"));
             assert.ok(fn.includes("streamInfo.BreakTokenFetches = 0;\n                streamInfo.BreakCommitNotes.clear();\n                streamInfo.LastServedBackupM3u8 = null;"), 'reset at break start');
             const cs = extractFunction(file, 'createStreamInfo');

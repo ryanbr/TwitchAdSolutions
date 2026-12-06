@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.92 (and vaft-testing 715.0.49) — the new "serving a backup with its ads" line no longer mislabels the 20s hold.** While every backup type has ads, vaft holds one backup for 20s and checks only that one. Unless the held type is `site`, that check took a path 68.5.91 described as `last type tried, no fallback fetched`, so a held break would have printed that once instead of nothing (the hold already has its own line). It is now treated as the hold. Log text only. Also added a test that every new variable in the backup search is used only where it exists, since a mistake there would stop the stream mid-break rather than fail a test.
+
 ### Added
 - **vaft 68.5.91 (and vaft-testing 715.0.48) — three more diagnostics in the log.** Log-only; nothing behaves differently.
   - **Why a backup with ads was served.** A break on 2026-12-06 ended `served from embed` right after `Backup stream (embed) also has ads`, with nothing in between to say why. vaft can take a backup that has ads through more than one path, and only the last-resort path logged. Now `Serving the embed backup with its ads (<reason>)` names the reason once per break: `last type tried, no fallback fetched`, `minimal requests after a reload`, the fallback type, or (testing) `the last 3+ breaks stripped nothing`. When a type that had ads is served clean later in the break, `Backup (embed) clean again 18.2s into the break — its ad ended`.
