@@ -1,6 +1,22 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.93 (and vaft-testing 715.0.50) — a picture frozen on the 360p backup now gets a nudge instead of waiting out the break.** The 68.5.91 diagnostics settled what the 360p freeze is. On 2026-12-06 a break that ended on the 360p autoplay backup (`aspen`) showed:
+  - the switch back to the main stream lining up exactly (`sequence: main starts at 14853, the backup would have gone on at 14853`), so there is no jump in the timeline;
+  - one continuous buffered range with the playhead inside it and ~23s loaded ahead (`buffered 352.0-403.2 (playhead 380.4s)`), so there is no hole either. The video was there and the decoder had stopped on it;
+  - the picture frozen for 18.3s of the 24.2s break, not just after it.
+
+  68.5.90's gap seek therefore correctly did nothing, and release had no recovery for a freeze during a break. Now, when the playhead is frozen inside buffered video with at least 4s loaded ahead, vaft seeks 2s forward within it, which makes the browser restart decoding:
+  - **during the break**, after 3 frozen checks (`In-ad decoder nudge — … [1/2]`), at most twice a break, and not while every backup has ads (those blanked segments have no picture by design);
+  - **at the 3s release check** (`Post-release decoder nudge (main) — …`);
+  - **at the 4s check before reloading** (`… decoder stuck on buffered data, seeking 2.0s ahead …; reloading in 3s if still stalled`), reloading as before if it does not help.
+
+  Each logs its outcome 3s later. `twitchAdSolutions_disableInAdGapSeek=true` turns these off with the other seeks. Unproven on Twitch's player; the reload remains the fallback.
+- **The "clean again" line no longer claims the ad ended.** In the same log each backup type went from ads to `clean again` within 2-6s, far too soon for a 15s ad to have finished; all that is known is that one poll of it carried no ad markers. It now reads `Backup (popout) clean again 2.4s into the break (no ad markers on this poll)`.
+
+  Tested on the shipped helper, the in-ad block run over monitor ticks, and the 3s and 4s checks in all four files; mutation-checked.
+
+### Fixed
 - **vaft 68.5.92 (and vaft-testing 715.0.49) — the new "serving a backup with its ads" line no longer mislabels the 20s hold.** While every backup type has ads, vaft holds one backup for 20s and checks only that one. Unless the held type is `site`, that check took a path 68.5.91 described as `last type tried, no fallback fetched`, so a held break would have printed that once instead of nothing (the hold already has its own line). It is now treated as the hold. Log text only. Also added a test that every new variable in the backup search is used only where it exists, since a mistake there would stop the stream mid-break rather than fail a test.
 
 ### Added
