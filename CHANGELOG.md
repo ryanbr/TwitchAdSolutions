@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.87 (and vaft-testing 715.0.44) — the log now says how far behind live the player is, and whether each recovery worked.** Log-only; nothing behaves differently.
+  - **Latency from two sources.** vaft's latency checks (the 4s check after a skipped reload, and the check that skips a reload for a healthy player) measure how far behind live the player is from the video element's seekable range. In four field breaks on 2026-12-06 that measurement was unavailable every time, so the 7s-behind-live reload added in 68.5.84 could not have fired. The early-release outcome line and the 4s check line now end with `latency: seekable <figure or why not>, player <Twitch's own figure>, buffer <seconds>`, so the next logs show whether the player's own figure is usable instead.
+  - **Recovery outcomes.** The in-ad buffer-gap seek, the post-break wedge pause/play nudge and the wedge reload (and, in the testing script, the in-ad freeze reload) used to log what they tried and never whether it helped. Each now logs `<action> outcome after Ns: playhead advanced …s, N frames, readyState …, paused …, latency …` a few seconds later, or `new element` after a reload.
+
+  Tested on the shipped helpers (every seekable failure mode, the player figures, frames skipped on a hidden page, a reload's new element) and on each call site; mutation-checked.
+
 ### Fixed
 - **vaft 68.5.86 (and vaft-testing 715.0.43) — the "Blocking ads" banner no longer goes missing during a break.** The banner in the top left only shows while vaft believes the player is on a live stream. It re-read that every 1-3s from Twitch's player, and a moment where the player could not be read (during a reload, before the player has finished loading, or a lookup error) counted as "not live", which hid the banner until the next good read, or for the rest of the break if the reads kept failing. Reported 2026-12-06: the banner did not always show. An unreadable player now leaves the last answer in place; a player that actually reports a replay or clip still hides it. If the banner is hidden for that reason during a break, the log now says so once, with the content type the player reported. Tested on the shipped live check (no player, no content type, a replay, back to live) and the shipped banner function; mutation-checked.
 
