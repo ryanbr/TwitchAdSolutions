@@ -812,6 +812,15 @@ console.log('--- capture fixture run selection (shipped) ---');
             new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win2, { log: (m) => logs2.push(m) });
             assert.strictEqual(win2.tasCaptureFixture().polls, 6);
             assert.strictEqual(logs2.length, 0);
+            // A run that opens on the previous channel's leftover poll names the break's variant.
+            const cap3 = seq(0, 6, 2, 4).map((c, k) => Object.assign({}, c, { variantUrl: k === 0 ? 'https://old.example/v.m3u8' : 'https://new.example/v.m3u8' }));
+            const win3 = { __tasCapture: cap3 };
+            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win3, { log: () => {} });
+            assert.strictEqual(win3.tasCaptureFixture().variantUrl, 'https://new.example/v.m3u8');
+            // With no ad-laden poll, the first named variant still comes back.
+            const win4 = { __tasCapture: cap3.map((c) => Object.assign({}, c, { rawHasAds: false })) };
+            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win4, { log: () => {} });
+            assert.strictEqual(win4.tasCaptureFixture().variantUrl, 'https://old.example/v.m3u8');
         });
     }
     check('capture run selection: byte-identical in all four vaft files', () => {
@@ -7991,8 +8000,9 @@ function realTwoAdPod() {
 
     check('2adpod: TWITCH-LIVE-SEQUENCE leaves the header during the hold and trails by 2 after', () => {
         const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
-        // complete30 and rotation (one ad each) trail by 1 afterwards. Whether the lag equals the
-        // ad count is a hypothesis from four captures, not a rule -- nothing reads this field.
+        // complete30 and rotation (one ad each) trail by 1 afterwards. The lag grows by each pod's
+        // ad count and carries across breaks in a session (a 2026-12-06 capture went 1 -> 2 on a
+        // one-ad pod after an earlier break), so 2 here is this break alone -- nothing reads this field.
         const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
         assert.ok(polls.slice(0, lastAd + 1).some((t) => headerLiveSeq(t) === null));
         const after = polls[lastAd + 1];

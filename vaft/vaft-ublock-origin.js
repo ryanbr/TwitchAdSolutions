@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 191;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 192;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -5424,7 +5424,9 @@ twitch-videoad.js text/javascript
             // served while an unblockable ad ran.
             trigger: withAds.length > 0 ? 'ssai' : 'csai',
             signifiers: [...new Set(cap.flatMap((c) => c.signifiers || []))],
-            variantUrl: (cap.find((c) => c.variantUrl) || {}).variantUrl || '',
+            // The break's own variant: a run can open on a leftover poll from the previous channel's
+            // playlist (under 10s before a channel switch), so the first poll may name the wrong one.
+            variantUrl: (cap.find((c) => c.rawHasAds && c.variantUrl) || cap.find((c) => c.variantUrl) || {}).variantUrl || '',
             // No `master` field: the master/encodings playlist is not captured, so a fixture
             // built here cannot exercise getStreamUrlForResolution, the codec tiering or the
             // VIDEO-name matching. Those still have no real-world input. See DEBUG.md.
