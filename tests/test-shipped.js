@@ -5652,9 +5652,9 @@ function breakDiagnostics() {
         check(file + ': the in-break stall time counts frozen ticks, not paused or moving ones, and is logged at break end', () => {
             let now = 1000000;
             const logs = [];
-            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0 };
-            const env = new Function('Date', 'console', 'playerBufferState', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
-                { now: () => now }, { log: (m) => logs.push(m) }, pbs);
+            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
+                { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => 'buffered: stub');
             const v = { currentTime: 10, paused: false };
             const pm = { player: { getHTMLVideoElement: () => v } };
             env.logAdBreakStall(false);
@@ -5669,15 +5669,71 @@ function breakDiagnostics() {
             now += 2000; env.trackAdBreakStall(pm);// re-baseline, not counted
             now += 3000; env.trackAdBreakStall(pm);// frozen: +3s
             now += 1000; env.logAdBreakStall(false);
-            assert.deepStrictEqual(logs, ['[AD DEBUG] Ad break playback: playhead stalled 7.0s of 16.0s (paused time not counted; sampled every 1-3s)']);
+            const total = logs.filter((l) => l.includes('Ad break playback'));
+            assert.deepStrictEqual(total, ['[AD DEBUG] Ad break playback: playhead stalled 7.0s of 16.0s (paused time not counted; sampled every 1-3s)']);
             env.logAdBreakStall(false);
-            assert.strictEqual(logs.length, 1, 'once per break');
+            assert.strictEqual(logs.filter((l) => l.includes('Ad break playback')).length, 1, 'once per break');
             env.trackAdBreakStall({ player: { getHTMLVideoElement: () => { throw new Error('x'); } } });
             for (const n of ['trackAdBreakStall', 'logAdBreakStall']) { assert.strictEqual(extractFunction(file, n), extractFunction(VAFT[0], n)); }
             const src = read(file);
             assert.ok(src.includes("if (e.data.hasAds !== !!playerBufferState.inAdBreak) {\n                            logAdBreakStall(!!e.data.hasAds);"), 'called on both break edges');
-            assert.ok(src.includes("        if (playerBufferState.inAdBreak) { trackAdBreakStall(playerForMonitoringBuffering); }\n"), 'sampled on each monitor tick in a break');
+            assert.ok(src.includes("        if (playerBufferState.inAdBreak || (playerBufferState.adBreakEndedAt && Date.now() - playerBufferState.adBreakEndedAt < 15000)) { trackAdBreakStall(playerForMonitoringBuffering); }\n"), 'sampled on each monitor tick in a break and for 15s after');
             assert.ok(/\n        adStallMs: 0,/.test(src) && /\n        adBreakSeenAt: 0,/.test(src), 'declared in playerBufferState');
+        });
+        check(file + ': freeze starts and ends, and picture-height changes, are logged with when they happened, also just after the break', () => {
+            let now = 1000000;
+            const logs = [];
+            const pbs = { adStallMs: 0, adStallLastT: -1, adStallLastAt: 0, adBreakSeenAt: 0, adBreakEndedAt: 0, adStallSince: 0, adStallOnsetLogged: false, adStallEdges: 0, adBreakHeight: 0, adHeightChanges: 0, inAdBreak: true };
+            const env = new Function('Date', 'console', 'playerBufferState', 'describeBufferedForLog', extractFunction(file, 'trackAdBreakStall') + '\n' + extractFunction(file, 'describeDecodeForLog') + '\n' + extractFunction(file, 'logAdBreakStall') + '\nreturn { trackAdBreakStall, logAdBreakStall };')(
+                { now: () => now }, { log: (m) => logs.push(m) }, pbs, () => 'buffered: stub');
+            const q = { totalVideoFrames: 900, droppedVideoFrames: 4, corruptedVideoFrames: 0 };
+            const v = { currentTime: 10, paused: false, readyState: 4, videoHeight: 1080, error: null, getVideoPlaybackQuality: () => q };
+            const pm = { player: { getHTMLVideoElement: () => v } };
+            const tick = (ms, o) => { now += ms; Object.assign(v, o || {}); env.trackAdBreakStall(pm); };
+            env.logAdBreakStall(true);
+            tick(0);
+            tick(2000, { currentTime: 12, videoHeight: 360 });// the 360p splice
+            tick(2000, { currentTime: 12, readyState: 1, error: { code: 3, message: 'PIPELINE_ERROR_DECODE' } });// frozen
+            tick(2000);// still frozen: no second line
+            tick(2000, { currentTime: 14, readyState: 4, error: null });// moving again
+            assert.deepStrictEqual(logs, [
+                '[AD DEBUG] Picture 1080p → 360p 2.0s into the break',
+                '[AD DEBUG] Playhead froze 2.0s into the break — 360p, readyState 1, buffered: stub, frames 900 decoded, 4 dropped, 0 corrupted (this element), media error 3 (PIPELINE_ERROR_DECODE)',
+                '[AD DEBUG] Playhead moving again after 6.0s, 8.0s into the break — 360p, frames 900 decoded, 4 dropped, 0 corrupted (this element), no media error']);
+            // After the break: the switch back to 1080p, and a freeze there, are still reported, but not counted in the stall total.
+            pbs.inAdBreak = false;
+            now += 1000; env.logAdBreakStall(false);
+            logs.length = 0;
+            const stalledBefore = pbs.adStallMs;
+            tick(2000, { currentTime: 16, videoHeight: 1080 });
+            tick(2000);// frozen after the break
+            assert.deepStrictEqual(logs.map((l) => l.split(' — ')[0]), ['[AD DEBUG] Picture 360p → 1080p 2.0s after the break', '[AD DEBUG] Playhead froze 2.0s after the break']);
+            assert.strictEqual(pbs.adStallMs, stalledBefore);
+            // A freeze that starts just before the break end is placed in the break, not at a negative time after it.
+            env.logAdBreakStall(true); pbs.inAdBreak = true; logs.length = 0;
+            tick(0, { currentTime: 30 });
+            tick(2000, { currentTime: 32 });
+            pbs.inAdBreak = false; now += 500; env.logAdBreakStall(false);
+            tick(1500);// frozen, detected after the break; it started at the 2.0s tick
+            assert.ok(logs.some((l) => l.startsWith('[AD DEBUG] Playhead froze 2.0s into the break')), logs.join('\n'));
+            // At most 3 freeze lines a break, and the next break starts fresh.
+            env.logAdBreakStall(true); pbs.inAdBreak = true; logs.length = 0;
+            tick(0, { currentTime: 50 });
+            for (let i = 0; i < 5; i++) { tick(2000); tick(2000, { currentTime: v.currentTime + 2 }); }
+            assert.strictEqual(logs.filter((l) => l.includes('froze')).length, 3);
+            assert.strictEqual(logs.filter((l) => l.includes('moving again')).length, 3, 'each logged start has its end');
+            // At most 6 picture-height lines a break.
+            env.logAdBreakStall(true); pbs.inAdBreak = true; logs.length = 0;
+            for (let i = 0; i < 10; i++) { tick(2000, { currentTime: v.currentTime + 2, videoHeight: i % 2 ? 1080 : 360 }); }
+            assert.strictEqual(logs.filter((l) => l.includes('Picture ')).length, 6);
+            for (const n of ['trackAdBreakStall', 'describeDecodeForLog']) { assert.strictEqual(extractFunction(file, n), extractFunction(VAFT[0], n)); }
+            const dd = new Function(extractFunction(file, 'describeDecodeForLog') + '\nreturn describeDecodeForLog;')();
+            assert.strictEqual(dd(null), 'no element');
+            assert.strictEqual(dd({ error: null }), 'no frame counts, no media error');
+            assert.strictEqual(dd({ getVideoPlaybackQuality: () => ({ totalVideoFrames: 1, droppedVideoFrames: 0 }), error: null }), 'frames 1 decoded, 0 dropped, ? corrupted (this element), no media error');
+            assert.strictEqual(dd({ getVideoPlaybackQuality: () => { throw new Error('x'); } }), 'decode state unreadable');
+            const src = read(file);
+            assert.ok(src.includes("') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));"), 'the also-has-ads line is timed');
         });
     }
 }

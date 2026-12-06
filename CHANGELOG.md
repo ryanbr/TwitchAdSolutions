@@ -1,5 +1,13 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.94 (and vaft-testing 715.0.51) — the log now shows when a freeze starts and ends, and when the picture changes size.** Log-only; nothing behaves differently. The 360p freeze has hit 4 of 7 breaks served from 360p in recent field logs, and nothing so far shows what differs. During each break and for 15s after it (the switch back to full quality usually lands just after):
+  - `Playhead froze 17.9s into the break — 360p, readyState 1, buffered …, frames 9000 decoded, 4 dropped, 0 corrupted (this element), media error 3 (…)`, and `Playhead moving again after 6.2s, 24.1s into the break — 1080p, …`, up to 3 of each per break. A media error code 3 (decode error) or a rising corrupted count would confirm the decoder is what stops; clean counts would point elsewhere.
+  - `Picture 1080p → 360p 17.6s into the break` and back, up to 6 per break, so a freeze can be placed against the switch to 360p and the switch back.
+  - `Backup stream (site) also has ads 6.1s into the break`: with the `clean again` line's time, each log now measures how long a fresh backup session stays clean before Twitch gives it its own ad (4-6s in recent logs).
+
+  Costs about 35ns per buffer-monitor tick while it runs. Tested on the shipped helpers in all four files; mutation-checked.
+
 ### Fixed
 - **vaft 68.5.93 (and vaft-testing 715.0.50) — a picture frozen on the 360p backup now gets a nudge instead of waiting out the break.** The 68.5.91 diagnostics settled what the 360p freeze is. On 2026-12-06 a break that ended on the 360p autoplay backup (`aspen`) showed:
   - the switch back to the main stream lining up exactly (`sequence: main starts at 14853, the backup would have gone on at 14853`), so there is no jump in the timeline;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.93
+// @version      68.5.94
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 179;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 180;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2866,7 +2866,7 @@
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
                                         if (!streamInfo.LoggedBackupAdsByType.has(playerType)) {
                                             streamInfo.LoggedBackupAdsByType.add(playerType);
-                                            console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads');
+                                            console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));
                                         }
                                     }
                                     if (isFullyCachedPlayerType || isDoingMinimalRequests) {
@@ -3532,6 +3532,12 @@
         adStallLastAt: 0,
         adBreakSeenAt: 0,// when the main thread saw this break start; 0 outside a break
         inAdNudges: 0,// in-ad decoder nudges this break (at most 2)
+        adBreakEndedAt: 0,// when the main thread saw the last break end; tracking runs 15s past it
+        adStallSince: 0,// when the current freeze started; 0 while moving
+        adStallOnsetLogged: false,
+        adStallEdges: 0,// freeze-start lines this break (at most 3)
+        adBreakHeight: 0,// last picture height seen this break
+        adHeightChanges: 0,// picture-height lines this break (at most 6)
         positionBaselineStale: false,// set while hidden; skips one jump comparison on return
         bufferedPosition: 0,
         bufferDuration: 0,
@@ -3894,7 +3900,7 @@
                 } catch {}
             }
         }
-        if (playerBufferState.inAdBreak) { trackAdBreakStall(playerForMonitoringBuffering); }
+        if (playerBufferState.inAdBreak || (playerBufferState.adBreakEndedAt && Date.now() - playerBufferState.adBreakEndedAt < 15000)) { trackAdBreakStall(playerForMonitoringBuffering); }
         // In-ad frozen-buffer-gap seek (mirrors GosuDRM/TTV-AB _trySeekPastFrozenBufferGap, #33 / v9.7.5):
         // the main buffer-stall recovery is gated !inAdBreak and the strip-recovery only fires while
         // stripping, so on a CSAI break a frozen-at-gap autoplay backup has no recovery (loading circle).
@@ -4195,21 +4201,67 @@
     }
     // How long the viewer sat on a frozen playhead during an ad break: the loading circle, which no other line
     // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; paused time is not counted, and a
-    // tick with no player (mid-reload) drops the baseline rather than guessing. Main scope; never throws.
+    // tick with no player (mid-reload) drops the baseline rather than guessing. Also, for the 360p freeze, whose
+    // trigger is unknown: when each freeze starts and ends (at most 3 a break) with the decoder's own counts, and
+    // each change of picture height. These run for 15s past the break too, since the switch back to the main
+    // stream's quality usually lands just after it; only the stall total is limited to the break.
+    // Main scope; never throws.
     function trackAdBreakStall(pm) {
         try {
             const now = Date.now();
+            const inBreak = !!playerBufferState.inAdBreak;
             const video = pm && pm.player && typeof pm.player.getHTMLVideoElement === 'function' ? pm.player.getHTMLVideoElement() : null;
             const ct = video ? Number(video.currentTime) : NaN;
-            if (video && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0 && Math.abs(ct - playerBufferState.adStallLastT) < 0.1) {
-                playerBufferState.adStallMs += now - playerBufferState.adStallLastAt;
+            // Relative to the break end once there is one, so a freeze that began just before it is not placed after it.
+            const when = (t) => playerBufferState.adBreakEndedAt && t >= playerBufferState.adBreakEndedAt ? ((t - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the break' : ((t - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's into the break';
+            const measurable = video && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0;
+            if (measurable && Math.abs(ct - playerBufferState.adStallLastT) < 0.1) {
+                if (inBreak) { playerBufferState.adStallMs += now - playerBufferState.adStallLastAt; }
+                if (!playerBufferState.adStallSince) {
+                    playerBufferState.adStallSince = playerBufferState.adStallLastAt;
+                    playerBufferState.adStallOnsetLogged = playerBufferState.adStallEdges < 3;
+                    if (playerBufferState.adStallOnsetLogged) {
+                        playerBufferState.adStallEdges++;
+                        console.log('[AD DEBUG] Playhead froze ' + when(playerBufferState.adStallSince) + ' — ' + (video.videoHeight || '?') + 'p, readyState ' + video.readyState + ', ' + describeBufferedForLog(video) + ', ' + describeDecodeForLog(video));
+                    }
+                }
+            } else if (measurable && playerBufferState.adStallSince) {
+                if (playerBufferState.adStallOnsetLogged) {
+                    console.log('[AD DEBUG] Playhead moving again after ' + ((now - playerBufferState.adStallSince) / 1000).toFixed(1) + 's, ' + when(now) + ' — ' + (video.videoHeight || '?') + 'p, ' + describeDecodeForLog(video));
+                }
+                playerBufferState.adStallSince = 0;
+                playerBufferState.adStallOnsetLogged = false;
+            }
+            const h = video ? Number(video.videoHeight) || 0 : 0;
+            if (h > 0) {
+                if (playerBufferState.adBreakHeight && h !== playerBufferState.adBreakHeight && playerBufferState.adHeightChanges < 6) {
+                    playerBufferState.adHeightChanges++;
+                    console.log('[AD DEBUG] Picture ' + playerBufferState.adBreakHeight + 'p → ' + h + 'p ' + when(now));
+                }
+                playerBufferState.adBreakHeight = h;
             }
             playerBufferState.adStallLastT = Number.isFinite(ct) ? ct : -1;
             playerBufferState.adStallLastAt = now;
         } catch {}
     }
-    // Called on the main thread's break-start and break-end edges: resets the stall total at the start and
-    // logs it at the end. Main scope; never throws.
+    // The decoder's own view, for the freeze lines: frames decoded, dropped and corrupted on this element (totals
+    // since it was created), and any media error (code 3 is a decode error). Main scope; never throws.
+    function describeDecodeForLog(video) {
+        try {
+            if (!video) { return 'no element'; }
+            let q = 'no frame counts';
+            if (typeof video.getVideoPlaybackQuality === 'function') {
+                const p = video.getVideoPlaybackQuality();
+                q = 'frames ' + p.totalVideoFrames + ' decoded, ' + p.droppedVideoFrames + ' dropped, ' + (p.corruptedVideoFrames ?? '?') + ' corrupted (this element)';
+            }
+            const err = video.error;
+            return q + ', ' + (err ? 'media error ' + err.code + (err.message ? ' (' + err.message + ')' : '') : 'no media error');
+        } catch {
+            return 'decode state unreadable';
+        }
+    }
+    // Called on the main thread's break-start and break-end edges: resets the per-break state at the start and
+    // logs the stall total at the end. Main scope; never throws.
     function logAdBreakStall(hasAds) {
         try {
             const now = Date.now();
@@ -4217,11 +4269,17 @@
                 playerBufferState.adStallMs = 0;
                 playerBufferState.adStallLastT = -1;
                 playerBufferState.adBreakSeenAt = now;
+                playerBufferState.adBreakEndedAt = 0;
+                playerBufferState.adStallSince = 0;
+                playerBufferState.adStallOnsetLogged = false;
+                playerBufferState.adStallEdges = 0;
+                playerBufferState.adBreakHeight = 0;
+                playerBufferState.adHeightChanges = 0;
                 return;
             }
-            if (!playerBufferState.adBreakSeenAt) { return; }
+            if (!playerBufferState.adBreakSeenAt || playerBufferState.adBreakEndedAt) { return; }
             console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's (paused time not counted; sampled every 1-3s)');
-            playerBufferState.adBreakSeenAt = 0;
+            playerBufferState.adBreakEndedAt = now;// adBreakSeenAt is kept: the post-break lines place a freeze against both
         } catch {}
     }
     // Frozen INSIDE buffered data, with video loaded ahead: no gap to seek past, so the decoder itself is stuck.
