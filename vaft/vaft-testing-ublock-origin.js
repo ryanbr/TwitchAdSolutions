@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 778;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 779;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -60,7 +60,7 @@ twitch-videoad.js text/javascript
         scope.KnownNonAdSignifiers = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment', 'twitch-maf-ad', 'twitch-trigger'];
         scope.AdSegmentURLPatterns = ['/adsquared/', '/_404/', '/processing'];
         scope.CapturePlaylists = false;// Playlist capture for building test fixtures (localStorage twitchAdSolutions_capturePlaylists=true). Off by default and inert when off.
-        scope.CaptureMaxPolls = 80;// Hard cap on posted polls; ~20KB each, so under 2MB
+        scope.CaptureMaxPolls = 120;// Hard cap on posted polls: room for a whole 180s pod (~90 ad polls) with lead-in and tail. A poll is ~20KB, up to ~45KB late in a long pod
         scope.CaptureCount = 0;
         scope.CaptureRecentClean = [];// Ring of the last few clean polls, flushed when a break starts
         scope.CaptureCleanContext = 3;// Clean polls to keep before a break

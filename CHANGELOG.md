@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.105 / vaft-testing 715.0.64 — the playlist capture keeps 120 polls instead of 80.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. A 6-ad, 180s pod needs about 90 ad-laden polls plus the clean ones before and after it, so at 80 a capture of one (2026-12-06) stopped in the fifth ad and never reached the end of the break. A late poll in a long pod is about 45KB, so a full capture is a few MB in memory until the page is closed. Nothing changes with the flag off.
+
 ### Fixed
 - **vaft 68.5.104 / vaft-testing 715.0.63 — no false "Player not found" warning on pages without a player.** Opening Twitch on the directory, Following or a settings page and staying there for 10s printed `Player not found for 10s+ — Twitch may have renamed …` and the matching `Player state not found …` line, although those pages simply have no player. It sent log readers looking for an API change that had not happened, and because each warning prints only once per page, a real change later on a channel page would have gone unreported. The warnings now only count time while the page has a player. Log lines only.
 
