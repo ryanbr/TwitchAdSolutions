@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.119 / vaft-testing 715.0.79 — hides Twitch's ad layer over the player during a break.** Twitch puts an element marked `data-a-target="ax-overlay"` over the player during an ad. vaft now hides it while it is blocking a break and puts it back when the break ends, along with any style Twitch had given it, since it is not known what else Twitch uses it for. The log says `Hidden Twitch ad overlay (ax-overlay) during the break` the first time.
+
 ### Fixed
 - **vaft 68.5.118 / vaft-testing 715.0.78 — a backup whose ad is over is now recognised as over.** After an ad ends, Twitch keeps the ad and its markers at the front of the playlist for about 30 more seconds while live video queues up behind it. vaft already ends the main stream's break as soon as Twitch marks the playlist live again, but it still treated a backup stream in that state as having an ad. So the 68.5.116 recheck could not switch to another stream until long after the main stream had come back, and a 2026-12-08 log showed 92 rechecks with none switched to, though every backup's ad had ended 2-4s before the main one. Backups now use the same rule as the main stream: once Twitch's live marker has 2 live segments behind it, the stream counts as clean and the leftover ad block is dropped from what the player gets. The recheck also now keeps the stream whose ad ends first when the hold's 20s re-search brings a newer one (a new stream starts a new ad), and switches only when the main stream's ad would end at least 6s later, since each switch is a join the player has to absorb (`Held session (X) ad over, but the main stream's ad ends only Ns later — staying for it`). The held 360p stream itself also counts as clean as soon as its ad is over.
 

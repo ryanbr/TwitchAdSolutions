@@ -1265,6 +1265,7 @@ const asyncChecks = (async () => {
     await vsnBackupSearchEndToEnd();
     await heldSessionRecheck();
     backupAdLengthNote();
+    axOverlayHide();
     return logs;
 })();
 
@@ -5425,7 +5426,7 @@ function bannerWriteGuard() {
             + 'const playerBufferState = { isLive: true };\n'
             + 'const live = { player: { core: {} }, state: { props: { content: { type: "live" } } } };\n'
             + 'let twitchPlayerAndState = live;\n'
-            + 'const getPlayerAndState = () => live, hideTwitchAdOverlays = () => {};\n'
+            + 'const getPlayerAndState = () => live, hideTwitchAdOverlays = () => {}, setAxOverlayHidden = () => {};\n'
             + extractFunction(file, 'updateAdblockBanner')
             + '\nfor (const u of updates) { updateAdblockBanner(u); }';
         new Function('document', 'updates', body)(page.document, updates);
@@ -5492,7 +5493,7 @@ function bannerLiveUnknown() {
             const logs = [];
             const state = { isLive: false, contentType: 'clip', loggedBannerNotLive: false };
             const upd = new Function('document', 'playerBufferState', 'console',
-                'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false; const hideTwitchAdOverlays = () => {};\n'
+                'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false; const hideTwitchAdOverlays = () => {}, setAxOverlayHidden = () => {};\n'
                 + extractFunction(file, 'updateAdblockBanner') + '\nreturn updateAdblockBanner;')(
                 { querySelector: (sel) => sel === '.video-player' ? root : null }, state, { log: (m) => logs.push(m) });
             const ad = { hasAds: true, isMidroll: true };
@@ -7508,6 +7509,64 @@ async function heldSessionRecheck() {
             assert.strictEqual(b, shipped[0][1], file + ' recheck block differs from ' + shipped[0][0]);
             assert.strictEqual(r, shipped[0][2], file + ' recording block differs from ' + shipped[0][0]);
         }
+    });
+}
+
+// Twitch's [data-a-target="ax-overlay"] layer is hidden only while vaft blocks a break and put back after it,
+// inline display included (68.5.119 / 715.0.79). The shipped helper runs on a fake page.
+function axOverlayHide() {
+    console.log('--- ax-overlay: hidden during a break only ---');
+    const style = (display, priority) => {
+        const props = {};
+        if (display) { props.display = [display, priority || '']; }
+        return { props, getPropertyValue: (n) => (props[n] ? props[n][0] : ''), getPropertyPriority: (n) => (props[n] ? props[n][1] : ''),
+            setProperty: (n, v, p) => { props[n] = [v, p || '']; }, removeProperty: (n) => { delete props[n]; } };
+    };
+    const helpers = [];
+    for (const file of VAFT) {
+        let set = null, els = null, logs = null;
+        try {
+            const src = extractFunction(file, 'setAxOverlayHidden');
+            helpers.push(src);
+            els = [];
+            logs = [];
+            const doc = { querySelectorAll: (sel) => (sel === '[data-a-target="ax-overlay"]' ? els : []) };
+            set = new Function('document', 'console', 'let loggedAxOverlayHide = false;\n' + src + '\nreturn setAxOverlayHidden;')(doc, { log: (m) => logs.push(String(m)) });
+        } catch (e) {
+            check(file + ': setAxOverlayHidden found', () => { throw e; });
+            continue;
+        }
+        check(file + ': hidden during a break, logged once', () => {
+            els.length = 0;
+            els.push({ dataset: {}, style: style() }, { dataset: {}, style: style('flex') });
+            set(true);
+            set(true);
+            for (const el of els) { assert.deepStrictEqual(el.style.props.display, ['none', 'important']); }
+            assert.strictEqual(logs.filter((l) => l.includes('ax-overlay')).length, 1);
+        });
+        check(file + ': put back after the break, its own inline display included', () => {
+            set(false);
+            assert.strictEqual(els[0].style.props.display, undefined);
+            assert.deepStrictEqual(els[1].style.props.display, ['flex', '']);
+            assert.strictEqual(els[0].dataset.tasAxHidden, undefined);
+            set(false);
+            assert.deepStrictEqual(els[1].style.props.display, ['flex', ''], 'a second restore changed it');
+        });
+        check(file + ': an element vaft never hid is left alone outside a break', () => {
+            els.length = 0;
+            els.push({ dataset: {}, style: style('block', 'important') });
+            set(false);
+            assert.deepStrictEqual(els[0].style.props.display, ['block', 'important']);
+        });
+        check(file + ': it runs from each poll\'s banner update and every monitor tick', () => {
+            const src = read(file);
+            assert.ok(src.includes('            setAxOverlayHidden(!!data.hasAds);\n'), 'banner call missing');
+            assert.ok(src.includes('        setAxOverlayHidden(!!playerBufferState.inAdBreak);'), 'tick call missing');
+        });
+    }
+    check('ax-overlay: setAxOverlayHidden is identical in all four vaft files', () => {
+        assert.strictEqual(helpers.length, 4);
+        for (const h of helpers.slice(1)) { assert.strictEqual(h, helpers[0]); }
     });
 }
 

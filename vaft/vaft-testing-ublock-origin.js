@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 793;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 794;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4121,6 +4121,7 @@ twitch-videoad.js text/javascript
         // lifecycle and stay visible afterwards. Running here on every monitor tick
         // (1-3s cadence) keeps them hidden without a dedicated interval.
         try { hideTwitchAdOverlays(); } catch {}
+        setAxOverlayHidden(!!playerBufferState.inAdBreak);// again each tick: a re-render brings back a fresh element
         // Visibility-aware backoff: poll 3x slower when tab is hidden (but NOT during PiP — user is still watching).
         // Exception: don't back off during an active ad break — hidden-tab recovery (backup search → reload) is
         // already slowed by browser timer clamping; the 3x backoff compounds the "stuck loading until refocus"
@@ -4670,6 +4671,32 @@ twitch-videoad.js text/javascript
         return '';
     }
     // Hide Twitch's ad break / Turbo promo / stream display ad overlays when we're already blocking ads
+    // Twitch's ad layer over the player, [data-a-target="ax-overlay"] (reported 2026-12-08 during a break). Hidden
+    // only while vaft is blocking a break and put back after it, inline display included, since what else Twitch
+    // uses it for is not known. Exact selector, no parent walking, as for every overlay hide here.
+    let loggedAxOverlayHide = false;
+    function setAxOverlayHidden(hide) {
+        try {
+            const els = document.querySelectorAll('[data-a-target="ax-overlay"]');
+            for (let i = 0; i < els.length; i++) {
+                const el = els[i];
+                if (hide) {
+                    if (el.dataset.tasAxHidden === undefined) {
+                        el.dataset.tasAxHidden = el.style.getPropertyValue('display') + '|' + el.style.getPropertyPriority('display');
+                        el.style.setProperty('display', 'none', 'important');
+                        if (!loggedAxOverlayHide) {
+                            loggedAxOverlayHide = true;
+                            console.log('[AD DEBUG] Hidden Twitch ad overlay (ax-overlay) during the break');
+                        }
+                    }
+                } else if (el.dataset.tasAxHidden !== undefined) {
+                    const saved = el.dataset.tasAxHidden.split('|');
+                    delete el.dataset.tasAxHidden;
+                    if (saved[0]) { el.style.setProperty('display', saved[0], saved[1] || ''); } else { el.style.removeProperty('display'); }
+                }
+            }
+        } catch {}
+    }
     function hideTwitchAdOverlays() {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) return;
         // Hide stream display ad (SDA) wrapper
@@ -4811,6 +4838,7 @@ twitch-videoad.js text/javascript
             if (data.hasAds) {
                 hideTwitchAdOverlays();
             }
+            setAxOverlayHidden(!!data.hasAds);
         }
     }
     // Traverse React's fiber tree to find Twitch's player and player state instances
