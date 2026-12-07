@@ -3654,6 +3654,51 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
     // 2026-12-07: a plain 40-minute scan saw five breaks, each stitched into a picture-by-picture side
     // session, and could not say whether the main session got a client-side ad meanwhile: the tool
     // detected those requests but printed them only in preroll mode and saved them only with --inject.
+    // 2026-12-07: a warn scan's 7.9s stall had no playlist gap and so no explanation, because nothing
+    // recorded the segment downloads; and checking how vaft and AdGuard Extra coexist needed two
+    // injected scripts in a chosen order.
+    check('tool: --inject repeats in order, --watch-video is a flag, neither is read as the channel or file', () => {
+        const { parseCli } = require('../tools/capture-har.js');
+        const r = parseCli(['warn', 'out.har', '--inject=a.js', '--watch-video', '--inject=b.js', '--time=1m']);
+        assert.strictEqual(r.channel, 'warn');
+        assert.strictEqual(r.out, 'out.har');
+        assert.deepStrictEqual(r.injects, ['a.js', 'b.js']);
+        assert.strictEqual(r.inject, 'a.js', 'the first stays the old field');
+        assert.strictEqual(r.watchVideo, true);
+        const plain = parseCli(['warn']);
+        assert.deepStrictEqual(plain.injects, []);
+        assert.strictEqual(plain.watchVideo, false);
+        const src = read('tools/capture-har.js');
+        assert.ok(src.includes("for (const src of INJECTS) { await send('Page.addScriptToEvaluateOnNewDocument', { source: src }, s); }"),
+            'every injected script is added, in the order given');
+    });
+    check('tool: --watch-video tells a frozen picture from a stall and a pause', () => {
+        const { classifyVideoSample: c } = require('../tools/capture-har.js');
+        const s0 = { t: 10, p: false, f: 600 };
+        assert.strictEqual(c(s0, { t: 12, p: false, f: 660 }), 'ok');
+        assert.strictEqual(c(s0, { t: 12, p: false, f: 600 }), 'frozen', 'playhead runs, frames do not');
+        assert.strictEqual(c(s0, { t: 10, p: false, f: 600 }), 'stalled');
+        assert.strictEqual(c(s0, { t: 10, p: true, f: 600 }), 'paused', 'paused wins');
+        assert.strictEqual(c(null, { t: 1, p: false, f: 1 }), 'ok', 'the first sample is a baseline');
+        assert.strictEqual(c(s0, { none: true }), 'novideo');
+        assert.strictEqual(c({ none: true }, { t: 1, p: false, f: 1 }), 'ok');
+    });
+    check('tool: segment downloads are timed by size and duration only, never by URL', () => {
+        const { summariseSegments } = require('../tools/capture-har.js');
+        // Total time tracks the segment's length on a low-latency stream; first byte is the signal.
+        const segs = [100, 200, 300, 1500].map((ttfb) => ({ ttfb, ms: 2000, bytes: 500000 }))
+            .concat([{ ttfb: 50, ms: 130, bytes: 92 }, { failed: 'net::ERR_ABORTED' }]);
+        assert.strictEqual(summariseSegments(segs),
+            'segment downloads: 4, time to first byte median 300ms, p95 1500ms, slowest 1500ms, 1 over 1s, 1 failed, 1 under 1KB not counted');
+        assert.strictEqual(summariseSegments([]), 'segment downloads: none timed');
+        const src = read('tools/capture-har.js');
+        const at = src.indexOf('const rec = { startedDateTime:');
+        assert.ok(at > 0, 'segment record not found');
+        const block = src.slice(at, src.indexOf('segments.push(rec);', at));
+        assert.ok(!/url/i.test(block), 'a saved segment record must never carry the URL');
+        assert.ok(src.includes('_csai: csaiEvents, _segments: segments'), 'segments must be saved beside the playlists');
+    });
+
     check('tool: client-side ad requests are reported and saved in every mode, by kind only', () => {
         const src = read('tools/capture-har.js');
         const live = src.indexOf("process.stderr.write('  client-side ad request, ' + kind + ' at '");
@@ -3713,7 +3758,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         new Function('localStorage', localStorageSource([['a', 'b']]))({ setItem: () => { throw new Error('SecurityError'); } });
         const src = read('tools/capture-har.js');
         const pre = src.indexOf("if (PRESET) { await send('Page.addScriptToEvaluateOnNewDocument', { source: PRESET }, s); }");
-        const inj = src.indexOf("if (INJECT) { await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s); }");
+        const inj = src.indexOf("for (const src of INJECTS) { await send('Page.addScriptToEvaluateOnNewDocument', { source: src }, s); }");
         assert.ok(pre > 0 && inj > pre, 'the preset must be registered before the injected script, which reads it at start-up');
     });
     check('tool: a malformed --local-storage is refused', () => {
