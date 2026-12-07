@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 787;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 788;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4303,12 +4303,12 @@ twitch-videoad.js text/javascript
     // video in a hidden tab (see isDocumentHidden), so the baseline is dropped while hidden and
     // the log says how long the page had been visible again. Called on every monitor tick; capped
     // (first 10 freezes, then every 10th); never throws.
-    const frozenPictureState = { el: null, time: -1, frames: -1, frozenFor: 0, frozenSince: 0, logged: false, counted: false, count: 0, visibleSince: 0, sawHidden: false };
+    const frozenPictureState = { el: null, time: -1, frames: -1, frozenFor: 0, frozenSince: 0, logged: false, counted: false, count: 0, visibleSince: 0, sawHidden: false, onReturn: false };
     function noteFrozenPicture(video) {
         const st = frozenPictureState;
         try {
             const now = Date.now();
-            const endFreeze = () => { st.frozenFor = 0; st.frozenSince = 0; st.logged = false; st.counted = false; };// silently: no 'moving again' line
+            const endFreeze = () => { st.frozenFor = 0; st.frozenSince = 0; st.logged = false; st.counted = false; st.onReturn = false; };// silently: no 'moving again' line
             const reset = () => { st.time = -1; st.frames = -1; endFreeze(); };
             if (!video || typeof video.getVideoPlaybackQuality !== 'function') { reset(); return; }
             if (isDocumentHidden()) {
@@ -4328,12 +4328,9 @@ twitch-videoad.js text/javascript
             const dt = t - prevT;
             if (f > prevF) {
                 if (st.logged) {
-                    console.log('[AD DEBUG] Picture moving again after ' + ((now - st.frozenSince) / 1000).toFixed(1) + 's frozen (playhead ran ' + st.frozenFor.toFixed(1) + 's meanwhile), page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's');
+                    console.log('[AD DEBUG] Picture moving again after ' + ((now - st.frozenSince) / 1000).toFixed(1) + 's frozen (playhead ran ' + st.frozenFor.toFixed(1) + 's meanwhile), page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's' + (st.onReturn ? ', a freeze that began as the page became visible' : ''));
                 }
-                st.frozenFor = 0;
-                st.frozenSince = 0;
-                st.logged = false;
-                st.counted = false;
+                endFreeze();
                 return;
             }
             if (dt <= 0.2) { return; }// playhead not moving either: a stall, which the stall checks own
@@ -4351,7 +4348,15 @@ twitch-videoad.js text/javascript
             } else if (playerBufferState.adBreakEndedAt) {
                 brk = ((now - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the last ad break';
             }
-            const vis = 'page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's' + (st.sawHidden ? ' since it was last hidden' : '');
+            let vis = 'page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's' + (st.sawHidden ? ' since it was last hidden' : '');
+            // A browser stops decoding a background tab's video and takes a second or two to restart on
+            // return, so a freeze beginning then is most likely that (2026-12-07, Firefox: two on returning
+            // to the tab, 2.4s and 3.0s). Labelled, not hidden: a real fault just after a return still shows.
+            // The 5s is a judgement of how long that restart takes, not a measurement.
+            if (st.sawHidden && st.frozenSince - st.visibleSince < 5000) {
+                st.onReturn = true;
+                vis += ' (began ' + (Math.max(0, st.frozenSince - st.visibleSince) / 1000).toFixed(1) + 's after the page became visible: likely the browser restarting video decoding, not a stream fault)';
+            }
             console.log('[AD DEBUG] Picture frozen (#' + st.count + ') — playhead ran ' + st.frozenFor.toFixed(1) + 's with no new frames, ' + vis + ', ' + brk + ', readyState ' + video.readyState + ', ' + video.videoHeight + 'p, ' + describeDecodeForLog(video));
         } catch {}
     }

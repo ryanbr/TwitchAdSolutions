@@ -1,3 +1,8 @@
+## Unreleased
+
+### Changed
+- **vaft 68.5.113 / vaft-testing 715.0.73 — a freeze right after returning to the tab is labelled.** Browsers stop decoding a background tab's video and take a second or two to restart when you come back, so the picture stays still while the playhead moves. The `Picture frozen` log reported that as a freeze (a 2026-12-07 Firefox log had two, of 2.4s and 3.0s, just after returning to the tab). A freeze first seen within 5s of the page becoming visible again now says `(began Ns after the page became visible: likely the browser restarting video decoding, not a stream fault)`, and its `Picture moving again` line says so too. It is labelled rather than hidden, so a real fault just after a return still shows. Log text only; playback is unchanged.
+
 ## v68.5.112 (2026-12-07)
 
 Versions: vaft 68.5.112 (internal 198), vaft testing 715.0.72 (787); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.57.
