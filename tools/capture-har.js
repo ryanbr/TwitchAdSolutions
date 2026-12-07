@@ -36,6 +36,22 @@
 // visits while 5 of 30 without vaft got one -- so an injected scan never exercised vaft's
 // blocking at all. With the rewrite off, Twitch serves the ads and vaft has to deal with them.
 //
+// --inject=FILE may be given more than once; the scripts are added in the order given, so a scan
+// can load two ad blockers in either order and show which one wins (e.g. vaft and AdGuard Extra).
+//
+// --watch-video reads the player's <video> every 2s and logs, as they happen, a PICTURE FROZEN
+// (playhead moving, no new frames), a PLAYHEAD STALLED, a PAUSED, and how long each lasted, beside
+// the slowest segment fetch of the last 10s. The lines go to stderr and to <out>.video.log. It only
+// reads the page. Written after a 2026-12-07 warn scan whose 7.9s stall had no playlist gap, and so
+// no explanation, because nothing recorded the segment downloads.
+//
+// Segment downloads are always timed and saved as log._segments: time to first byte, total time,
+// bytes and failures, never the URL, which is signed. A summary is printed at the end. Total time is
+// NOT a slowness signal: Twitch requests low-latency segments before they are complete and streams
+// them as they are encoded, so a healthy 2s segment takes ~2s from request to finish (measured on
+// warn: median 1990ms). Time to first byte is what starves the buffer when it grows. Responses under
+// 1KB (seen ~90 bytes, beside the real 180-930KB segments) are kept but left out of the statistics.
+//
 // TWO THINGS THAT ARE NOT OBVIOUS, both of which cost a run to find:
 //
 // 1. Twitch fetches media playlists from inside a Web Worker, which is its own CDP target.
@@ -85,11 +101,12 @@ function parseCli(argv) {
     const port = portAt === -1 ? 9222 : Number(argv[portAt + 1]);
     const allBreaks = argv.includes('--all-breaks');
     const timeArg = argv.find((a) => a.startsWith('--time='));
-    const injectArg = argv.find((a) => a.startsWith('--inject='));
+    const injectArgs = argv.filter((a) => a.startsWith('--inject='));
+    const watchVideo = argv.includes('--watch-video');
     const reloadArg = argv.find((a) => a.startsWith('--reload-every='));
     const storageArgs = argv.filter((a) => a.startsWith('--local-storage='));
     const rest = (portAt === -1 ? argv : argv.slice(0, portAt).concat(argv.slice(portAt + 2)))
-        .filter((a) => a !== '--all-breaks' && !a.startsWith('--time=') && !a.startsWith('--inject=')
+        .filter((a) => a !== '--all-breaks' && a !== '--watch-video' && !a.startsWith('--time=') && !a.startsWith('--inject=')
             && !a.startsWith('--reload-every=') && !a.startsWith('--local-storage='));
     const positionals = rest.slice(1);
     // The legacy positional window is SECONDS and only counts when it is bare digits; --time
@@ -103,7 +120,10 @@ function parseCli(argv) {
         port: port,
         allBreaks: allBreaks,
         timeArg: timeArg,
-        inject: injectArg ? injectArg.slice('--inject='.length) : null,
+        // Every --inject=FILE, in the order given; `inject` keeps the first for older callers.
+        injects: injectArgs.map((a) => a.slice('--inject='.length)),
+        inject: injectArgs.length ? injectArgs[0].slice('--inject='.length) : null,
+        watchVideo: watchVideo,
         // Seconds between fresh loads, or 0 when off. Same units as --time (bare number = minutes).
         reloadEvery: reloadArg ? parseWindow(reloadArg.slice('--reload-every='.length)) : 0,
         // [key, value] pairs, split at the FIRST '=' so a value may contain one. null marks a
@@ -114,6 +134,32 @@ function parseCli(argv) {
             return at > 0 ? [kv.slice(0, at), kv.slice(at + 1)] : null;
         })
     };
+}
+
+// --watch-video's one decision, pure so it can be tested: what the player is doing, from two
+// samples 2s apart. 'frozen' is the case a still picture is: the playhead runs, the frame count
+// does not. A paused element is 'paused' whatever else it shows.
+function classifyVideoSample(prev, cur) {
+    if (!cur || cur.none) { return 'novideo'; }
+    if (cur.p) { return 'paused'; }
+    if (!prev || prev.none) { return 'ok'; }
+    if (cur.t - prev.t < 0.1) { return 'stalled'; }
+    if (cur.f === prev.f && cur.t - prev.t > 0.5) { return 'frozen'; }
+    return 'ok';
+}
+
+// The end-of-run line for segment downloads. Time to first byte is the figure that matters (total
+// time tracks the segment's own length, see the header); responses under 1KB are not segments.
+function summariseSegments(segs) {
+    const real = segs.filter((x) => typeof x.ttfb === 'number' && (x.bytes || 0) >= 1024);
+    const failed = segs.filter((x) => x.failed).length;
+    const small = segs.filter((x) => !x.failed && (x.bytes || 0) < 1024).length;
+    const tail = (failed ? ', ' + failed + ' failed' : '') + (small ? ', ' + small + ' under 1KB not counted' : '');
+    if (!real.length) { return 'segment downloads: none timed' + tail; }
+    const t = real.map((x) => x.ttfb).sort((a, b) => a - b);
+    const at = (q) => t[Math.min(t.length - 1, Math.floor(q * t.length))];
+    return 'segment downloads: ' + real.length + ', time to first byte median ' + at(0.5) + 'ms, p95 ' + at(0.95)
+        + 'ms, slowest ' + t[t.length - 1] + 'ms, ' + t.filter((ms) => ms > 1000).length + ' over 1s' + tail;
 }
 
 // The script that applies --local-storage, registered before the injected one so the script
@@ -237,7 +283,13 @@ if (isCli) {
         });
         const entries = [];
         const meta = new Map();
-        const INJECT = cli.inject ? injectSource(cli.inject) : null;
+        const INJECTS = (cli.injects || []).map(injectSource);
+        const INJECT = INJECTS.length ? INJECTS : null;
+        const WATCH = !!cli.watchVideo;
+        // Segment downloads, timings only: requestId -> start, then { startedDateTime, ms, bytes, load }.
+        const segStart = new Map();
+        const segments = [];
+        const isSegmentUrl = (u) => /\/v1\/segment\//.test(u) || (/\.(ts|mp4)(\?|$)/.test(u) && !/\.m3u8/.test(u));
         const PRESET = localStorageSource(cli.localStorage);
         const consoleLines = [];
         const startedAtMs = Date.now();
@@ -273,7 +325,7 @@ if (isCli) {
                     // The preset first: scripts run in the order they were added, and the injected
                     // script reads its settings as it starts.
                     if (PRESET) { await send('Page.addScriptToEvaluateOnNewDocument', { source: PRESET }, s); }
-                    if (INJECT) { await send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT }, s); }
+                    for (const src of INJECTS) { await send('Page.addScriptToEvaluateOnNewDocument', { source: src }, s); }
                 }
                 // Re-arm on every target: a worker attaches from the page's session, not the browser's.
                 await send('Target.setAutoAttach',
@@ -316,6 +368,24 @@ if (isCli) {
                     process.stderr.write('  client-side ad request, ' + kind + ' at ' + ((Date.now() - startedAtMs) / 1000).toFixed(0) + 's'
                         + (RELOAD_MS ? ' (load ' + load + ')' : '') + '\n');
                 }
+            }
+            if (m.method === 'Network.requestWillBeSent' && m.params.request && isSegmentUrl(m.params.request.url)) {
+                segStart.set(m.sessionId + ':' + m.params.requestId, { t: m.params.timestamp, load: load });
+            }
+            if (m.method === 'Network.responseReceived' && segStart.has(m.sessionId + ':' + m.params.requestId)) {
+                const st = segStart.get(m.sessionId + ':' + m.params.requestId);
+                st.ttfb = Math.round((m.params.timestamp - st.t) * 1000);
+            }
+            if ((m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed')
+                && segStart.has(m.sessionId + ':' + m.params.requestId)) {
+                const k = m.sessionId + ':' + m.params.requestId;
+                const st = segStart.get(k);
+                segStart.delete(k);
+                const rec = { startedDateTime: new Date().toISOString(), load: st.load };
+                if (m.method === 'Network.loadingFailed') { rec.failed = String(m.params.errorText || 'failed'); }
+                else { rec.ms = Math.round((m.params.timestamp - st.t) * 1000); rec.bytes = m.params.encodedDataLength; }
+                if (typeof st.ttfb === 'number') { rec.ttfb = st.ttfb; }
+                segments.push(rec);
             }
             if (m.method === 'Network.responseReceived' && m.params.response) {
                 const r = m.params.response;
@@ -377,7 +447,8 @@ if (isCli) {
         process.stderr.write('twitch.tv/' + CHANNEL + ', up to ' + SECONDS + 's ('
             + (SECONDS / 60).toFixed(1) + ' min)' + (allBreaks || RELOAD_MS ? ', every break' : '')
             + (RELOAD_MS ? ', fresh viewer every ' + cli.reloadEvery + 's' : '')
-            + (INJECT ? ', injecting ' + cli.inject : '')
+            + (INJECT ? ', injecting ' + cli.injects.join(' then ') : '')
+            + (WATCH ? ', watching the video' : '')
             + (PRESET ? ', localStorage ' + cli.localStorage.map(([k, v]) => k + '=' + v).join(', ') : '') + '\n');
         const isAdEntry = (e) => decode(e).includes('twitch-stitched-ad');
         const loadSummary = (n) => {
@@ -396,8 +467,55 @@ if (isCli) {
         let lastAdAt = 0;
     let warnedQuiet = false;
     const startedAt = Date.now();
+        const VIDEO_EXPR = "(() => { const v = [...document.querySelectorAll('video')].filter((x) => x.clientWidth > 0)"
+            + ".sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];"
+            + " if (!v) { return JSON.stringify({ none: true }); }"
+            + " const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : {}; const b = v.buffered;"
+            + " return JSON.stringify({ t: v.currentTime, p: v.paused, rs: v.readyState, f: q.totalVideoFrames, h: v.videoHeight,"
+            + " ahead: b.length ? b.end(b.length - 1) - v.currentTime : 0, hid: document.hidden }); })()";
+        const videoLines = [];
+        let vPrev = null, vState = 'ok', vSince = 0;
+        const videoNote = (text) => {
+            const line = ((Date.now() - startedAtMs) / 1000).toFixed(1).padStart(7) + 's ' + text;
+            videoLines.push(line);
+            note('video', text);
+            process.stderr.write('  video: ' + text + '\n');
+        };
+        const slowestRecent = () => {
+            const since = Date.now() - 10000;
+            const recent = segments.filter((x) => Date.parse(x.startedDateTime) >= since);
+            const real = recent.filter((x) => typeof x.ttfb === 'number' && (x.bytes || 0) >= 1024);
+            const failed = recent.filter((x) => x.failed).length;
+            return 'segments in the last 10s: ' + real.length
+                + (real.length ? ', slowest first byte ' + Math.max(...real.map((x) => x.ttfb)) + 'ms' : '')
+                + (failed ? ', ' + failed + ' failed' : '');
+        };
         while (Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 2000));
+            if (WATCH && pageSession) {
+                try {
+                    const res = await send('Runtime.evaluate', { expression: VIDEO_EXPR, returnByValue: true }, pageSession);
+                    const raw = res && res.result && res.result.value;
+                    if (raw) {
+                        const cur = JSON.parse(raw);
+                        const next = classifyVideoSample(vPrev, cur);
+                        if (next !== vState) {
+                            const desc = cur.none ? 'no player video' : 'playhead ' + cur.t.toFixed(1) + 's, readyState ' + cur.rs + ', ' + cur.h + 'p, frames '
+                                + cur.f + ', buffer ahead ' + cur.ahead.toFixed(1) + 's' + (cur.hid ? ', page hidden' : '');
+                            if (vState !== 'ok') { videoNote('back from ' + vState + ' after ' + ((Date.now() - vSince) / 1000).toFixed(1) + 's -- ' + desc); }
+                            if (next !== 'ok') {
+                                videoNote({ frozen: 'PICTURE FROZEN (playhead moving, no new frames)', stalled: 'PLAYHEAD STALLED',
+                                    paused: 'PAUSED', novideo: 'NO PLAYER VIDEO' }[next] + ' -- ' + desc + '; ' + slowestRecent());
+                            }
+                            vState = next;
+                            vSince = Date.now();
+                        }
+                        vPrev = cur;
+                    }
+                } catch (e) {
+                    // A navigation or reload can drop the evaluation; the next tick tries again.
+                }
+            }
             if (entries.length - reported >= 100) {
                 reported = entries.length;
                 process.stderr.write('  ' + entries.length + ' playlists\n');
@@ -441,7 +559,12 @@ if (isCli) {
                 await openLoad();
             }
         }
-        fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries, _csai: csaiEvents } }));
+        fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries, _csai: csaiEvents, _segments: segments } }));
+        process.stderr.write(summariseSegments(segments) + ', saved as log._segments\n');
+        if (WATCH) {
+            fs.writeFileSync(OUT + '.video.log', videoLines.join('\n') + '\n');
+            process.stderr.write('video: ' + videoLines.length + ' event line(s), saved to ' + OUT + '.video.log\n');
+        }
         const csaiKinds = new Map();
         for (const c of csaiEvents) { csaiKinds.set(c.kind, (csaiKinds.get(c.kind) || 0) + 1); }
         process.stderr.write('client-side ad requests: ' + (csaiEvents.length
@@ -488,4 +611,5 @@ if (isCli) {
     })().catch((e) => { process.stderr.write('ERR ' + (e && e.message ? e.message : e) + '\n'); process.exit(1); });
 }
 
-module.exports = { parseWindow, parseCli, injectSource, shouldReload, csaiAdRequestKind, localStorageSource };
+module.exports = { parseWindow, parseCli, injectSource, shouldReload, csaiAdRequestKind, localStorageSource,
+    classifyVideoSample, summariseSegments };
