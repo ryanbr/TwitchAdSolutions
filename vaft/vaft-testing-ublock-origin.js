@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 783;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 784;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3631,6 +3631,9 @@ twitch-videoad.js text/javascript
                             scheduleBackgroundResume(video);
                             return;
                         }
+                        if (isPlayerBufferingPause()) {
+                            return;// Twitch's player paused its own element while buffering: not user intent
+                        }
                         playerBufferState.userPauseIntent = true;
                     });
                     video.addEventListener('play', () => {
@@ -4319,6 +4322,21 @@ twitch-videoad.js text/javascript
             console.log('[AD DEBUG] Picture frozen (#' + st.count + ') — playhead ran ' + st.frozenFor.toFixed(1) + 's with no new frames, ' + vis + ', ' + brk + ', readyState ' + video.readyState + ', ' + video.videoHeight + 'p, ' + describeDecodeForLog(video));
         } catch {}
     }
+    // Twitch's player pauses its own <video> while it buffers (seen 2026-12-07 in a logged-out scan:
+    // a 16s stall at startup, element paused at readyState 2, player state 'Buffering'). That pause is
+    // not the user's, and recording it as userPauseIntent switched off the wedge check, the
+    // loading-circle reload and the auto-resume for as long as it lasted. The player still reporting
+    // isPaused() === false is what tells it apart from a user pausing during a stall. Main scope;
+    // reads the player found by the last monitor tick; never throws.
+    function isPlayerBufferingPause() {
+        try {
+            const p = playerForMonitoringBuffering && playerForMonitoringBuffering.player;
+            return !!p && typeof p.getState === 'function' && typeof p.isPaused === 'function'
+                && p.getState() === 'Buffering' && p.isPaused() === false;
+        } catch {
+            return false;
+        }
+    }
     // Log-only: every pause of the player's <video> that vaft did not cause, and the play that ends
     // it. Field logs (2026-12-07, release v193 and v194) reported a stopped stream with no vaft line;
     // those were freezes (see noteFrozenPicture), but a real pause was equally invisible: nothing
@@ -4348,7 +4366,8 @@ twitch-videoad.js text/javascript
                     const p = playerForMonitoringBuffering && playerForMonitoringBuffering.player;
                     if (p && typeof p.getState === 'function') { ps = ', player state ' + p.getState(); }
                 } catch {}
-                console.log('[AD DEBUG] Video paused, not by vaft (#' + n + ') — ' + where + ', ' + brk + ', ' + el + ps);
+                const who = isPlayerBufferingPause() ? ' by Twitch\'s player while buffering' : ', not by vaft';
+                console.log('[AD DEBUG] Video paused' + who + ' (#' + n + ') — ' + where + ', ' + brk + ', ' + el + ps);
                 return;
             }
             if (kind === 'play' && pauseLogState.pausedAt) {

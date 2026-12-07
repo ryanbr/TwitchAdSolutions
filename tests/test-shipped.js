@@ -9143,6 +9143,7 @@ asyncChecks.then(() => {
     backgroundResumeGuard();
     pauseEdgeLog();
     frozenPictureLog();
+    bufferingPauseNotIntent();
     liveSequenceLagRule();
     playerWarningGate();
     iosCompat();
@@ -9251,9 +9252,10 @@ function pauseEdgeLog() {
             assert.ok(block, 'no block');
             let hidden = true, now = 100000; const logs = [];
             const pbs = { inAdBreak: false, adBreakEndedAt: 70000 };
-            const fn = new Function('isDocumentHidden', 'playerBufferState', 'playerForMonitoringBuffering', 'console', 'Date',
+            let buffering = false;
+            const fn = new Function('isDocumentHidden', 'playerBufferState', 'playerForMonitoringBuffering', 'console', 'Date', 'isPlayerBufferingPause',
                 block + '\n return { notePauseEdge, pauseLogState };');
-            const g = fn(() => hidden, pbs, { player: { getState: () => 'Idle' } }, { log: (m) => logs.push(m) }, { now: () => now });
+            const g = fn(() => hidden, pbs, { player: { getState: () => 'Idle' } }, { log: (m) => logs.push(m) }, { now: () => now }, () => buffering);
             const v = { readyState: 4, currentTime: 312.34 };
             g.notePauseEdge(v, 'play');
             assert.strictEqual(logs.length, 0, 'a play with no pause logged is silent');
@@ -9262,9 +9264,14 @@ function pauseEdgeLog() {
             now += 12500; hidden = false;
             g.notePauseEdge(v, 'play');
             assert.ok(/Video playing again after 12\.5s paused — page visible/.test(logs[1]), logs[1]);
+            buffering = true;
+            g.notePauseEdge(v, 'pause');
+            assert.ok(/Video paused by Twitch's player while buffering \(#2\)/.test(logs[2]), logs[2]);
+            g.notePauseEdge(v, 'play');
+            buffering = false;
             pbs.inAdBreak = true;
             g.notePauseEdge({ readyState: 1, currentTime: 0 }, 'pause');
-            assert.ok(/during an ad break, new element/.test(logs[2]), logs[2]);
+            assert.ok(/during an ad break, new element/.test(logs[4]), logs[4]);
             for (let i = 0; i < 40; i++) { g.notePauseEdge(v, 'pause'); }
             const w = { readyState: 4, currentTime: 1 };
             g.notePauseEdge(w, 'pause');// #44: capped, not printed
@@ -9398,4 +9405,31 @@ function liveSequenceLagRule() {
                 f + ': ' + adSegs.size + ' ad segments, ' + adSecs.toFixed(3) + 's of ads');
         });
     }
+}
+
+// Twitch's player pauses its own <video> while buffering (2026-12-07 scan: 16s, player state
+// 'Buffering', element paused at readyState 2). Recorded as userPauseIntent, it switched off the
+// wedge check, loading-circle reload and auto-resume. The player's own isPaused() === false tells it
+// apart from a user pausing during a stall, which must still count.
+function bufferingPauseNotIntent() {
+    for (const file of VAFT) {
+        check(file + ': a buffering pause by Twitch\'s player is not recorded as user intent', () => {
+            const src = read(file);
+            const fn = new Function('playerForMonitoringBuffering', extractFunction(file, 'isPlayerBufferingPause') + '\n return isPlayerBufferingPause;');
+            const mk = (state, paused) => fn({ player: { getState: () => state, isPaused: () => paused } });
+            assert.strictEqual(mk('Buffering', false)(), true, 'player buffering and still wanting to play');
+            assert.strictEqual(mk('Buffering', true)(), false, 'a user pause during a stall must still count');
+            assert.strictEqual(mk('Idle', false)(), false);
+            assert.strictEqual(mk('Playing', false)(), false);
+            assert.strictEqual(fn(null)(), false, 'no player found');
+            assert.strictEqual(fn({ player: { getState: () => { throw new Error('x'); }, isPaused: () => false } })(), false, 'never throws');
+            // The check sits after the own-pause and hidden-tab returns, right before the intent is set.
+            assert.ok(src.includes("                            scheduleBackgroundResume(video);\n                            return;\n                        }\n                        if (isPlayerBufferingPause()) {\n                            return;// Twitch's player paused its own element while buffering: not user intent\n                        }\n                        playerBufferState.userPauseIntent = true;\n"),
+                'the buffering return must guard the user-intent line');
+        });
+    }
+    check('isPlayerBufferingPause is byte-identical across the four vaft files', () => {
+        const vals = VAFT.map((f) => extractFunction(f, 'isPlayerBufferingPause'));
+        assert.ok(vals.every((v) => v === vals[0]));
+    });
 }
