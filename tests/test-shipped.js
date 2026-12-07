@@ -3651,6 +3651,23 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         assert.ok(/ERR connect E(CONNREFUSED|ACCES)/.test(out), 'expected a refused connection, got: ' + out.trim());
     });
 
+    // 2026-12-07: a plain 40-minute scan saw five breaks, each stitched into a picture-by-picture side
+    // session, and could not say whether the main session got a client-side ad meanwhile: the tool
+    // detected those requests but printed them only in preroll mode and saved them only with --inject.
+    check('tool: client-side ad requests are reported and saved in every mode, by kind only', () => {
+        const src = read('tools/capture-har.js');
+        const live = src.indexOf("process.stderr.write('  client-side ad request, ' + kind + ' at '");
+        assert.ok(live > 0, 'live line missing');
+        const lineStart = src.lastIndexOf('\n', live) + 1;
+        assert.strictEqual(src.slice(lineStart, live).trim(), '', 'the live line must not be conditional (it was preroll-only)');
+        assert.ok(/note\('csai', 'client-side ad request \(' \+ kind \+ '\)'\);\n\s*process\.stderr\.write\('  client-side ad request/.test(src),
+            'the live line must follow the note unconditionally');
+        assert.ok(src.includes('csaiEvents.push({ startedDateTime: new Date().toISOString(), kind, load });'), 'events must carry time, kind and load only');
+        assert.ok(!/csaiEvents\.push\([^)]*url/i.test(src), 'a saved event must never carry the request URL');
+        assert.ok(src.includes("entries: entries, _csai: csaiEvents"), 'events must be saved beside the playlists');
+        assert.ok(src.includes("'client-side ad requests: '"), 'end-of-run summary missing');
+    });
+
     check('tool: preroll mode recognises a client-side ad request by host, as vaft does', () => {
         const { csaiAdRequestKind } = require('../tools/capture-har.js');
         assert.strictEqual(csaiAdRequestKind('https://edge.ads.twitch.tv/ads?bp=midroll&x=1'), 'midroll');
@@ -9126,6 +9143,7 @@ asyncChecks.then(() => {
     backgroundResumeGuard();
     pauseEdgeLog();
     frozenPictureLog();
+    liveSequenceLagRule();
     playerWarningGate();
     iosCompat();
     realComplete30();
@@ -9324,4 +9342,60 @@ function frozenPictureLog() {
         const vals = VAFT.map((f) => blocks[f]);
         assert.ok(vals.every((v) => v && v === vals[0]));
     });
+}
+
+// TWITCH-LIVE-SEQUENCE trails MEDIA-SEQUENCE by a lag that grows across a break by
+// ceil(ad segments - ad seconds / 2) when the held ad block is released in one step, not by the pod's ad count: each ad ends on a short segment, so
+// the ad block holds more segments than its length in 2s steps. A 2026-12-07 pod of two 15.2s ads
+// grew it by 1 where the ad-count reading said 2. Nothing reads the field; this pins the observed
+// rule on every capture that runs through its whole break, and any other capture whose lag changes
+// must be named below with its reason, so a new one surfaces.
+function liveSequenceLagRule() {
+    const RULE = ['midroll-complete30-2026-12-02.json',
+        'midroll-rotation-2026-12-03.json', 'midroll-2adpod-2026-12-03.json', 'midroll-warn-2026-12-03.json'];
+    const EXEMPT = {
+        'midroll-pageopen-2026-12-03.json': 'two playlist sessions; the second opens on its own preroll',
+        'midroll-pageopen2-2026-12-03.json': 'session starts at MEDIA-SEQUENCE 0 with no lag before the break',
+        'midroll-fulltail-2026-12-02.json': 'ad block ages out a segment per poll instead of one release; lag reads 1 for 5 polls, then 0 again',
+    };
+    const headerLag = (t) => {
+        const cut = t.indexOf('#EXTINF');
+        const head = cut === -1 ? t : t.slice(0, cut);
+        const ls = head.match(/#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)/);
+        const ms = t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
+        return ls && ms ? Number(ms[1]) - Number(ls[1]) : null;
+    };
+    const fs = require('fs');
+    const files = fs.readdirSync(__dirname + '/fixtures').filter((f) => f.endsWith('.json'));
+    for (const f of files) {
+        check('live-sequence lag: ' + f, () => {
+            const polls = JSON.parse(read('tests/fixtures/' + f)).mediaPolls || [];
+            const lags = polls.map(headerLag).filter((x) => x !== null);
+            const changed = lags.length > 1 && lags[0] !== lags[lags.length - 1];
+            if (f === 'midroll-fulltail-2026-12-02.json') {
+                assert.deepStrictEqual([lags[0], Math.max(...lags), lags[lags.length - 1]], [0, 1, 0], 'fulltail: lag rises to 1 and returns to 0');
+            }
+            if (!RULE.includes(f)) {
+                assert.ok(!changed || EXEMPT[f], f + ': lag changes from ' + lags[0] + ' to ' + lags[lags.length - 1]
+                    + '; add it to RULE if it runs through its whole break, or to EXEMPT with the reason');
+                return;
+            }
+            assert.ok(changed, f + ': expected the lag to grow across the break');
+            const adStarts = new Map();
+            const adSegs = new Set();
+            for (const t of polls) {
+                for (const m of t.matchAll(/CLASS="twitch-stitched-ad",START-DATE="([^"]+)",DURATION=([\d.]+)/g)) { adStarts.set(m[1], Number(m[2])); }
+                const L = t.split('\n');
+                let pdt = '';
+                for (const line of L) {
+                    if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) { pdt = line; }
+                    else if (line.startsWith('#EXTINF:') && !/,live$/.test(line)) { adSegs.add(pdt); }
+                }
+            }
+            const adSecs = [...adStarts.values()].reduce((a, b) => a + b, 0);
+            const expected = Math.ceil(adSegs.size - adSecs / 2);
+            assert.strictEqual(lags[lags.length - 1] - lags[0], expected,
+                f + ': ' + adSegs.size + ' ad segments, ' + adSecs.toFixed(3) + 's of ads');
+        });
+    }
 }
