@@ -9399,11 +9399,11 @@ function frozenPictureLog() {
             assert.strictEqual(logs.length, 0, 'the hidden span must not be compared');
             tick(1, 0);
             assert.strictEqual(logs.length, 1, 'one second of playhead with no frames is a freeze');
-            assert.ok(/Picture frozen \(#1\) — playhead ran 1\.0s with no new frames, page visible 1\.0s since it was last hidden, 6[0-9]\.0s after the last ad break, readyState 4, 936p, decode ok/.test(logs[0]), logs[0]);
+            assert.ok(/Picture frozen \(#1\) — playhead ran 1\.0s with no new frames, page visible 1\.0s since it was last hidden \(began 1\.0s after the page became visible: likely the browser restarting video decoding, not a stream fault\), 6[0-9]\.0s after the last ad break, readyState 4, 936p, decode ok/.test(logs[0]), logs[0]);
             tick(1, 0);
             assert.strictEqual(logs.length, 1, 'one line per freeze');
             tick(1, 30);
-            assert.ok(/Picture moving again after 2\.0s frozen \(playhead ran 2\.0s meanwhile\)/.test(logs[1]), logs[1]);
+            assert.ok(/Picture moving again after 2\.0s frozen \(playhead ran 2\.0s meanwhile\), page visible 3\.0s, a freeze that began as the page became visible$/.test(logs[1]), logs[1]);
             // A seek moves the playhead several seconds in one tick: not frozen playback.
             const n0 = logs.length;
             tick(1, 30); tick(8, 0); tick(1, 30);
@@ -9422,6 +9422,35 @@ function frozenPictureLog() {
             assert.ok(!logs.slice(before).some((m) => m.includes('moving again')), 'no moving-again line for a freeze the hide ended');
             g.noteFrozenPicture(null);
             g.noteFrozenPicture({});// never throws
+        });
+        check(file + ': a freeze just after the page becomes visible is labelled; later or never-hidden ones are not', () => {
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            const TAG = 'likely the browser restarting video decoding';
+            const run = (startHidden, visibleTicksBefore) => {
+                let hidden = startHidden, now = 1000000; const logs = [];
+                const fn = new Function('isDocumentHidden', 'playerBufferState', 'describeDecodeForLog', 'console', 'Date',
+                    block + '\n return { noteFrozenPicture };');
+                const g = fn(() => hidden, { inAdBreak: false, adBreakEndedAt: 0 }, () => 'decode ok', { log: (m) => logs.push(m) }, { now: () => now });
+                let frames = 100;
+                const v = { currentTime: 10, readyState: 4, paused: false, ended: false, videoHeight: 1080,
+                            getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) };
+                const tick = (dt, df) => { now += 1000; v.currentTime += dt; frames += df; g.noteFrozenPicture(v); };
+                tick(1, 0);
+                hidden = false;
+                for (let i = 0; i < visibleTicksBefore; i++) { tick(1, 30); }
+                tick(1, 0); tick(1, 0); tick(1, 30);
+                return logs;
+            };
+            const soon = run(true, 0);
+            assert.ok(soon[0].includes(TAG) && soon[0].includes('(began 1.0s after'), soon[0]);
+            assert.ok(soon[1].endsWith('a freeze that began as the page became visible'), soon[1]);
+            const at4 = run(true, 4);// first seen 4s after the return: inside the window
+            assert.ok(at4[0].includes('(began 4.0s after'), at4[0]);
+            const later = run(true, 5);// first seen 5s after the return: outside it
+            assert.ok(later.length === 2 && !later[0].includes(TAG) && !later[1].includes('began as the page'), later.join(' | '));
+            const never = run(false, 0);// never hidden: page load, not a return
+            assert.ok(never.length === 2 && !never[0].includes(TAG), never.join(' | '));
         });
     }
     check('frozen-picture helper is byte-identical across the four vaft files', () => {
