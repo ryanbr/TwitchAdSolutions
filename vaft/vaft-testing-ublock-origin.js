@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 791;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 792;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -73,12 +73,8 @@ twitch-videoad.js text/javascript
         scope.UriAttributeRegex = /URI="([^"]+)"/;
         scope.ClientID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         scope.BackupPlayerTypes = [
-            // TESTING ONLY (v691): same playerType as 'site' but platform ps4 rather than web.
-            // Measured clean at full quality on 41/41 channels with active PREROLLS
-            // (chardido/twizen-adblock, 2026-11-26) where every web form received the break.
-            // Their captures also found MIDROLLS reach site/ps4 and site/ps5 within seconds, so
-            // this is expected to help prerolls and cold starts, not mid-stream breaks.
-            'site-PS4',//Source, platform ps4
+            // 'site-PS4' ('site' on platform ps4, v691 / 68.5.23) removed in 68.5.117: kept for prerolls only, after two
+            // clean ones on 2026-12-01, it had ads on both prerolls logged since (2026-12-07 jynxzi, 2026-12-08 tfue).
             // Order matters: first clean type wins. 'embed' moved to end — field-observed
             // Twitch returns GQL 'server error' for streamPlaybackAccessToken on embed when
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
@@ -105,7 +101,7 @@ twitch-videoad.js text/javascript
         scope.FastAutoplayFirstTry = true;// Prepend autoplay when prior break exhausted Source-tier. Default on as of v638. Opt-out: twitchAdSolutions_fastAutoplayFirstTry=false.
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
         scope.RecoverFromSilentMute = true;// Issue #200: recover from silent Twitch re-mute on hard reload. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable.
-        scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];// Candidates worth probing only on a PREROLL. Mirrors twizen's per-shape `rolls` field: they measured site/ps4 clean at full quality on 41/41 channels with active prerolls, but reaching the break within seconds on midrolls — and local logs agree, 2/2 midrolls contaminated (2026-12-01). Probing it on a midroll costs a token + m3u8 fetch (~0.5s warm, ~0.9s cold) for a source the data says will be contaminated, so it is dropped from the iteration there. Gating it this way also makes the preroll test free: the candidate only fires on the case it claims.
+        scope.PrerollOnlyBackupPlayerTypes = [];// Candidates probed only on a PREROLL (twizen's per-shape `rolls` field). Empty since 68.5.117, when its one entry, site-PS4, was removed; the midroll gate that reads it is kept for a future candidate.
         scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
         scope.DisableOfflineGuard = false;// While navigator.onLine reads false AND the worker's m3u8 polling has gone quiet, stall fixes that spend budget (reload cap, wedge escalation, loading-circle reload) are skipped instead of burned on requests that cannot succeed — they are needed once the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0. Default on. Set twitchAdSolutions_disableOfflineGuard=true to turn the guard OFF if onLine misreports on your setup and you would rather vaft always attempt recovery.
@@ -2808,7 +2804,19 @@ twitch-videoad.js text/javascript
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
                                         if (!streamInfo.LoggedBackupAdsByType.has(playerType)) {
                                             streamInfo.LoggedBackupAdsByType.add(playerType);
-                                            console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));
+                                            // Its own ad's declared length and end against the main stream's: a backup only helps if its ad
+                                            // ends sooner, and on a pre-roll each backup's ad starts later than main's.
+                                            const backupAdWindow = getDeclaredAdWindow(m3u8Text);
+                                            const backupAdEnd = Math.max(backupAdWindow.podEndMs, backupAdWindow.endMs);
+                                            const mainAdEnd = Math.max(streamInfo.AdPodEndAt || 0, streamInfo.AdDeclaredEndAt || 0);
+                                            let backupAdNote = ' (no ad length declared)';
+                                            if (backupAdEnd > 0) {
+                                                const endDiff = mainAdEnd > 0 ? (backupAdEnd - mainAdEnd) / 1000 : NaN;
+                                                backupAdNote = ' (' + (backupAdWindow.podSeconds > 0 ? backupAdWindow.podSeconds + 's pod' : backupAdWindow.seconds.toFixed(1) + 's declared')
+                                                    + (!Number.isFinite(endDiff) ? '' : Math.abs(endDiff) < 0.5 ? ', ends with the main stream\'s ad'
+                                                        : ', ends ' + Math.abs(endDiff).toFixed(1) + 's ' + (endDiff > 0 ? 'after' : 'before') + ' the main stream\'s ad') + ')';
+                                            }
+                                            console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + backupAdNote);
                                         }
                                     }
                                     if (isFullyCachedPlayerType) {
