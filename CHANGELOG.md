@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Added
+- **vaft-testing 715.0.71 — opt-in: request backup streams signed out.** For testing whether your account's ad break follows the replacement streams (#338). With `localStorage.twitchAdSolutions_backupTokensSignedOut = 'true'`, the replacement streams vaft fetches during a break are requested as a signed-out viewer would: without your login, Twitch's integrity token or your session ID, and with a separate random device ID. Your own stream and everything else stay signed in. Off by default; the debug line `Blocking ads (...) — ..., signed-out token` shows when it was used. Twitch can still link these requests to you by IP address and the stream request's parameters, so treat it as an experiment. Channels that need you signed in (subscriber-only, age-restricted) will find no replacement stream this way. Idea from changeover (`b71972f`), which keeps the session ID.
+
+### Added
 - **vaft-testing 715.0.70 — tries a backup stream requested as an iPhone/iPad client.** When the main stream has ads, testing now also tries the `site` stream asked for as the iOS app would (`site-IOS`), right after the normal `site` one. AdGuard Extra requests all its replacement streams this way; nobody has measured whether it gets fewer ads, so this is an experiment, like `site-PS4`. The debug log names it (`Blocking midroll ads (site-IOS)` or `Backup stream (site-IOS) also has ads`), so field logs will show whether it is worth keeping. It costs one more request per break when `site` has ads.
 
 ### Fixed

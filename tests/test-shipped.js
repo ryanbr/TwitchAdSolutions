@@ -5658,7 +5658,9 @@ function recoveryDiagnostics() {
             assert.strictEqual(run('', { Resolution: '1920x1080' }), '');
             assert.strictEqual(run('852x480 30fps avc1.4D401F', undefined), ', variant 852x480 30fps avc1.4D401F');
             assert.ok(src.includes("backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);"));
-            assert.ok(src.includes(" : ' (warm cache)'}${variantNote}`);"));
+            // The testing pair notes signed-out backup tokens (715.0.71) between the cache note and the variant.
+            assert.ok(src.includes(" : ' (warm cache)'}${variantNote}`);")
+                || src.includes(" : ' (warm cache)'}${BackupTokensSignedOut ? ', signed-out token' : ''}${variantNote}`);"));
         });
         check(file + ': the break summary names the backup, the ad-laden types and the fresh tokens, read before the teardown clears them', () => {
             const fn = extractFunction(file, 'processM3U8');
@@ -8845,7 +8847,7 @@ function candidatePlatform() {
             assert.ok(src.includes("'site-PS4',//Source, platform ps4"), 'candidate missing');
             assert.ok(src.includes('platform: platform'), 'platform not taken from the parsed value');
         });
-        const PRELUDE = 'let __body = null;\nfunction gqlRequest(b) { __body = b; return Promise.resolve({}); }'
+        const PRELUDE = 'let __body = null;\nlet BackupTokensSignedOut = false;\nfunction gqlRequest(b) { __body = b; return Promise.resolve({}); }'
             + '\nfunction __vars() { return __body && __body.variables; }';
         const { getAccessToken, parseBackupCandidate, __vars } = load(
             [extractFunction(f, 'parseBackupCandidate'), extractFunction(f, 'getAccessToken')],
@@ -9199,6 +9201,7 @@ asyncChecks.then(() => {
     frozenPictureLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
+    signedOutBackupTokens();
     playerWarningGate();
     iosCompat();
     realComplete30();
@@ -9485,5 +9488,52 @@ function bufferingPauseNotIntent() {
     check('isPlayerBufferingPause is byte-identical across the four vaft files', () => {
         const vals = VAFT.map((f) => extractFunction(f, 'isPlayerBufferingPause'));
         assert.ok(vals.every((v) => v === vals[0]));
+    });
+}
+
+// Signed-out backup tokens (testing 715.0.71, opt-in): jackboykin/changeover b71972f, #338. Backup
+// token requests drop the login, integrity token AND the page's Client-Session-Id (changeover keeps
+// that one), and send their own random device ID. The ad-tracking events stay signed in. Runs the
+// shipped gqlRequest and captures the headers it hands the main thread.
+function signedOutBackupTokens() {
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    for (const file of TESTING) {
+        check(file + ': signed-out backup tokens send no login, integrity or session headers', () => {
+            const fn = new Function('postMessage', extractFunction(file, 'gqlRequest')
+                + `\nlet pendingFetchRequests = new Map(); let ClientID = 'cid'; let GQLDeviceID = 'page-device';
+                let AuthorizationHeader = 'OAuth secret'; let ClientIntegrityHeader = 'integrity'; let ClientVersion = 'v1';
+                let ClientSession = 'page-session'; let SignedOutDeviceID = null;
+                return { gqlRequest, sod: () => SignedOutDeviceID };`);
+            const sent = [];
+            const g = fn((m) => sent.push(m.value.options.headers));
+            g.gqlRequest({});
+            assert.deepStrictEqual(sent[0], { 'Client-ID': 'cid', 'X-Device-Id': 'page-device', 'Authorization': 'OAuth secret',
+                'Client-Integrity': 'integrity', 'Client-Version': 'v1', 'Client-Session-Id': 'page-session' }, 'signed in is unchanged');
+            g.gqlRequest({}, true);
+            g.gqlRequest({}, true);
+            assert.deepStrictEqual(Object.keys(sent[1]).sort(), ['Client-ID', 'Client-Version', 'X-Device-Id']);
+            assert.ok(/^[a-z0-9]{32}$/.test(sent[1]['X-Device-Id']), 'a random 32-character device ID');
+            assert.notStrictEqual(sent[1]['X-Device-Id'], 'page-device', 'never the page\'s own device ID');
+            assert.strictEqual(sent[2]['X-Device-Id'], sent[1]['X-Device-Id'], 'kept for the worker\'s lifetime');
+        });
+        check(file + ': only backup tokens go signed out, opt-in by the exact string true, and injected', () => {
+            const src = read(file);
+            assert.ok(src.includes('scope.BackupTokensSignedOut = false;'), 'default off');
+            assert.ok(src.includes('return gqlRequest(body, BackupTokensSignedOut === true);'), 'getAccessToken passes the flag');
+            assert.ok(src.includes('gqlRequest(batch).then('), 'the ad-tracking events stay signed in');
+            assert.ok(src.includes('                    BackupTokensSignedOut = ${BackupTokensSignedOut};\n'), 'injected into the worker');
+            const at = src.indexOf("const lsBackupTokensSignedOut = localStorage.getItem('twitchAdSolutions_backupTokensSignedOut');");
+            const block = src.slice(at, src.indexOf('const lsHideAdOverlay', at));
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let BackupTokensSignedOut = false;\n' + block + '\nreturn BackupTokensSignedOut;')(
+                { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
+            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('false').on, run('false').logs.length], [false, 0, false, 0]);
+            assert.ok(run('true').on && /SIGNED OUT/.test(run('true').logs[0]));
+            assert.ok(!run('yes').on && /ignored, so backup tokens stay signed in/.test(run('yes').logs[0]));
+        });
+    }
+    check('release vaft does not carry signed-out backup tokens', () => {
+        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+            assert.ok(!read(f).includes('BackupTokensSignedOut'), f);
+        }
     });
 }
