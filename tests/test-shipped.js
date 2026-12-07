@@ -862,6 +862,31 @@ console.log('--- capture fixture run selection (shipped) ---');
             run(win, { n: 4 });
             assert.deepStrictEqual(win.__tasCapture.map((c) => c.n), [3, 4]);
         });
+        check(f + ': after a dump, "armed" waits for an ad-laden poll; the first capture announces at once', () => {
+            const src = read(f);
+            const at = src.indexOf("} else if (e.data.key == 'CapturePlaylist') {");
+            const open = src.indexOf('{', at + 2);
+            let depth = 0, end = -1;
+            for (let k = open; k < src.length; k++) {
+                if (src[k] === '{') { depth++; } else if (src[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+            }
+            const body = src.slice(open + 1, end);
+            const logs = [];
+            const run = (win, value) => new Function('window', 'console', 'e', body)(win, { log: (m) => logs.push(m) }, { data: { value } });
+            const fresh = {};
+            run(fresh, { n: 1, rawHasAds: false });
+            assert.strictEqual(logs.length, 1, 'a page\'s first capture announces on its first poll');
+            const win = { __tasCapture: [{ n: 1 }], __tasCaptureDumped: true };
+            logs.length = 0;
+            run(win, { n: 2, rawHasAds: false });
+            run(win, { n: 3, rawHasAds: false });
+            assert.strictEqual(logs.length, 0, 'trailing polls after a dump do not announce a new break');
+            assert.deepStrictEqual(win.__tasCapture.map((c) => c.n), [2, 3], 'but they are still kept');
+            run(win, { n: 4, rawHasAds: true });
+            assert.strictEqual(logs.length, 1, 'the next ad-laden poll announces it');
+            run(win, { n: 5, rawHasAds: true });
+            assert.strictEqual(logs.length, 1, 'once');
+        });
         check(f + ': the budget reset is handled in the worker\'s own inbox', () => {
             const src = read(f);
             const blobStart = src.indexOf('${declareOptions.toString()}');
