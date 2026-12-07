@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.108
+// @version      68.5.109
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 194;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 195;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3743,6 +3743,7 @@
                         if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) <= 2000) {
                             return;// our own pause (pause/play fix, MSE-teardown) — not user intent
                         }
+                        notePauseEdge(video, 'pause');
                         if (isDocumentHidden() && !DisableBackgroundResume) {
                             // A hidden-tab pause can't be the player's pause button — it's Twitch
                             // pausing a background tab at ad time (issue #255), not user intent.
@@ -3752,10 +3753,12 @@
                         playerBufferState.userPauseIntent = true;
                     });
                     video.addEventListener('play', () => {
+                        notePauseEdge(video, 'play');
                         playerBufferState.userPauseIntent = false;
                         playerBufferState.loggedPauseIntent = false;
                     });
                 }
+                noteFrozenPicture(video);
             }
         }
         if (playerForMonitoringBuffering) {
@@ -4400,6 +4403,107 @@
             playerBufferState.adStallEl = video || null;
             playerBufferState.adStallLastT = Number.isFinite(ct) ? ct : -1;
             playerBufferState.adStallLastAt = now;
+        } catch {}
+    }
+    // Log-only: a still picture on a visible page while the playhead keeps moving (audio plays,
+    // no new frames): a freeze. 2026-12-07, release v194: the stream froze on a still picture after
+    // a break in a background tab and came back by itself, with no vaft line. Browsers stop decoding
+    // video in a hidden tab (see isDocumentHidden), so the baseline is dropped while hidden and
+    // the log says how long the page had been visible again. Called on every monitor tick; capped
+    // (first 10 freezes, then every 10th); never throws.
+    const frozenPictureState = { el: null, time: -1, frames: -1, frozenFor: 0, frozenSince: 0, logged: false, counted: false, count: 0, visibleSince: 0, sawHidden: false };
+    function noteFrozenPicture(video) {
+        const st = frozenPictureState;
+        try {
+            const now = Date.now();
+            const endFreeze = () => { st.frozenFor = 0; st.frozenSince = 0; st.logged = false; st.counted = false; };// silently: no 'moving again' line
+            const reset = () => { st.time = -1; st.frames = -1; endFreeze(); };
+            if (!video || typeof video.getVideoPlaybackQuality !== 'function') { reset(); return; }
+            if (isDocumentHidden()) {
+                st.sawHidden = true;
+                st.visibleSince = 0;
+                reset();
+                return;
+            }
+            if (!st.visibleSince) { st.visibleSince = now; }
+            if (st.el !== video) { st.el = video; reset(); }
+            const t = Number(video.currentTime) || 0;
+            const f = video.getVideoPlaybackQuality().totalVideoFrames;
+            const prevT = st.time, prevF = st.frames;
+            st.time = t;
+            st.frames = f;
+            if (prevT < 0 || video.paused || video.ended || video.readyState < 2) { endFreeze(); return; }
+            const dt = t - prevT;
+            if (f > prevF) {
+                if (st.logged) {
+                    console.log('[AD DEBUG] Picture moving again after ' + ((now - st.frozenSince) / 1000).toFixed(1) + 's frozen (playhead ran ' + st.frozenFor.toFixed(1) + 's meanwhile), page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's');
+                }
+                st.frozenFor = 0;
+                st.frozenSince = 0;
+                st.logged = false;
+                st.counted = false;
+                return;
+            }
+            if (dt <= 0.2) { return; }// playhead not moving either: a stall, which the stall checks own
+            if (dt > 5) { endFreeze(); return; }// a seek (gap seek, nudge, catch-up), not playback: rebaseline
+            if (!st.frozenSince) { st.frozenSince = now; }
+            st.frozenFor += dt;
+            if (st.counted || st.frozenFor < 1) { return; }
+            st.counted = true;// one count per freeze, printed or not
+            st.count++;
+            if (st.count > 10 && st.count % 10 !== 0) { return; }
+            st.logged = true;
+            let brk = 'no ad break seen yet';
+            if (playerBufferState.inAdBreak) {
+                brk = 'during an ad break';
+            } else if (playerBufferState.adBreakEndedAt) {
+                brk = ((now - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the last ad break';
+            }
+            const vis = 'page visible ' + ((now - st.visibleSince) / 1000).toFixed(1) + 's' + (st.sawHidden ? ' since it was last hidden' : '');
+            console.log('[AD DEBUG] Picture frozen (#' + st.count + ') — playhead ran ' + st.frozenFor.toFixed(1) + 's with no new frames, ' + vis + ', ' + brk + ', readyState ' + video.readyState + ', ' + video.videoHeight + 'p, ' + describeDecodeForLog(video));
+        } catch {}
+    }
+    // Log-only: every pause of the player's <video> that vaft did not cause, and the play that ends
+    // it. Field logs (2026-12-07, release v193 and v194) reported a stopped stream with no vaft line;
+    // those were freezes (see noteFrozenPicture), but a real pause was equally invisible: nothing
+    // showed who paused it, when, or whether the page was hidden. Capped (first 20, then every 20th); never throws.
+    const pauseLogState = { count: 0, pausedAt: 0, logged: false, lastEl: null };
+    function notePauseEdge(video, kind) {
+        try {
+            const now = Date.now();
+            const hidden = isDocumentHidden();
+            const where = 'page ' + (hidden ? 'hidden' : 'visible') + ', readyState ' + video.readyState + ', playhead ' + (Number(video.currentTime) || 0).toFixed(1) + 's';
+            if (kind === 'pause') {
+                pauseLogState.count++;
+                pauseLogState.pausedAt = now;
+                const n = pauseLogState.count;
+                const el = pauseLogState.lastEl === null ? 'first element seen' : (pauseLogState.lastEl === video ? 'same element' : 'new element');
+                pauseLogState.lastEl = video;
+                pauseLogState.logged = n <= 20 || n % 20 === 0;
+                if (!pauseLogState.logged) { return; }
+                let brk = 'no ad break seen yet';
+                if (playerBufferState.inAdBreak) {
+                    brk = 'during an ad break';
+                } else if (playerBufferState.adBreakEndedAt) {
+                    brk = ((now - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the last ad break';
+                }
+                let ps = '';
+                try {
+                    const p = playerForMonitoringBuffering && playerForMonitoringBuffering.player;
+                    if (p && typeof p.getState === 'function') { ps = ', player state ' + p.getState(); }
+                } catch {}
+                console.log('[AD DEBUG] Video paused, not by vaft (#' + n + ') — ' + where + ', ' + brk + ', ' + el + ps);
+                return;
+            }
+            if (kind === 'play' && pauseLogState.pausedAt) {
+                const secs = ((now - pauseLogState.pausedAt) / 1000).toFixed(1);
+                const wasLogged = pauseLogState.logged;
+                pauseLogState.pausedAt = 0;
+                pauseLogState.logged = false;
+                if (wasLogged) {
+                    console.log('[AD DEBUG] Video playing again after ' + secs + 's paused — ' + where);
+                }
+            }
         } catch {}
     }
     // The decoder's own view, for the freeze lines: frames decoded, dropped and corrupted on this element (totals
