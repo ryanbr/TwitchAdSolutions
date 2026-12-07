@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.108 — a video paused in a background tab is resumed without waiting for you to come back.** Twitch can pause the player while its tab is hidden. Release vaft only resumed it once the tab was focused again, so anyone listening in the background lost audio. vaft now resumes it straight away while the tab is still hidden, retrying a few times over ~4s, and prints `Twitch paused a hidden tab … resuming`. A pause that comes back after two rounds in one hidden stretch is treated as deliberate (a media key) and left alone. Returning to the tab also retries the resume twice and logs it, and a refused `play()` is now logged instead of dropped. Ported from the testing scripts, where it has run since v672 (#255). Opt out with `localStorage.twitchAdSolutions_disableBackgroundResume = 'true'`.
+
 ### Changed
 - **vaft 68.5.107 / vaft-testing 715.0.67 — copying out a playlist capture frees room for the next one.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. The 120-poll limit counted every poll since the page loaded, so after two or three ad breaks the next long one was cut off partway (on 2026-12-07 a two-ad break kept only 31 polls and lost its second ad). Running `tasCaptureFixture()` now resets the limit, and the copied polls are cleared when the next one arrives, so running it twice still returns the same capture. Nothing changes with the flag off.
 
