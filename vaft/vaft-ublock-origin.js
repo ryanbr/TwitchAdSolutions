@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 199;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 200;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -657,6 +657,7 @@ twitch-videoad.js text/javascript
                             // A reload inside the window resets the playhead, so the difference would measure the reload, not the release.
                             if (playerBufferState.lastReloadAt !== reloadAt0) { console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): not measured — the player reloaded within 3s (now ' + v.currentTime.toFixed(1) + 's, readyState ' + v.readyState + ', paused ' + v.paused + ')'); return; }
                             console.log('[AD DEBUG] Early release outcome (' + e.data.source + '): playhead ' + (Number.isFinite(t0) && v === ev ? 'advanced ' + (v.currentTime - t0).toFixed(1) + 's in 3s' : 'on a new element, now ' + v.currentTime.toFixed(1) + 's') + ', readyState ' + v.readyState + ', paused ' + v.paused + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));
+                            logAvOffset('3s after early release');
                             // Frozen in a hole with live data loaded past it: seek there now rather than leave the viewer on a
                             // still picture until the 4s skipped-reload check reloads. Same element only, and not after a reload.
                             const advanced = (Number.isFinite(t0) && v === ev) ? v.currentTime - t0 : NaN;
@@ -705,6 +706,7 @@ twitch-videoad.js text/javascript
                                 doTwitchPlayerTask(false, true, 'early');
                             } else if (resumed) {
                                 playerBufferState.reloadSkippedAt = Date.now();
+                                logAvOffset('~20s after the break, reload skipped', 16000);
                                 logRecoveryOutcome('Skipped-reload follow-up', 16000);// ~20s after the break: did the kept skip stay good
                                 console.log('[AD DEBUG] Skipped-reload check: playback resumed without it — playhead advanced ' + advanced.toFixed(1) + 's in 4s, ' + (Number.isFinite(frames) ? frames + ' frames, ' : '') + desc + (Number.isFinite(behindLive) ? ', ' + behindLive.toFixed(1) + 's behind live' : '') + fromBackup);
                             } else if (v && v.paused && playerBufferState.userPauseIntent) {
@@ -738,6 +740,7 @@ twitch-videoad.js text/javascript
                                         const moving = v2 && v2 === v && !v2.paused && v2.readyState >= 3 && adv >= 1;
                                         if (moving && !(fr >= 0 && fr < 3)) {
                                             playerBufferState.reloadSkippedAt = Date.now();
+                                            logAvOffset('~20s after the break, reload skipped', 16000);
                                             logRecoveryOutcome('Skipped-reload follow-up', 16000);
                                             console.log('[AD DEBUG] Skipped-reload ' + (gap.how === 'gap' ? 'gap seek' : 'decoder nudge') + ': playback resumed — playhead advanced ' + adv.toFixed(1) + 's in 3s, ' + (Number.isFinite(fr) ? fr + ' frames, ' : '') + desc2);
                                         } else if (v2 && v2.paused && playerBufferState.userPauseIntent) {
@@ -4395,6 +4398,58 @@ twitch-videoad.js text/javascript
             }
         } catch {}
         return null;
+    }
+    // Log-only: how far the picture on screen is from the playhead, which follows the sound. Each
+    // requestVideoFrameCallback reports the presented frame's own timestamp (mediaTime), so the playhead minus
+    // it is how far the picture trails the audio. Added after a 2026-12-07 report of audio out of sync,
+    // suspected to follow the skipped end-of-break reload (EarlyReleaseSkipReload). Samples up to 12 frames
+    // within 1.5s and prints the median. What it cannot see: audio and video misaligned inside the buffer
+    // itself, which still play in step by timestamp; an in-step reading while sync is visibly wrong points
+    // there. delayMs > 0 runs it that much later. Main scope; never throws.
+    let avCheckUnsupportedLogged = false;
+    function logAvOffset(label, delayMs) {
+        try {
+            if (delayMs > 0) { setTimeout(() => logAvOffset(label, 0), delayMs); return; }
+            const head = '[AD DEBUG] A/V check (' + label + '): ';
+            const v = getPlayerVideoElement();
+            if (!v) { console.log(head + 'no player video element'); return; }
+            if (typeof v.requestVideoFrameCallback !== 'function') {
+                if (!avCheckUnsupportedLogged) {
+                    avCheckUnsupportedLogged = true;
+                    console.log(head + 'not measured (this browser has no requestVideoFrameCallback)');
+                }
+                return;
+            }
+            if (isDocumentHidden()) { console.log(head + 'not measured (page hidden: no frames are presented)'); return; }
+            if (v.paused) { console.log(head + 'not measured (paused)'); return; }
+            const diffs = [];
+            let done = false;
+            const finish = () => {
+                if (done) { return; }
+                done = true;
+                try {
+                    if (diffs.length < 3) {
+                        console.log(head + 'only ' + diffs.length + ' frame(s) presented in 1.5s (picture frozen?), playhead ' + (Number(v.currentTime) || 0).toFixed(1) + 's, readyState ' + v.readyState);
+                        return;
+                    }
+                    diffs.sort((a, b) => a - b);
+                    const med = diffs[diffs.length >> 1];
+                    const where = Math.abs(med) < 0.05 ? 'picture in step with the sound'
+                        : 'picture ' + Math.abs(med).toFixed(2) + 's ' + (med > 0 ? 'behind' : 'ahead of') + ' the sound';
+                    console.log(head + where + ' (median of ' + diffs.length + ' frames, spread ' + (diffs[diffs.length - 1] - diffs[0]).toFixed(3) + 's), ' + v.videoHeight + 'p');
+                } catch {}
+            };
+            const onFrame = (now, meta) => {
+                if (done) { return; }
+                try {
+                    if (meta && Number.isFinite(meta.mediaTime)) { diffs.push(v.currentTime - meta.mediaTime); }
+                    if (diffs.length >= 12) { finish(); return; }
+                    v.requestVideoFrameCallback(onFrame);
+                } catch {}
+            };
+            v.requestVideoFrameCallback(onFrame);
+            setTimeout(finish, 1500);
+        } catch {}
     }
     // A recovery action logs what it tried; this logs, delayMs later, whether it worked: the playhead, decoded
     // frames (only when the page was visible at both ends, as a hidden page decodes no video), readyState and
