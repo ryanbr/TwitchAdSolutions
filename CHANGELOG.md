@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.107 / vaft-testing 715.0.67 — copying out a playlist capture frees room for the next one.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. The 120-poll limit counted every poll since the page loaded, so after two or three ad breaks the next long one was cut off partway (on 2026-12-07 a two-ad break kept only 31 polls and lost its second ad). Running `tasCaptureFixture()` now resets the limit, and the copied polls are cleared when the next one arrives, so running it twice still returns the same capture. Nothing changes with the flag off.
+
 ### Added
 - **vaft-testing 715.0.66 — when every backup has ads, the ones already fetched are checked again.** During the hold that starts when every replacement stream has ads, the other full-quality streams this break already fetched are rechecked on the stream address they already have, and one is played as soon as it has been ad-free on two checks in a row. It asks Twitch for no new stream, so Twitch has no fresh viewer to give a new ad. A debug line after each break says how often they were rechecked and which one played. Ported from TTV-AB 32.0.0.
 

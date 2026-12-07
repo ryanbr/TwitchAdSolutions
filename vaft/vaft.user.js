@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.106
+// @version      68.5.107
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 192;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 193;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -571,6 +571,8 @@
                             AuthorizationHeader = e.data.value;
                         } else if (e.data.key == 'ArmCapture') {
                             armCaptureForCsai();
+                        } else if (e.data.key == 'ResetCaptureBudget') {
+                            CaptureCount = 0;// tasCaptureFixture() ran: the polls are copied out, so the next break gets the whole budget
                         } else if (e.data.key == 'FetchResponse') {
                             const responseData = e.data.value;
                             if (pendingFetchRequests.has(responseData.id)) {
@@ -799,6 +801,12 @@
                         // 'armed' line never appeared, and nothing threw, because the send
                         // succeeded and only the receipt was missing. Broken since v68.5.32.
                         const cap = window.__tasCapture || (window.__tasCapture = []);
+                        // The first poll after a dump starts a new capture: the dumped polls go, and the
+                        // worker's budget was reset with the dump. Until then a repeat dump returns the same fixture.
+                        if (window.__tasCaptureDumped) {
+                            window.__tasCaptureDumped = false;
+                            cap.length = 0;
+                        }
                         cap.push(e.data.value);
                         if (cap.length === 1) {
                             console.log('[AD DEBUG] Playlist capture armed — polls are accumulating in window.__tasCapture; dump with copy(JSON.stringify(window.tasCaptureFixture()))');
@@ -5642,7 +5650,7 @@
             console.log('[AD DEBUG] Capture held ' + picked.runs + ' separate runs of polls (gaps over 10s) — the fixture keeps the ' + cap.length + ' polls of ' + (cap.some((c) => c.rawHasAds) ? 'the run with the ad break' : 'the last run') + ' and leaves out ' + picked.dropped);
         }
         const withAds = cap.filter((c) => c.rawHasAds);
-        return {
+        const fixture = {
             description: 'REPLACE ME: roll type, logged in/out, pod length, what is interesting about it',
             capturedAt: new Date().toISOString().slice(0, 10),
             channel: 'fixturechannel',
@@ -5674,6 +5682,12 @@
                 leakedAdSegments: Math.max(0, ...cap.map((c) => c.leakedAdSegments || 0))
             }
         };
+        // Free the poll cap for the next break. It counts every poll since the page loaded, so after
+        // two or three breaks a long pod was cut off mid-break (2026-12-07: 31 polls left, the pod's
+        // second ad truncated). The dumped polls stay until the next one arrives, so dumping twice works.
+        window.__tasCaptureDumped = true;
+        postTwitchWorkerMessage('ResetCaptureBudget');
+        return fixture;
     };
     window.simulateAds = (depth) => {
         if (depth === undefined || depth < 0) {

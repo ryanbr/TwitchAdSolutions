@@ -797,7 +797,7 @@ console.log('--- capture fixture run selection (shipped) ---');
             assert.ok(i > 0 && j > i, 'builder found');
             const logs = [];
             const win = { __tasCapture: seq(0, 5).concat(seq(2089138, 12, 2, 9)) };
-            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win, { log: (m) => logs.push(m) });
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win, { log: (m) => logs.push(m) }, () => {});
             const fx = win.tasCaptureFixture();
             assert.strictEqual(fx.polls, 12);
             assert.strictEqual(fx.mediaPolls.length, 12);
@@ -809,18 +809,67 @@ console.log('--- capture fixture run selection (shipped) ---');
             // A contiguous capture logs nothing extra.
             const logs2 = [];
             const win2 = { __tasCapture: seq(0, 6, 1, 4) };
-            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win2, { log: (m) => logs2.push(m) });
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win2, { log: (m) => logs2.push(m) }, () => {});
             assert.strictEqual(win2.tasCaptureFixture().polls, 6);
             assert.strictEqual(logs2.length, 0);
             // A run that opens on the previous channel's leftover poll names the break's variant.
             const cap3 = seq(0, 6, 2, 4).map((c, k) => Object.assign({}, c, { variantUrl: k === 0 ? 'https://old.example/v.m3u8' : 'https://new.example/v.m3u8' }));
             const win3 = { __tasCapture: cap3 };
-            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win3, { log: () => {} });
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win3, { log: () => {} }, () => {});
             assert.strictEqual(win3.tasCaptureFixture().variantUrl, 'https://new.example/v.m3u8');
             // With no ad-laden poll, the first named variant still comes back.
             const win4 = { __tasCapture: cap3.map((c) => Object.assign({}, c, { rawHasAds: false })) };
-            new Function('window', 'console', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win4, { log: () => {} });
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(win4, { log: () => {} }, () => {});
             assert.strictEqual(win4.tasCaptureFixture().variantUrl, 'https://old.example/v.m3u8');
+        });
+        // 68.5.107: a dump frees the poll cap for the next break, and the dumped polls stay until the
+        // next one arrives, so dumping twice returns the same fixture.
+        check(f + ': a dump resets the worker\'s poll budget and keeps the polls for a repeat dump', () => {
+            const src = read(f);
+            const i = src.indexOf('    window.tasCaptureFixture = () => {');
+            const j = src.indexOf('\n    };\n', i);
+            const sent = [];
+            const win = { __tasCapture: seq(0, 6, 2, 4) };
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(
+                win, { log: () => {} }, (k) => sent.push(k));
+            const first = JSON.stringify(win.tasCaptureFixture());
+            assert.deepStrictEqual(sent, ['ResetCaptureBudget']);
+            assert.strictEqual(win.__tasCaptureDumped, true);
+            assert.strictEqual(JSON.stringify(win.tasCaptureFixture()), first, 'a repeat dump changed');
+            // Nothing captured: no reset is sent.
+            const sent2 = [];
+            const win2 = { __tasCapture: [] };
+            new Function('window', 'console', 'postTwitchWorkerMessage', extractFunction(f, 'pickCaptureRun') + '\n' + src.slice(i, j + 6))(
+                win2, { log: () => {} }, (k) => sent2.push(k));
+            assert.strictEqual(win2.tasCaptureFixture(), null);
+            assert.deepStrictEqual(sent2, []);
+        });
+        check(f + ': the first poll after a dump starts a new capture', () => {
+            const src = read(f);
+            const at = src.indexOf("} else if (e.data.key == 'CapturePlaylist') {");
+            assert.ok(at > 0, 'CapturePlaylist branch not found');
+            const open = src.indexOf('{', at + 2);
+            let depth = 0, end = -1;
+            for (let k = open; k < src.length; k++) {
+                if (src[k] === '{') { depth++; } else if (src[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+            }
+            const body = src.slice(open + 1, end);
+            const run = (win, value) => new Function('window', 'console', 'e', body)(win, { log: () => {} }, { data: { value } });
+            const win = { __tasCapture: [{ n: 1 }, { n: 2 }], __tasCaptureDumped: true };
+            run(win, { n: 3 });
+            assert.deepStrictEqual(win.__tasCapture, [{ n: 3 }]);
+            assert.strictEqual(win.__tasCaptureDumped, false);
+            run(win, { n: 4 });
+            assert.deepStrictEqual(win.__tasCapture.map((c) => c.n), [3, 4]);
+        });
+        check(f + ': the budget reset is handled in the worker\'s own inbox', () => {
+            const src = read(f);
+            const blobStart = src.indexOf('${declareOptions.toString()}');
+            const inbox = src.indexOf("self.addEventListener('message'", blobStart);
+            const reset = src.indexOf("e.data.key == 'ResetCaptureBudget'");
+            const blobEnd = src.indexOf('`', src.indexOf("} else if (e.data.key == 'ArmCapture') {"));
+            assert.ok(blobStart > 0 && inbox > blobStart && reset > inbox && reset < blobEnd, 'ResetCaptureBudget is not in the worker inbox');
+            assert.ok(/'ResetCaptureBudget'\) \{\s*CaptureCount = 0;/.test(src), 'the reset does not zero CaptureCount');
         });
     }
     check('capture run selection: byte-identical in all four vaft files', () => {
