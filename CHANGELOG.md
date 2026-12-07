@@ -1,4 +1,6 @@
-## Unreleased
+## v68.5.112 (2026-12-07)
+
+Versions: vaft 68.5.112 (internal 198), vaft testing 715.0.72 (787); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.57.
 
 ### Added
 - **vaft 68.5.112 — tries a backup stream requested as an iPhone/iPad client.** When the stream you are watching has ads, vaft now also tries the `site` stream asked for as the iOS app would (`site-IOS`), right after the normal `site` one, before the other types. Tested first in vaft-testing 715.0.70: on its first field break it was clean at the full 1080p60 quality being watched, after `site` had an ad. It is not yet shown to have fewer ads than a fresh web request, so it is an extra option rather than a replacement. The debug log names it (`Blocking ads (site-IOS)` or `Backup stream (site-IOS) also has ads`). It costs one more request on breaks where `site` has ads.
