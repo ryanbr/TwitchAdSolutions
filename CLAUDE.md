@@ -54,7 +54,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.106/192, video-swap-new 1.114/82, strip 1.20/37, twitch-brave-fix 1.3.4. Testing: vaft 715.0.65/780, video-swap-new -/647. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.106/192, video-swap-new 1.114/82, strip 1.20/37, twitch-brave-fix 1.3.4. Testing: vaft 715.0.66/781, video-swap-new -/647. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -384,6 +384,8 @@ The master-dependent paths (`getStreamUrlForResolution`, the codec tiering, the 
 ## Testing
 
 Testing files include experimental features (ad completion spoofing, lower thresholds, removed pruneStreamInfos). Don't apply to main scripts without explicit request.
+
+**Held-session recheck** (testing 715.0.66, TTV-AB 32.0.0 `bd603f93`). While the all-ad-laden hold plays (see "Every backup type ad-laden" under Key Architecture), the hold fetches only its own type. Every other full-quality AVC session this break found ad-laden (`HeldSessionRecheck.sessions`, recorded in the search loop, newest per type, never `autoplay`) is now rechecked on the playlist URL it already has: no token, so no new viewer session for Twitch to give its own ad. A session is served after two ad-free looks in a row with an advancing `MEDIA-SEQUENCE`, upstream's rule, so one stale answer cannot select it; its master goes back into `BackupEncodingsM3U8Cache`, so the held polls that follow fetch it, and the commit reads `clean again on the same session`. At most 4 are fetched per held poll, in parallel with a 3s timeout; a failed fetch (an expired token) drops the session. Logs `Held session (<type>) ad-free on two rechecks â€¦` once per break and a `Held sessions:` summary after `Finished blocking ads` (checks, ad-free looks with the first time, which type was served). Field case behind it: 2026-12-06/07 logs where every type was clean on a fresh session within a second of having ads, and the next poll moved on to a new token anyway (11 tokens in a 41s break). Differences from upstream, deliberate: upstream runs rechecks only in idle time, ours run inline on the held poll (a held poll can wait up to 3s more); and it does not change what happens when the 20s hold runs out. `heldSessionRecheck` in `tests/test-shipped.js` runs both sliced blocks from the two testing files; mutation-checked.
 
 Testing-only functions also serialized into the worker blob (same no-outer-scope rule as the shared list above): `isSameCodecVariant` (715.0.41). `parseBackupCandidate` (v692) is in the release pair too since 68.5.23. `absolutizePlaylistUris` was promoted to the release pair in v68.5.22.
 

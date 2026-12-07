@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.65
+// @version      715.0.66
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 780;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 781;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -208,6 +208,7 @@
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
+            HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
             LoggedSameCodecBackup: false,
             LoggedEarlyReloadSkipThisBreak: false,
             EarlyReleasedSources: new Set(),// EarlyAdRelease: playlists ('main' or a backup type) released this break; a released one stays released
@@ -2305,6 +2306,7 @@
                 streamInfo.EarlyReloadSentAt = 0;
                 streamInfo.LastServedBackupM3u8 = null;
                 streamInfo.AllBackupsAdLadenAt = 0;
+                streamInfo.HeldSessionRecheck = null;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedSameCodecBackup = false;
                 streamInfo.EarlyReleasedSources.clear();
@@ -2833,6 +2835,13 @@
                                         backupCommitFresh = isFreshM3u8;
                                         break;
                                     }
+                                    // Keep this ad-laden session for the hold's recheck below (TTV-AB 32.0.0): its ad ends
+                                    // within the break, and rechecking it costs a playlist fetch, not a new token. The
+                                    // newest per type, full quality only (autoplay is the 360p last resort) and AVC only.
+                                    if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {
+                                        if (!streamInfo.HeldSessionRecheck) { streamInfo.HeldSessionRecheck = { sessions: new Map(), checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 }; }
+                                        streamInfo.HeldSessionRecheck.sessions.set(playerType, { encodingsM3u8: encodingsM3u8, url: streamM3u8Url, cleanSeq: -1 });
+                                    }
                                     if (backupHasAds) {
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
                                         if (!streamInfo.LoggedBackupAdsByType.has(playerType)) {
@@ -2871,6 +2880,52 @@
                     streamInfo.BackupEncodingsM3U8Cache[playerType] = null;
                     if (isFreshM3u8) {
                         break;
+                    }
+                }
+            }
+            // Held-session recheck (TTV-AB 32.0.0, bd603f93). While the all-ad-laden hold plays, the hold
+            // fetched only its own type above. Every other full-quality session this break found ad-laden is
+            // rechecked too, on the playlist URL it already has: no new token, so no new viewer session for
+            // Twitch to give its own ad. A session is served once two looks in a row are ad-free with an
+            // advancing MEDIA-SEQUENCE, the same rule upstream uses, so one stale or cached answer cannot
+            // select it. At most 4 are fetched, in parallel with a 3s timeout, so a held poll waits on the
+            // slowest of them only. A failed fetch (an expired token) drops that session.
+            const heldRecheck = streamInfo.HeldSessionRecheck;
+            if (holdingLastResort && heldRecheck && (!backupM3u8 || backupCommitHasAds) && !isEnhanced) {
+                const heldCandidates = [...heldRecheck.sessions].filter((entry) => entry[0] !== streamInfo.LastCommittedBackupPlayerType).slice(0, 4);
+                const heldLooks = await Promise.all(heldCandidates.map(async (entry) => {
+                    try {
+                        const heldResponse = await fetchWithTimeout(realFetch, entry[1].url, 3000, 'Held session recheck (' + entry[0] + ')');
+                        if (heldResponse.status !== 200) { return { type: entry[0], session: entry[1], text: '' }; }
+                        return { type: entry[0], session: entry[1], text: absolutizePlaylistUris(await heldResponse.text(), entry[1].url) };
+                    } catch {
+                        return { type: entry[0], session: entry[1], text: '' };
+                    }
+                }));
+                let heldSelected = null;
+                for (const look of heldLooks) {
+                    if (!look.text) { heldRecheck.sessions.delete(look.type); continue; }
+                    heldRecheck.checks++;
+                    if (hasAdTags(look.text)) { look.session.cleanSeq = -1; continue; }
+                    heldRecheck.adFree++;
+                    if (!heldRecheck.firstAdFreeAt) { heldRecheck.firstAdFreeAt = Date.now(); }
+                    const heldSeq = parseInt((look.text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                    if (heldSelected || !Number.isFinite(heldSeq)) { continue; }
+                    if (look.session.cleanSeq >= 0 && heldSeq > look.session.cleanSeq) { heldSelected = look; } else { look.session.cleanSeq = heldSeq; }
+                }
+                if (heldSelected) {
+                    streamInfo.BackupEncodingsM3U8Cache[heldSelected.type] = heldSelected.session.encodingsM3u8;// the held polls that follow fetch it on this session
+                    backupVariantByType[heldSelected.type] = describeVariant(heldSelected.session.encodingsM3u8, heldSelected.session.url);
+                    heldRecheck.sessions.delete(heldSelected.type);
+                    backupPlayerType = heldSelected.type;
+                    backupM3u8 = heldSelected.text;
+                    backupCommitReason = 'clean';
+                    backupCommitHasAds = false;
+                    backupCommitFresh = false;
+                    if (!heldRecheck.selectedAt) {
+                        heldRecheck.selectedAt = Date.now();
+                        heldRecheck.selectedType = heldSelected.type;
+                        console.log('[AD DEBUG] Held session (' + heldSelected.type + ') ad-free on two rechecks' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' — serving it, no new token');
                     }
                 }
             }
@@ -3159,6 +3214,14 @@
                     + ', ' + (streamInfo.LoggedBackupAdsByType ? streamInfo.LoggedBackupAdsByType.size : 0) + ' backup type(s) had ads, '
                     + streamInfo.BreakTokenFetches + ' fresh token(s)';
                 console.log('[AD DEBUG] Finished blocking ads — stripped ' + streamInfo.NumStrippedAdSegments + ' ad segments, duration: ' + adBreakDurationSec + 's' + tailNote + breakSummary + ' (IsUsingModifiedM3U8: ' + streamInfo.IsUsingModifiedM3U8 + ')');
+                // Held-session recheck (TTV-AB 32.0.0): whether an ad-laden backup's ad ended within the break.
+                if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.checks > 0) {
+                    const held = streamInfo.HeldSessionRecheck;
+                    const heldAt = (t) => (streamInfo.AdBreakStartedAt ? ((t - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's' : '?');
+                    console.log('[AD DEBUG] Held sessions: rechecked ad-laden backups ' + held.checks + ' time(s) during the hold; '
+                        + (held.adFree > 0 ? held.adFree + ' ad-free, first at ' + heldAt(held.firstAdFreeAt) : 'none ad-free')
+                        + (held.selectedAt ? '; ' + held.selectedType + ' served from ' + heldAt(held.selectedAt) : ''));
+                }
                 if (streamInfo.TotalAllStrippedPolls > 0) {
                     const reloadInfo = streamInfo.EarlyReloadAtPoll ? ', early reload at poll ' + streamInfo.EarlyReloadAtPoll : '';
                     // Time since the FIRST all-stripped poll, not how long the picture was frozen: one all-stripped poll
@@ -3213,6 +3276,7 @@
                 if (streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType.clear();
                 streamInfo.LoggedContamReorderThisBreak = false;
                 streamInfo.AllBackupsAdLadenAt = 0;
+                streamInfo.HeldSessionRecheck = null;// read by the held-sessions line above
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedSameCodecBackup = false;
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');

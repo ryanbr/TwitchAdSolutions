@@ -1189,6 +1189,7 @@ const asyncChecks = (async () => {
     await vsnCachedBackupAfterFullSearch();
     await vsnMasterFailurePassthrough();
     await vsnBackupSearchEndToEnd();
+    await heldSessionRecheck();
     return logs;
 })();
 
@@ -7077,6 +7078,131 @@ function braveFixMatching() {
         });
         check(file + ': a URL object is normalised before the match', () => {
             assert.ok(read(file).includes("input instanceof URL ? input.href"), 'URL input not normalised');
+        });
+    }
+}
+
+// Held-session recheck (testing 715.0.66, TTV-AB 32.0.0): while the all-ad-laden hold plays, the
+// break's other ad-laden sessions are rechecked on the playlist URL they already have, and one is
+// served after two ad-free looks with an advancing MEDIA-SEQUENCE. processM3U8 has no harness, so
+// the recheck block and the recording block are sliced out of each testing file and run here.
+async function heldSessionRecheck() {
+    console.log('--- held-session recheck (testing): ad-laden sessions rechecked during the hold ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const braceBlock = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    const pl = (seq, ads) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n'
+        + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '') + '#EXTINF:2.000,live\nhttps://x/s.ts\n';
+    for (const file of TESTING) {
+        let block = null, record = null;
+        try {
+            const src = extractFunction(file, 'processM3U8');
+            const from = src.indexOf('            const heldRecheck = streamInfo.HeldSessionRecheck;');
+            const to = src.indexOf('            if (!backupM3u8 && fallbackM3u8) {', from);
+            if (from === -1 || to === -1) { throw new Error('recheck block not found'); }
+            block = src.slice(from, to);
+            record = braceBlock(src, "if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {");
+        } catch (e) {
+            check(file + ': held-session recheck blocks found', () => { throw e; });
+            continue;
+        }
+        // One held poll. `answers` maps a session URL to the playlist (or HTTP status) it returns.
+        const run = async (si, answers, opts) => {
+            const o = Object.assign({ holding: true, isEnhanced: false, backupM3u8: pl(1, true), hasAds: true }, opts || {});
+            const fetched = [];
+            const logged = [];
+            const fn = new Function('streamInfo', 'holdingLastResort', 'isEnhanced', 'realFetch', 'state', 'console',
+                'fetchWithTimeout', 'absolutizePlaylistUris', 'hasAdTags', 'describeVariant',
+                'return (async () => { let backupM3u8 = state.backupM3u8, backupCommitHasAds = state.hasAds, backupPlayerType = state.type,'
+                + ' backupCommitReason = "", backupCommitFresh = true; const backupVariantByType = {};\n'
+                + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh, backupVariantByType }; })();');
+            const result = await fn(si, o.holding, o.isEnhanced, null,
+                { backupM3u8: o.backupM3u8, hasAds: o.hasAds, type: si.LastCommittedBackupPlayerType },
+                { log: (m) => logged.push(m) },
+                async (_f, url) => { fetched.push(url); const a = answers[url]; return typeof a === 'number' ? { status: a } : { status: 200, text: async () => a }; },
+                (t) => t, (t) => t.includes('twitch-stitched-ad'), () => 'variant');
+            return { result, fetched, logged };
+        };
+        const session = () => ({ encodingsM3u8: '#EXTM3U master', url: '', cleanSeq: -1 });
+        const base = (types) => {
+            const sessions = new Map();
+            for (const t of types) { const s = session(); s.url = 'https://v/' + t; sessions.set(t, s); }
+            return { LastCommittedBackupPlayerType: 'embed', BackupEncodingsM3U8Cache: {}, AdBreakStartedAt: Date.now() - 10000,
+                HeldSessionRecheck: { sessions, checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 } };
+        };
+        const si = base(['embed', 'site', 'popout']);
+        const r1 = await run(si, { 'https://v/site': pl(100, false), 'https://v/popout': pl(100, true) });
+        const r2 = await run(si, { 'https://v/site': pl(101, false), 'https://v/popout': pl(101, true) });
+        check(file + ': the committed backup is not rechecked; the others are, with no token fetch', () => {
+            assert.deepStrictEqual(r1.fetched.sort(), ['https://v/popout', 'https://v/site']);
+        });
+        check(file + ': one ad-free look is not enough to serve a held session', () => {
+            assert.strictEqual(r1.result.backupPlayerType, 'embed');
+            assert.strictEqual(r1.result.backupCommitHasAds, true);
+        });
+        check(file + ': a second ad-free look with an advancing sequence serves it on its own session', () => {
+            assert.strictEqual(r2.result.backupPlayerType, 'site');
+            assert.strictEqual(r2.result.backupM3u8, pl(101, false));
+            assert.strictEqual(r2.result.backupCommitReason, 'clean');
+            assert.strictEqual(r2.result.backupCommitHasAds, false);
+            assert.strictEqual(r2.result.backupCommitFresh, false);
+            assert.strictEqual(si.BackupEncodingsM3U8Cache.site, '#EXTM3U master', 'cache not set for the held polls that follow');
+            assert.ok(!si.HeldSessionRecheck.sessions.has('site'));
+            assert.strictEqual(si.HeldSessionRecheck.selectedType, 'site');
+            assert.strictEqual(si.HeldSessionRecheck.checks, 4);
+            assert.strictEqual(si.HeldSessionRecheck.adFree, 2);
+            assert.strictEqual(r2.logged.filter((m) => m.includes('Held session (site)')).length, 1);
+        });
+        const st = base(['embed', 'site']);
+        await run(st, { 'https://v/site': pl(200, false) });
+        const rs = await run(st, { 'https://v/site': pl(200, false) });
+        check(file + ': the same sequence twice (a stale answer) does not serve the session', () => {
+            assert.strictEqual(rs.result.backupPlayerType, 'embed');
+        });
+        const ad = base(['embed', 'site']);
+        await run(ad, { 'https://v/site': pl(300, false) });
+        await run(ad, { 'https://v/site': pl(301, true) });
+        const ra = await run(ad, { 'https://v/site': pl(302, false) });
+        check(file + ': an ad between two ad-free looks restarts the count', () => {
+            assert.strictEqual(ra.result.backupPlayerType, 'embed');
+        });
+        const gone = base(['embed', 'site']);
+        await run(gone, { 'https://v/site': 403 });
+        check(file + ': a session whose fetch fails (an expired token) is dropped', () => {
+            assert.ok(!gone.HeldSessionRecheck.sessions.has('site'));
+        });
+        const many = base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']);
+        const rm = await run(many, {});
+        check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(rm.fetched.length, 4));
+        for (const [label, opts] of [['outside the hold', { holding: false }], ['on an HEVC/AV1 stream', { isEnhanced: true }],
+            ['when the held backup is clean', { hasAds: false, backupM3u8: pl(5, false) }]]) {
+            const rn = await run(base(['embed', 'site']), { 'https://v/site': pl(1, false) }, opts);
+            check(file + ': nothing is rechecked ' + label, () => assert.strictEqual(rn.fetched.length, 0));
+        }
+        // The recording side: an ad-laden full-quality session is kept, autoplay and HEVC/AV1 are not.
+        const recordOn = (playerType, realPlayerType, backupHasAds, isEnhanced, si) => new Function('streamInfo', 'playerType', 'realPlayerType', 'backupHasAds', 'isEnhanced', 'encodingsM3u8', 'streamM3u8Url',
+            record)(si, playerType, realPlayerType, backupHasAds, isEnhanced, 'M', 'https://v/' + playerType);
+        check(file + ': an ad-laden full-quality session is recorded, newest per type', () => {
+            const si2 = { HeldSessionRecheck: null };
+            recordOn('site', 'site', true, false, si2);
+            recordOn('site', 'site', true, false, si2);
+            assert.strictEqual(si2.HeldSessionRecheck.sessions.size, 1);
+            assert.strictEqual(si2.HeldSessionRecheck.sessions.get('site').url, 'https://v/site');
+        });
+        check(file + ': autoplay, a clean session and an HEVC/AV1 stream are not recorded', () => {
+            const si3 = { HeldSessionRecheck: null };
+            recordOn('autoplay', 'autoplay', true, false, si3);
+            recordOn('site', 'site', false, false, si3);
+            recordOn('popout', 'popout', true, true, si3);
+            assert.strictEqual(si3.HeldSessionRecheck, null);
         });
     }
 }
