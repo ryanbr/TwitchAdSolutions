@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.112 — tries a backup stream requested as an iPhone/iPad client.** When the stream you are watching has ads, vaft now also tries the `site` stream asked for as the iOS app would (`site-IOS`), right after the normal `site` one, before the other types. Tested first in vaft-testing 715.0.70: on its first field break it was clean at the full 1080p60 quality being watched, after `site` had an ad. It is not yet shown to have fewer ads than a fresh web request, so it is an extra option rather than a replacement. The debug log names it (`Blocking ads (site-IOS)` or `Backup stream (site-IOS) also has ads`). It costs one more request on breaks where `site` has ads.
+
 ### Fixed
 - **vaft 68.5.111 / vaft-testing 715.0.72 — no false "capture armed" line after a dump.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. After running `tasCaptureFixture()`, the next poll printed `Playlist capture armed` although no new ad break had started: the worker was still sending the end of the break just dumped. Those polls are still kept, but the line now waits for the next poll that carries an ad. Nothing changes with the flag off.
 

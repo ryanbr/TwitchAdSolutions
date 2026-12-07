@@ -7953,14 +7953,11 @@ function testingHdBackupTypes() {
     };
     for (const file of VAFT) {
         check(file + ': channel_home_live and dashboard are tried right after site, as plain web types, and pin', () => {
-            // The testing pair also tries site-IOS (715.0.70), an experiment from AdGuard Extra.
-            const expected = file.includes('testing')
-                ? ['site-PS4', 'site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']
-                : ['site-PS4', 'site', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed'];
-            assert.deepStrictEqual(list(file), expected);
+            // site-IOS (testing 715.0.70, release 68.5.112), from AdGuard Extra, right after site.
+            assert.deepStrictEqual(list(file), ['site-PS4', 'site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
             assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
             const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
-            if (file.includes('testing')) {
+            {
                 const ios = parse('site-IOS');
                 assert.deepStrictEqual([ios.playerType, ios.platform, ios.hasPlatformSuffix], ['site', 'ios', true], 'site-IOS asks for a site token on platform ios');
                 assert.ok(!/PrerollOnlyBackupPlayerTypes = \[[^\]]*site-IOS/.test(read(file)), 'site-IOS is tried on midrolls too');
