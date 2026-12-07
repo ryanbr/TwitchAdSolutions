@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 786;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 787;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -770,9 +770,14 @@ twitch-videoad.js text/javascript
                         if (window.__tasCaptureDumped) {
                             window.__tasCaptureDumped = false;
                             cap.length = 0;
+                            // The worker goes on posting the dumped break's trailing polls, so "armed" would
+                            // announce a break that is not there: it waits for the next ad-laden poll instead.
+                            window.__tasCaptureQuietUntilAd = true;
                         }
                         cap.push(e.data.value);
-                        if (cap.length === 1) {
+                        const capAnnounce = window.__tasCaptureQuietUntilAd ? !!(e.data.value && e.data.value.rawHasAds) : cap.length === 1;
+                        if (capAnnounce) {
+                            window.__tasCaptureQuietUntilAd = false;
                             console.log('[AD DEBUG] Playlist capture armed — polls are accumulating in window.__tasCapture; dump with copy(JSON.stringify(window.tasCaptureFixture()))');
                         }
                     }

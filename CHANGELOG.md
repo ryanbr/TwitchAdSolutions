@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.111 / vaft-testing 715.0.72 — no false "capture armed" line after a dump.** Only affects the opt-in `twitchAdSolutions_capturePlaylists` diagnostic. After running `tasCaptureFixture()`, the next poll printed `Playlist capture armed` although no new ad break had started: the worker was still sending the end of the break just dumped. Those polls are still kept, but the line now waits for the next poll that carries an ad. Nothing changes with the flag off.
+
 ### Added
 - **vaft-testing 715.0.71 — opt-in: request backup streams signed out.** For testing whether your account's ad break follows the replacement streams (#338). With `localStorage.twitchAdSolutions_backupTokensSignedOut = 'true'`, the replacement streams vaft fetches during a break are requested as a signed-out viewer would: without your login, Twitch's integrity token or your session ID, and with a separate random device ID. Your own stream and everything else stay signed in. Off by default; the debug line `Blocking ads (...) — ..., signed-out token` shows when it was used. Twitch can still link these requests to you by IP address and the stream request's parameters, so treat it as an experiment. Channels that need you signed in (subscriber-only, age-restricted) will find no replacement stream this way. Idea from changeover (`b71972f`), which keeps the session ID.
 
