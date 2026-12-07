@@ -6263,14 +6263,15 @@ function adLadenStallReload() {
             let timer = null;
             const seekPastBufferGap = new Function(extractFunction(o.file || file, 'seekPastBufferGap') + '\nreturn seekPastBufferGap;')();
             const nudgeStuckDecoder = new Function(extractFunction(o.file || file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'logRecoveryOutcome', 'nudgeStuckDecoder', block)(
+            const avChecks = [];
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'describeLatencyForLog', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'logRecoveryOutcome', 'nudgeStuckDecoder', 'logAvOffset', block)(
                 { data: { key: 'EarlyAdRelease', source: 'main' } }, () => v, state, (fn) => { timer = fn; }, { log: (m) => logs.push(m) }, () => 'latency: stub', () => 'buffered: stub',
-                seekPastBufferGap, !!o.disabled, (...a) => outcomes.push(a), nudgeStuckDecoder);
+                seekPastBufferGap, !!o.disabled, (...a) => outcomes.push(a), nudgeStuckDecoder, (...a) => avChecks.push(a));
             v.currentTime = reloadInWindow ? 87 : 103;
             if (reloadInWindow) { state.lastReloadAt = 6; }
             Object.assign(v, o.after || {});
             timer();
-            if (o.full) { return { logs: logs.join('\n'), outcomes, v }; }
+            if (o.full) { return { logs: logs.join('\n'), outcomes, v, avChecks }; }
             return logs.join('\n');
         };
         const gapAfter = { currentTime: 100.1, readyState: 1, buffered: { length: 2, start: (i) => [90, 126.47][i], end: (i) => [100.5, 150][i] } };
@@ -6309,6 +6310,12 @@ function adLadenStallReload() {
         });
         check(file + ': without a reload the outcome reports the playhead move', () => {
             assert.ok(runOutcome(false).includes('advanced 3.0s in 3s'));
+        });
+        check(file + ': the 3s early-release outcome measures the A/V offset, but not after a reload (all four files)', () => {
+            for (const ff of VAFT) {
+                assert.deepStrictEqual(runOutcome(false, { file: ff, full: true }).avChecks, [['3s after early release']], ff);
+                assert.deepStrictEqual(runOutcome(true, { file: ff, full: true }).avChecks, [], ff + ': a reload in the window is not measured');
+            }
         });
     }
 }
@@ -6552,9 +6559,10 @@ function earlyReleaseExperiments() {
             const nudgeStuckDecoder = new Function(extractFunction(file, 'nudgeStuckDecoder') + '\nreturn nudgeStuckDecoder;')();
             const followUps = [];
             const current = { el: v };
-            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'nudgeStuckDecoder', block)(
+            const avChecks = [];
+            new Function('e', 'getPlayerVideoElement', 'playerBufferState', 'setTimeout', 'console', 'doTwitchPlayerTask', 'isDocumentHidden', 'describeLatencyForLog', 'logRecoveryOutcome', 'describeBufferedForLog', 'seekPastBufferGap', 'DisableInAdGapSeek', 'nudgeStuckDecoder', 'logAvOffset', block)(
                 { data: { key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' } }, () => current.el, state, (fn, ms) => { timers.push([fn, ms]); timer = fn; delay = ms; }, { log: (m) => logs.push(m) }, (...a) => reloads.push(a), () => hidden, describeLatencyForLog, (...a) => followUps.push(a),
-                describeBufferedForLog, seekPastBufferGap, !!o.disabled, nudgeStuckDecoder);
+                describeBufferedForLog, seekPastBufferGap, !!o.disabled, nudgeStuckDecoder, (...a) => avChecks.push(a));
             Object.assign(v, o.after || {});
             frames += o.decoded === undefined ? 120 : o.decoded;
             if (o.hidden1 !== undefined) { hidden = o.hidden1; }
@@ -6570,7 +6578,7 @@ function earlyReleaseExperiments() {
                 t[0]();
                 return t[1];
             };
-            return { logs: logs.join('\n'), reloads, delay, state, followUps, timers, next, v, get allLogs() { return logs.join('\n'); } };
+            return { logs: logs.join('\n'), reloads, delay, state, followUps, avChecks, timers, next, v, get allLogs() { return logs.join('\n'); } };
         };
         const gapped = { currentTime: 100.1, readyState: 1, buffered: { length: 2, start: (i) => [90, 126.47][i], end: (i) => [100.5, 150][i] } };
         check(file + ': a stalled player in a buffer gap is seeked past instead of reloaded, and kept if it plays', () => {
@@ -6671,6 +6679,8 @@ function earlyReleaseExperiments() {
             const ok = check4s({ after: { currentTime: 104 }, decoded: 5 });
             assert.deepStrictEqual(ok.reloads, []);
             assert.deepStrictEqual(ok.followUps, [['Skipped-reload follow-up', 16000]], 'a kept skip is checked again ~20s after the break');
+            assert.deepStrictEqual(ok.avChecks, [['~20s after the break, reload skipped', 16000]], 'and its A/V offset measured then');
+            assert.deepStrictEqual(check4s({ after: { currentTime: 104 }, decoded: 0 }).avChecks, [], 'not for a frozen player, which reloads');
             assert.deepStrictEqual(check4s({ after: { currentTime: 104 }, decoded: 0 }).followUps, [], 'a frozen player reloads instead');
             assert.ok(ok.logs.includes('5 frames') && ok.state.reloadSkippedAt > 0, ok.logs);
         });
@@ -9221,6 +9231,7 @@ asyncChecks.then(() => {
     backgroundResumeGuard();
     pauseEdgeLog();
     frozenPictureLog();
+    avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
     signedOutBackupTokens();
@@ -9454,6 +9465,73 @@ function frozenPictureLog() {
         });
     }
     check('frozen-picture helper is byte-identical across the four vaft files', () => {
+        const vals = VAFT.map((f) => blocks[f]);
+        assert.ok(vals.every((v) => v && v === vals[0]));
+    });
+}
+
+// logAvOffset (log-only): the playhead, which follows the sound, minus the presented frame's own timestamp
+// from requestVideoFrameCallback, as the median of up to 12 frames. Added for a 2026-12-07 report of audio
+// out of sync after breaks whose end-of-break reload was skipped.
+function avOffsetLog() {
+    const START = "    // Log-only: how far the picture on screen is from the playhead";
+    const END = "    // A recovery action logs what it tried";
+    const blocks = {};
+    for (const file of VAFT) {
+        check(file + ': A/V offset log measures picture against sound', () => {
+            const src = read(file);
+            const a = src.indexOf(START), b = src.indexOf(END, a);
+            assert.ok(a > 0 && b > a, 'helper block not found');
+            blocks[file] = src.slice(a, b);
+            const make = (o = {}) => {
+                const logs = [], timers = [];
+                let hidden = !!o.hidden;
+                const v = o.v === null ? null : Object.assign({ currentTime: 50, paused: false, readyState: 4, videoHeight: 1080 }, o.v || {});
+                const pending = [];
+                if (v && !o.noRvfc) { v.requestVideoFrameCallback = (cb) => { pending.push(cb); }; }
+                const g = new Function('getPlayerVideoElement', 'isDocumentHidden', 'console', 'setTimeout', blocks[file] + '\nreturn { logAvOffset };')(
+                    () => v, () => hidden, { log: (m) => logs.push(m) }, (fn, ms) => timers.push([fn, ms]));
+                // Deliver n frames whose timestamps trail the playhead by lag (+ a little jitter).
+                const frames = (n, lag) => {
+                    for (let i = 0; i < n && pending.length; i++) {
+                        v.currentTime += 1 / 60;
+                        pending.shift()(0, { mediaTime: v.currentTime - lag - (i % 3) * 0.004 });
+                    }
+                };
+                return { g, logs, timers, frames, v, pending };
+            };
+            let r = make();
+            r.g.logAvOffset('t');
+            r.frames(20, 0.01);
+            assert.strictEqual(r.logs.length, 1);
+            assert.ok(/^\[AD DEBUG\] A\/V check \(t\): picture in step with the sound \(median of 12 frames, spread 0\.008s\), 1080p$/.test(r.logs[0]), r.logs[0]);
+            assert.strictEqual(r.pending.length, 0, 'stops asking for frames after 12');
+            r.timers[0][0]();
+            assert.strictEqual(r.logs.length, 1, 'the timeout after a finished sample prints nothing');
+            r = make(); r.g.logAvOffset('t'); r.frames(12, 0.8);
+            assert.ok(r.logs[0].includes('picture 0.80s behind the sound'), r.logs[0]);
+            r = make(); r.g.logAvOffset('t'); r.frames(12, -0.5);
+            assert.ok(r.logs[0].includes('picture 0.50s ahead of the sound') || r.logs[0].includes('picture 0.49s ahead of the sound'), r.logs[0]);
+            r = make(); r.g.logAvOffset('t'); r.frames(2, 0); r.timers[0][0]();
+            assert.ok(r.logs[0].includes('only 2 frame(s) presented in 1.5s'), r.logs[0]);
+            r = make(); r.g.logAvOffset('t', 16000);
+            assert.deepStrictEqual([r.logs.length, r.pending.length, r.timers[0][1]], [0, 0, 16000], 'a delay defers the whole check');
+            r.timers[0][0](); r.frames(12, 0);
+            assert.ok(r.logs[0].includes('in step'), r.logs.join(' | '));
+            r = make({ hidden: true }); r.g.logAvOffset('t');
+            assert.ok(r.logs[0].includes('page hidden') && r.pending.length === 0, r.logs[0]);
+            r = make({ v: { paused: true } }); r.g.logAvOffset('t');
+            assert.ok(r.logs[0].includes('(paused)'), r.logs[0]);
+            r = make({ v: null }); r.g.logAvOffset('t');
+            assert.ok(r.logs[0].includes('no player video element'), r.logs[0]);
+            r = make({ noRvfc: true }); r.g.logAvOffset('t'); r.g.logAvOffset('t');
+            assert.strictEqual(r.logs.length, 1, 'unsupported is said once');
+            assert.ok(r.logs[0].includes('no requestVideoFrameCallback'), r.logs[0]);
+            r = make(); r.v.requestVideoFrameCallback = () => { throw new Error('x'); };
+            r.g.logAvOffset('t');// never throws
+        });
+    }
+    check('A/V offset helper is byte-identical across the four vaft files', () => {
         const vals = VAFT.map((f) => blocks[f]);
         assert.ok(vals.every((v) => v && v === vals[0]));
     });
