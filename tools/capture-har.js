@@ -249,6 +249,10 @@ if (isCli) {
         let load = 0, lastLoadAt = 0, context = null, targetId = null;
         let lastCsaiAt = 0, lastCsaiUrl = '';
         const csaiByLoad = new Map();
+        // Every client-side ad request, by time and kind only: the URLs carry per-impression identifiers.
+        // Kept in every mode and saved beside the playlists, so a plain scan can tell whether the main
+        // session got a client-side ad while a side session carried a stitched one.
+        const csaiEvents = [];
 
         await new Promise((r) => ws.addEventListener('open', r));
 
@@ -306,9 +310,11 @@ if (isCli) {
                     lastCsaiUrl = m.params.request.url;
                     lastCsaiAt = Date.now();
                     csaiByLoad.set(load, (csaiByLoad.get(load) || 0) + 1);
+                    csaiEvents.push({ startedDateTime: new Date().toISOString(), kind, load });
                     // The kind only: these URLs carry per-impression identifiers.
                     note('csai', 'client-side ad request (' + kind + ')');
-                    if (RELOAD_MS) { process.stderr.write('  client-side ad request, ' + kind + ' (load ' + load + ')\n'); }
+                    process.stderr.write('  client-side ad request, ' + kind + ' at ' + ((Date.now() - startedAtMs) / 1000).toFixed(0) + 's'
+                        + (RELOAD_MS ? ' (load ' + load + ')' : '') + '\n');
                 }
             }
             if (m.method === 'Network.responseReceived' && m.params.response) {
@@ -435,7 +441,12 @@ if (isCli) {
                 await openLoad();
             }
         }
-        fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries } }));
+        fs.writeFileSync(OUT, JSON.stringify({ log: { version: '1.2', entries: entries, _csai: csaiEvents } }));
+        const csaiKinds = new Map();
+        for (const c of csaiEvents) { csaiKinds.set(c.kind, (csaiKinds.get(c.kind) || 0) + 1); }
+        process.stderr.write('client-side ad requests: ' + (csaiEvents.length
+            ? csaiEvents.length + ' (' + [...csaiKinds].map(([k, n]) => k + ' ' + n).join(', ') + '), saved as log._csai'
+            : 'none seen') + '\n');
         // Preroll mode leaves nothing playing: a tab left behind is captured by the next run.
         if (RELOAD_MS) {
             if (targetId) { await send('Target.closeTarget', { targetId }); }
