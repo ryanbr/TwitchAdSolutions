@@ -5303,9 +5303,10 @@ function pinCleanOnly() {
             assert.ok(a > 0 && b > a, 'pin block not found');
             const logs = [];
             const si = { PinnedBackupPlayerType: previousPin || null };
-            new Function('streamInfo', 'backupPlayerType', 'backupM3u8', 'PinBackupPlayerType', 'sourceQualityTypes', 'hasAdTags', 'console',
+            // The pin reads the commit's verdict (backupCommitHasAds, 68.5.118), which the search sets from the playlist.
+            new Function('streamInfo', 'backupPlayerType', 'backupM3u8', 'PinBackupPlayerType', 'sourceQualityTypes', 'backupCommitHasAds', 'console',
                 src.slice(a, b + '\n                    }'.length))(
-                si, type, m3u8, pinSetting, ['embed', 'site', 'popout'], (t) => t.includes('twitch-stitched-ad'), { log: (m) => logs.push(String(m)) });
+                si, type, m3u8, pinSetting, ['embed', 'site', 'popout'], m3u8.includes('twitch-stitched-ad'), { log: (m) => logs.push(String(m)) });
             return { pin: si.PinnedBackupPlayerType, logs };
         };
         check(file + ': a clean Source backup is pinned, as before', () => {
@@ -6088,10 +6089,10 @@ function lastResortHold() {
             assert.deepStrictEqual(r.logs, []);
         });
         check(file + ': a full search committing a clean backup ends the hold; a held one does not', () => {
-            const block = braceBlock(fnSrc(file), 'if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !hasAdTags(backupM3u8)) {');
+            const block = braceBlock(fnSrc(file), 'if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {');
             const run = (holding, ads) => {
                 const si = { AllBackupsAdLadenAt: 123 };
-                new Function('streamInfo', 'holdingLastResort', 'hasAdTags', 'backupM3u8', block)(si, holding, () => ads, 'x');
+                new Function('streamInfo', 'holdingLastResort', 'backupCommitHasAds', block)(si, holding, ads);
                 return si.AllBackupsAdLadenAt;
             };
             assert.strictEqual(run(false, false), 0);
@@ -7250,12 +7251,13 @@ function braveFixMatching() {
 }
 
 // Held-session recheck (testing 715.0.66, release 68.5.116; TTV-AB 32.0.0): while the all-ad-laden hold
-// plays, the break's other ad-laden sessions are rechecked on the playlist URL they already have, and one
-// is served after two ad-free looks with an advancing MEDIA-SEQUENCE, which also ends the hold.
-// processM3U8 has no harness, so the recheck block and the recording block are sliced out of each file.
+// plays, the break's other ad-laden sessions are rechecked on the playlist URL they already have. Since
+// 68.5.118 a session counts as over by the search's own rule (no marker, or Twitch's live marker with 2 live
+// segments behind the held block), freshness is the playlist's leading edge (MEDIA-SEQUENCE is frozen while
+// the block is held), and it is served only when main's own ad ends at least 6s later. Serving one ends the
+// hold. processM3U8 has no harness, so the blocks are sliced out of each file and run on the shipped helpers.
 async function heldSessionRecheck() {
     console.log('--- held-session recheck: ad-laden sessions rechecked during the hold ---');
-    const TESTING = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
     const codeOnly = (t) => t.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
     const shipped = [];
     const braceBlock = (src, startText) => {
@@ -7268,10 +7270,28 @@ async function heldSessionRecheck() {
         }
         throw new Error('unbalanced: ' + startText.slice(0, 60));
     };
-    const pl = (seq, ads) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n'
-        + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '') + '#EXTINF:2.000,live\nhttps://x/s.ts\n';
-    for (const file of TESTING) {
-        let block = null, record = null;
+    const T0 = Date.parse('2026-12-08T00:00:00.000Z');
+    const iso = (ms) => new Date(ms).toISOString();
+    // A media playlist in Twitch's shape: segment n starts at T0 + 2s*n. `ad` is [firstSeg, segCount] of a
+    // stitched ad (DATERANGE with its pod), `marker` adds the live marker at the ad's end, `live` is how many
+    // live segments follow, and `seq` is MEDIA-SEQUENCE (frozen while the block is held).
+    const pl = ({ seq = 0, ad = null, marker = false, live = 3, from = 0 }) => {
+        const out = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:' + seq];
+        let n = from;
+        if (ad) {
+            const start = T0 + ad[0] * 2000, end = start + ad[1] * 2000;
+            out.push('#EXT-X-DATERANGE:ID="stitched-ad-' + ad[0] + '",CLASS="twitch-stitched-ad",START-DATE="' + iso(start) + '",DURATION=' + (ad[1] * 2).toFixed(3)
+                + ',X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="' + ad[1] * 2 + '"');
+            if (marker) { out.push('#EXT-X-DATERANGE:ID="source-' + ad[0] + '",CLASS="twitch-stream-source",START-DATE="' + iso(end) + '",STREAM-SOURCE="live"'); }
+            n = ad[0];
+            for (let i = 0; i < ad[1]; i++, n++) { out.push('#EXT-X-PROGRAM-DATE-TIME:' + iso(T0 + n * 2000), '#EXTINF:2.000,DCM|1', 'https://x/ad' + n + '.ts'); }
+        }
+        for (let i = 0; i < live; i++, n++) { out.push('#EXT-X-PROGRAM-DATE-TIME:' + iso(T0 + n * 2000), '#EXTINF:2.000,live', 'https://x/s' + n + '.ts'); }
+        return out.join('\n') + '\n';
+    };
+    const AD = (live, marker = true) => pl({ ad: [0, 5], marker, live });// a 10s ad from T0, then `live` live segments
+    for (const file of VAFT) {
+        let block = null, record = null, helpers = null;
         try {
             const src = extractFunction(file, 'processM3U8');
             const from = src.indexOf('            const heldRecheck = streamInfo.HeldSessionRecheck;');
@@ -7279,6 +7299,8 @@ async function heldSessionRecheck() {
             if (from === -1 || to === -1) { throw new Error('recheck block not found'); }
             block = src.slice(from, to);
             record = braceBlock(src, "if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {");
+            helpers = new Function(['getDeclaredAdWindow', 'getLiveMarkerAdOver', 'getPlaylistEdgeMs'].map((n) => extractFunction(file, n)).join('\n')
+                + '\nreturn { getDeclaredAdWindow, getLiveMarkerAdOver, getPlaylistEdgeMs };')();
             shipped.push([file, codeOnly(block), record]);
         } catch (e) {
             check(file + ': held-session recheck blocks found', () => { throw e; });
@@ -7286,11 +7308,11 @@ async function heldSessionRecheck() {
         }
         // One held poll. `answers` maps a session URL to the playlist (or HTTP status) it returns.
         const run = async (si, answers, opts) => {
-            const o = Object.assign({ holding: true, isEnhanced: false, backupM3u8: pl(1, true), hasAds: true }, opts || {});
-            const fetched = [];
-            const logged = [];
+            const o = Object.assign({ holding: true, isEnhanced: false, backupM3u8: AD(0, false), hasAds: true, early: true }, opts || {});
+            const fetched = [], logged = [];
             const fn = new Function('streamInfo', 'holdingLastResort', 'isEnhanced', 'realFetch', 'state', 'console',
-                'fetchWithTimeout', 'absolutizePlaylistUris', 'hasAdTags', 'describeVariant',
+                'fetchWithTimeout', 'absolutizePlaylistUris', 'hasAdTags', 'describeVariant', 'getLiveMarkerAdOver', 'getPlaylistEdgeMs',
+                'EarlyAdRelease', 'IsAdStrippingEnabled',
                 'return (async () => { let backupM3u8 = state.backupM3u8, backupCommitHasAds = state.hasAds, backupPlayerType = state.type,'
                 + ' backupCommitReason = "", backupCommitFresh = true; const backupVariantByType = {};\n'
                 + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh, backupVariantByType }; })();');
@@ -7298,122 +7320,186 @@ async function heldSessionRecheck() {
                 { backupM3u8: o.backupM3u8, hasAds: o.hasAds, type: si.LastCommittedBackupPlayerType },
                 { log: (m) => logged.push(m) },
                 async (_f, url) => { fetched.push(url); const a = answers[url]; return typeof a === 'number' ? { status: a } : { status: 200, text: async () => a }; },
-                (t) => t, (t) => t.includes('twitch-stitched-ad'), () => 'variant');
+                (t) => t, (t) => t.includes('twitch-stitched-ad'), () => 'variant', helpers.getLiveMarkerAdOver, helpers.getPlaylistEdgeMs, o.early, true);
             return { result, fetched, logged };
         };
-        const session = () => ({ encodingsM3u8: '#EXTM3U master', url: '', cleanSeq: -1, lookedAt: 0 });
-        const base = (types) => {
+        // Runs a scenario's polls; an error becomes the result so the check that reads it fails, not the suite.
+        const scenario = async (f) => { try { return await f(); } catch (e) { return e; } };
+        const ok = (r) => { if (r instanceof Error) { throw r; } return r; };
+        const base = (types, extra) => {
             const sessions = new Map();
-            for (const t of types) { const s = session(); s.url = 'https://v/' + t; sessions.set(t, s); }
-            return { LastCommittedBackupPlayerType: 'embed', BackupEncodingsM3U8Cache: {}, AdBreakStartedAt: Date.now() - 10000, AllBackupsAdLadenAt: 12345,
-                HeldSessionRecheck: { sessions, checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 } };
+            for (const t of types) { sessions.set(t, { encodingsM3u8: '#EXTM3U master', url: 'https://v/' + t, adEnd: 0, cleanEdge: 0, lookedAt: 0 }); }
+            return Object.assign({ LastCommittedBackupPlayerType: 'embed', BackupEncodingsM3U8Cache: {}, AdBreakStartedAt: Date.now() - 10000, AllBackupsAdLadenAt: 12345,
+                AdPodEndAt: T0 + 60000, AdDeclaredEndAt: T0 + 60000,// main's ad ends 50s after the backups' 10s one
+                HeldSessionRecheck: { sessions, checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0, skipLogged: false } }, extra || {});
         };
-        const si = base(['embed', 'site', 'popout']);
-        const r1 = await run(si, { 'https://v/site': pl(100, false), 'https://v/popout': pl(100, true) });
-        const holdAfterOneLook = si.AllBackupsAdLadenAt;
-        const r2 = await run(si, { 'https://v/site': pl(101, false), 'https://v/popout': pl(101, true) });
-        check(file + ': the committed backup is not rechecked; the others are, with no token fetch', () => {
-            assert.deepStrictEqual(r1.fetched.sort(), ['https://v/popout', 'https://v/site']);
+        const served = await scenario(async () => {
+            const si = base(['embed', 'site', 'popout']);
+            const r1 = await run(si, { 'https://v/site': AD(2), 'https://v/popout': AD(0, false) });
+            const holdAfterOneLook = si.AllBackupsAdLadenAt;
+            const r2 = await run(si, { 'https://v/site': AD(3), 'https://v/popout': AD(1, false) });
+            return { si, r1, r2, holdAfterOneLook };
         });
-        check(file + ': one ad-free look is not enough to serve a held session', () => {
+        check(file + ': the committed backup is not rechecked; the others are, with no token fetch', () => {
+            assert.deepStrictEqual(ok(served).r1.fetched.sort(), ['https://v/popout', 'https://v/site']);
+        });
+        check(file + ': one look at an ad that is over is not enough to serve it', () => {
+            const { r1, holdAfterOneLook } = ok(served);
             assert.strictEqual(r1.result.backupPlayerType, 'embed');
             assert.strictEqual(r1.result.backupCommitHasAds, true);
+            assert.strictEqual(holdAfterOneLook, 12345);
         });
-        check(file + ': a second ad-free look with an advancing sequence serves it on its own session', () => {
+        check(file + ': a second look with the live marker in and the edge moved serves it, ends the hold, no token', () => {
+            const { si, r2 } = ok(served);
             assert.strictEqual(r2.result.backupPlayerType, 'site');
-            assert.strictEqual(r2.result.backupM3u8, pl(101, false));
+            assert.strictEqual(r2.result.backupM3u8, AD(3));
             assert.strictEqual(r2.result.backupCommitReason, 'clean');
             assert.strictEqual(r2.result.backupCommitHasAds, false);
             assert.strictEqual(r2.result.backupCommitFresh, false);
-            assert.strictEqual(si.BackupEncodingsM3U8Cache.site, '#EXTM3U master', 'cache not set for the held polls that follow');
+            assert.strictEqual(si.BackupEncodingsM3U8Cache.site, '#EXTM3U master', 'cache not set for the polls that follow');
+            assert.strictEqual(si.AllBackupsAdLadenAt, 0, 'the hold did not end');
             assert.ok(!si.HeldSessionRecheck.sessions.has('site'));
             assert.strictEqual(si.HeldSessionRecheck.selectedType, 'site');
             assert.strictEqual(si.HeldSessionRecheck.checks, 4);
             assert.strictEqual(si.HeldSessionRecheck.adFree, 2);
-            assert.strictEqual(r2.logged.filter((m) => m.includes('Held session (site)')).length, 1);
+            assert.strictEqual(r2.logged.filter((m) => m.includes('Held session (site) ad over on two rechecks')).length, 1);
         });
-        check(file + ': serving a held session ends the hold; an unserved look leaves it running', () => {
-            assert.strictEqual(holdAfterOneLook, 12345);
-            assert.strictEqual(si.AllBackupsAdLadenAt, 0);
+        const notOver = await scenario(async () => {
+            const res = {};
+            for (const [label, text] of [['no live marker', AD(4, false)], ['one live segment behind', AD(1)]]) {
+                const si = base(['embed', 'site']);
+                await run(si, { 'https://v/site': text });
+                await run(si, { 'https://v/site': text.replace('s5.ts', 's5b.ts') });
+                res[label] = si.HeldSessionRecheck;
+            }
+            const off = base(['embed', 'site']);
+            await run(off, { 'https://v/site': AD(2) }, { early: false });
+            const roff = await run(off, { 'https://v/site': AD(3) }, { early: false });
+            res.off = roff.result.backupPlayerType;
+            return res;
         });
-        const st = base(['embed', 'site']);
-        await run(st, { 'https://v/site': pl(200, false) });
-        const rs = await run(st, { 'https://v/site': pl(200, false) });
-        check(file + ': the same sequence twice (a stale answer) does not serve the session', () => {
-            assert.strictEqual(rs.result.backupPlayerType, 'embed');
+        check(file + ': markers without the live marker, or with one live segment behind, are not over', () => {
+            const r = ok(notOver);
+            assert.strictEqual(r['no live marker'].adFree, 0);
+            assert.strictEqual(r['one live segment behind'].adFree, 0);
         });
-        const ad = base(['embed', 'site']);
-        await run(ad, { 'https://v/site': pl(300, false) });
-        await run(ad, { 'https://v/site': pl(301, true) });
-        const ra = await run(ad, { 'https://v/site': pl(302, false) });
-        check(file + ': an ad between two ad-free looks restarts the count', () => {
-            assert.strictEqual(ra.result.backupPlayerType, 'embed');
+        check(file + ': with EarlyAdRelease off, a held block still counts as an ad', () => assert.strictEqual(ok(notOver).off, 'embed'));
+        const edges = await scenario(async () => {
+            const stale = base(['embed', 'site']);
+            await run(stale, { 'https://v/site': AD(2) });
+            const rs = await run(stale, { 'https://v/site': AD(2) });
+            const again = base(['embed', 'site']);
+            await run(again, { 'https://v/site': AD(2) });
+            await run(again, { 'https://v/site': pl({ ad: [0, 6], live: 0 }) });
+            const ra = await run(again, { 'https://v/site': AD(3) });
+            const clean = base(['embed', 'site']);
+            await run(clean, { 'https://v/site': pl({ from: 20, live: 3 }) });
+            const rc = await run(clean, { 'https://v/site': pl({ from: 21, live: 3 }) });
+            return { rs, ra, rc };
         });
-        const gone = base(['embed', 'site']);
-        await run(gone, { 'https://v/site': 403 });
-        check(file + ': a session whose fetch fails (an expired token) is dropped', () => {
-            assert.ok(!gone.HeldSessionRecheck.sessions.has('site'));
+        check(file + ': the same edge twice (a stale answer) does not serve the session', () => assert.strictEqual(ok(edges).rs.result.backupPlayerType, 'embed'));
+        check(file + ': an ad between two looks restarts the count', () => assert.strictEqual(ok(edges).ra.result.backupPlayerType, 'embed'));
+        check(file + ': a playlist with no ad marker left is served after two moving looks', () => assert.strictEqual(ok(edges).rc.result.backupPlayerType, 'site'));
+        const gate = await scenario(async () => {
+            const close = base(['embed', 'site', 'popout'], { AdPodEndAt: T0 + 13000, AdDeclaredEndAt: T0 + 13000 });// main ends 3s after the backups
+            await run(close, { 'https://v/site': AD(2), 'https://v/popout': AD(2) });
+            const rclose = await run(close, { 'https://v/site': AD(3), 'https://v/popout': AD(3) });
+            const unknown = base(['embed', 'site'], { AdPodEndAt: 0, AdDeclaredEndAt: 0 });
+            await run(unknown, { 'https://v/site': AD(2) });
+            const runknown = await run(unknown, { 'https://v/site': AD(3) });
+            return { rclose, close, runknown };
         });
-        const many = base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']);
-        const rm = await run(many, {});
-        check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(rm.fetched.length, 4));
-        {
-            // Five candidates (embed is the held backup): the fifth must be looked at on the next poll,
-            // not the same four again, and a session one clean look into confirming goes first.
+        check(file + ': no switch when main\'s ad ends under 6s after the backup\'s, logged once', () => {
+            const { rclose, close } = ok(gate);
+            assert.strictEqual(rclose.result.backupPlayerType, 'embed');
+            assert.strictEqual(close.AllBackupsAdLadenAt, 12345, 'the hold ended without a switch');
+            assert.strictEqual(rclose.logged.filter((m) => /ad over, but the main stream's ad ends only 3\.0s later/.test(m)).length, 1, rclose.logged.join(' | '));
+        });
+        check(file + ': with main\'s ad end unknown, the session is served', () => assert.strictEqual(ok(gate).runknown.result.backupPlayerType, 'site'));
+        const misc = await scenario(async () => {
+            const gone = base(['embed', 'site']);
+            await run(gone, { 'https://v/site': 403 });
+            const many = await run(base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']), {});
             const rot = base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']);
-            const allAds = { 'https://v/site': pl(1, true), 'https://v/popout': pl(1, true), 'https://v/mobile_web': pl(1, true),
-                'https://v/channel_home_live': pl(1, false), 'https://v/dashboard': pl(1, true) };
-            const p1 = await run(rot, allAds);
+            const answers = { 'https://v/site': AD(0, false), 'https://v/popout': AD(0, false), 'https://v/mobile_web': AD(0, false),
+                'https://v/channel_home_live': AD(2), 'https://v/dashboard': AD(0, false) };
+            const p1 = await run(rot, answers);
             for (const s of rot.HeldSessionRecheck.sessions.values()) { if (s.lookedAt) { s.lookedAt -= 5000; } }
-            const p2 = await run(rot, allAds);
-            check(file + ': every held session is looked at within two polls', () => {
-                const seen = new Set([...p1.fetched, ...p2.fetched]);
-                assert.strictEqual(seen.size, 5, [...seen].join(' '));
-                assert.ok(!p1.fetched.includes('https://v/dashboard') && p2.fetched.includes('https://v/dashboard'), p2.fetched.join(' '));
-            });
-            check(file + ': a session one clean look into confirming is looked at again first', () => {
-                assert.ok(p1.fetched.includes('https://v/channel_home_live'));
-                assert.ok(p2.fetched.includes('https://v/channel_home_live'), p2.fetched.join(' '));
-            });
-        }
+            const p2 = await run(rot, answers);
+            const none = [];
+            for (const opts of [{ holding: false }, { isEnhanced: true }, { hasAds: false, backupM3u8: pl({ live: 3 }) }]) {
+                none.push((await run(base(['embed', 'site']), { 'https://v/site': AD(2) }, opts)).fetched.length);
+            }
+            return { gone, many, p1, p2, none };
+        });
+        check(file + ': a session whose fetch fails (an expired token) is dropped', () => assert.ok(!ok(misc).gone.HeldSessionRecheck.sessions.has('site')));
+        check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(ok(misc).many.fetched.length, 4));
+        check(file + ': every held session is looked at within two polls, a confirming one first', () => {
+            const { p1, p2 } = ok(misc);
+            assert.strictEqual(new Set([...p1.fetched, ...p2.fetched]).size, 5);
+            assert.ok(!p1.fetched.includes('https://v/dashboard') && p2.fetched.includes('https://v/dashboard'), p2.fetched.join(' '));
+            assert.ok(p1.fetched.includes('https://v/channel_home_live') && p2.fetched.includes('https://v/channel_home_live'), p2.fetched.join(' '));
+        });
+        check(file + ': nothing is rechecked outside the hold, on HEVC/AV1, or when the held backup is clean', () => assert.deepStrictEqual(ok(misc).none, [0, 0, 0]));
+        // The recording side, on the shipped getDeclaredAdWindow.
+        const recordOn = (si, playerType, opts) => {
+            const o = Object.assign({ real: playerType, ads: true, enhanced: false, text: AD(0, false) }, opts || {});
+            new Function('streamInfo', 'playerType', 'realPlayerType', 'backupHasAds', 'isEnhanced', 'encodingsM3u8', 'streamM3u8Url', 'm3u8Text', 'getDeclaredAdWindow',
+                record)(si, playerType, o.real, o.ads, o.enhanced, 'M', o.url || 'https://v/' + playerType, o.text, helpers.getDeclaredAdWindow);
+        };
+        check(file + ': a fresh session replaces the watched one only if its ad ends sooner', () => {
+            const si = { HeldSessionRecheck: null };
+            recordOn(si, 'site', { url: 'https://v/first', text: pl({ ad: [0, 5], live: 0 }) });
+            recordOn(si, 'site', { url: 'https://v/later', text: pl({ ad: [2, 5], live: 0 }) });
+            assert.strictEqual(si.HeldSessionRecheck.sessions.get('site').url, 'https://v/first', 'a later-ending session replaced it');
+            recordOn(si, 'site', { url: 'https://v/sooner', text: pl({ ad: [0, 3], live: 0 }) });
+            assert.strictEqual(si.HeldSessionRecheck.sessions.get('site').url, 'https://v/sooner');
+            assert.strictEqual(si.HeldSessionRecheck.sessions.get('site').adEnd, T0 + 6000);
+            si.HeldSessionRecheck.sessions.get('site').adEnd = 0;
+            recordOn(si, 'site', { url: 'https://v/known', text: pl({ ad: [4, 5], live: 0 }) });
+            assert.strictEqual(si.HeldSessionRecheck.sessions.get('site').url, 'https://v/known', 'an unknown end is replaced');
+        });
+        check(file + ': autoplay, a clean session and an HEVC/AV1 stream are not recorded', () => {
+            const si = { HeldSessionRecheck: null };
+            recordOn(si, 'autoplay');
+            recordOn(si, 'site', { ads: false });
+            recordOn(si, 'popout', { enhanced: true });
+            assert.strictEqual(si.HeldSessionRecheck, null);
+        });
+        // The search's own ad test, sliced from the shipped line.
+        check(file + ': the search counts a backup whose ad is over as clean, and only with EarlyAdRelease', () => {
+            const src = extractFunction(file, 'processM3U8');
+            const at = src.indexOf('const backupHasAds = ');
+            const expr = src.slice(at + 'const backupHasAds = '.length, src.indexOf(';', at));
+            const has = (text, early) => new Function('m3u8Text', 'hasAdTags', 'getLiveMarkerAdOver', 'EarlyAdRelease', 'IsAdStrippingEnabled', 'return ' + expr + ';')(
+                text, (t) => t.includes('twitch-stitched-ad'), helpers.getLiveMarkerAdOver, early, true);
+            assert.strictEqual(has(AD(2), true), false);
+            assert.strictEqual(has(AD(2), false), true);
+            assert.strictEqual(has(AD(1), true), true, 'one live segment behind');
+            assert.strictEqual(has(AD(4, false), true), true, 'no live marker');
+            assert.strictEqual(has(pl({ live: 3 }), true), false);
+        });
+        check(file + ': pinning and ending the hold read the commit\'s verdict, not the raw playlist', () => {
+            const src = extractFunction(file, 'processM3U8');
+            assert.ok(src.includes('if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {'));
+            assert.ok(src.includes('if (!backupCommitHasAds) {\n                            streamInfo.PinnedBackupPlayerType = backupPlayerType;'));
+        });
         check(file + ': a session the recheck served stays first in the next search, whatever else reorders', () => {
             const src = extractFunction(file, 'processM3U8');
             const blk = braceBlock(src, 'if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.selectedType');
             const order = (selectedType, committed) => {
-                const list = ['site-PS4', 'site', 'site-IOS', 'embed', 'autoplay'];
+                const list = ['site', 'site-IOS', 'channel_home_live', 'embed', 'autoplay'];
                 new Function('streamInfo', 'playerTypesToTry', blk)({ LastCommittedBackupPlayerType: committed,
                     HeldSessionRecheck: selectedType === undefined ? null : { selectedType } }, list);
                 return list.join(',');
             };
-            assert.strictEqual(order('site-IOS', 'site-IOS'), 'site-IOS,site-PS4,site,embed,autoplay');
-            assert.strictEqual(order('site-IOS', 'embed'), 'site-PS4,site,site-IOS,embed,autoplay', 'moved after another commit');
-            assert.strictEqual(order('', 'embed'), 'site-PS4,site,site-IOS,embed,autoplay');
-            assert.strictEqual(order(undefined, 'embed'), 'site-PS4,site,site-IOS,embed,autoplay');
+            assert.strictEqual(order('channel_home_live', 'channel_home_live'), 'channel_home_live,site,site-IOS,embed,autoplay');
+            assert.strictEqual(order('channel_home_live', 'embed'), 'site,site-IOS,channel_home_live,embed,autoplay', 'moved after another commit');
+            assert.strictEqual(order('', 'embed'), 'site,site-IOS,channel_home_live,embed,autoplay');
+            assert.strictEqual(order(undefined, 'embed'), 'site,site-IOS,channel_home_live,embed,autoplay');
             const at = src.indexOf('if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.selectedType');
             assert.ok(at > src.indexOf('if (isDoingMinimalRequests && streamInfo.LastCommittedBackupPlayerType') && at < src.indexOf('if (holdingLastResort) {'),
                 'not after every other reorder');
-        });
-        for (const [label, opts] of [['outside the hold', { holding: false }], ['on an HEVC/AV1 stream', { isEnhanced: true }],
-            ['when the held backup is clean', { hasAds: false, backupM3u8: pl(5, false) }]]) {
-            const rn = await run(base(['embed', 'site']), { 'https://v/site': pl(1, false) }, opts);
-            check(file + ': nothing is rechecked ' + label, () => assert.strictEqual(rn.fetched.length, 0));
-        }
-        // The recording side: an ad-laden full-quality session is kept, autoplay and HEVC/AV1 are not.
-        const recordOn = (playerType, realPlayerType, backupHasAds, isEnhanced, si) => new Function('streamInfo', 'playerType', 'realPlayerType', 'backupHasAds', 'isEnhanced', 'encodingsM3u8', 'streamM3u8Url',
-            record)(si, playerType, realPlayerType, backupHasAds, isEnhanced, 'M', 'https://v/' + playerType);
-        check(file + ': an ad-laden full-quality session is recorded, newest per type', () => {
-            const si2 = { HeldSessionRecheck: null };
-            recordOn('site', 'site', true, false, si2);
-            recordOn('site', 'site', true, false, si2);
-            assert.strictEqual(si2.HeldSessionRecheck.sessions.size, 1);
-            assert.strictEqual(si2.HeldSessionRecheck.sessions.get('site').url, 'https://v/site');
-        });
-        check(file + ': autoplay, a clean session and an HEVC/AV1 stream are not recorded', () => {
-            const si3 = { HeldSessionRecheck: null };
-            recordOn('autoplay', 'autoplay', true, false, si3);
-            recordOn('site', 'site', false, false, si3);
-            recordOn('popout', 'popout', true, true, si3);
-            assert.strictEqual(si3.HeldSessionRecheck, null);
         });
     }
     check('held-session recheck: the recheck and recording code is identical in all four vaft files', () => {

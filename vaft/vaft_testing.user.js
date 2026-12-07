@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.77
+// @version      715.0.78
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 792;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 793;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2837,7 +2837,10 @@
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                                 if (m3u8Text) {
-                                    const backupHasAds = hasAdTags(m3u8Text);// once per fetch; read below
+                                    // Once per fetch; read below. An ad that is over counts as clean: Twitch keeps the ad block and its
+                                    // markers ~30s after the ad, and once its live marker has 2 live segments behind the block, the early
+                                    // release below drops the block from the served playlist, as it does for main (68.5.118).
+                                    const backupHasAds = hasAdTags(m3u8Text) && !(EarlyAdRelease && IsAdStrippingEnabled && getLiveMarkerAdOver(m3u8Text, 2).over);
                                     if (playerType == FallbackPlayerType) {
                                         fallbackM3u8 = m3u8Text;
                                         fallbackHasAds = backupHasAds;
@@ -2870,8 +2873,14 @@
                                     // within the break, and rechecking it costs a playlist fetch, not a new token. The
                                     // newest per type, full quality only (autoplay is the 360p last resort) and AVC only.
                                     if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {
-                                        if (!streamInfo.HeldSessionRecheck) { streamInfo.HeldSessionRecheck = { sessions: new Map(), checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 }; }
-                                        streamInfo.HeldSessionRecheck.sessions.set(playerType, { encodingsM3u8: encodingsM3u8, url: streamM3u8Url, cleanSeq: -1, lookedAt: 0 });
+                                        if (!streamInfo.HeldSessionRecheck) { streamInfo.HeldSessionRecheck = { sessions: new Map(), checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0, skipLogged: false }; }
+                                        // A fresh session for a type already watched has its own new ad, which ends later: keep whichever ends first.
+                                        const heldAdWindow = getDeclaredAdWindow(m3u8Text);
+                                        const heldAdEnd = Math.max(heldAdWindow.podEndMs, heldAdWindow.endMs);
+                                        const heldKnown = streamInfo.HeldSessionRecheck.sessions.get(playerType);
+                                        if (!heldKnown || !(heldKnown.adEnd > 0) || (heldAdEnd > 0 && heldAdEnd < heldKnown.adEnd)) {
+                                            streamInfo.HeldSessionRecheck.sessions.set(playerType, { encodingsM3u8: encodingsM3u8, url: streamM3u8Url, adEnd: heldAdEnd, cleanEdge: 0, lookedAt: 0 });
+                                        }
                                     }
                                     if (backupHasAds) {
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
@@ -2938,7 +2947,7 @@
                 // A session one look into confirming goes first, then the one looked at longest ago, so every session
                 // is seen within a couple of polls rather than the same 4 every time (upstream orders them so too).
                 const heldCandidates = [...heldRecheck.sessions].filter((entry) => entry[0] !== streamInfo.LastCommittedBackupPlayerType)
-                    .sort((a, b) => ((b[1].cleanSeq >= 0) - (a[1].cleanSeq >= 0)) || (a[1].lookedAt - b[1].lookedAt)).slice(0, 4);
+                    .sort((a, b) => ((b[1].cleanEdge > 0) - (a[1].cleanEdge > 0)) || (a[1].lookedAt - b[1].lookedAt)).slice(0, 4);
                 const heldLooks = await Promise.all(heldCandidates.map(async (entry) => {
                     try {
                         const heldResponse = await fetchWithTimeout(realFetch, entry[1].url, 3000, 'Held session recheck (' + entry[0] + ')');
@@ -2953,12 +2962,28 @@
                     look.session.lookedAt = Date.now();
                     if (!look.text) { heldRecheck.sessions.delete(look.type); continue; }
                     heldRecheck.checks++;
-                    if (hasAdTags(look.text)) { look.session.cleanSeq = -1; continue; }
+                    // Over by the search's own rule: no ad marker, or Twitch's live marker with 2 live segments behind the
+                    // held block (the markers stay ~30s after the ad; the early release below drops the block).
+                    const heldLive = getLiveMarkerAdOver(look.text, 2);
+                    if (hasAdTags(look.text) && !(EarlyAdRelease && IsAdStrippingEnabled && heldLive.over)) { look.session.cleanEdge = 0; continue; }
                     heldRecheck.adFree++;
                     if (!heldRecheck.firstAdFreeAt) { heldRecheck.firstAdFreeAt = Date.now(); }
-                    const heldSeq = parseInt((look.text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
-                    if (heldSelected || !Number.isFinite(heldSeq)) { continue; }
-                    if (look.session.cleanSeq >= 0 && heldSeq > look.session.cleanSeq) { heldSelected = look; } else { look.session.cleanSeq = heldSeq; }
+                    // Fresh by the playlist's leading edge: MEDIA-SEQUENCE stays frozen while the held block remains.
+                    const heldEdge = getPlaylistEdgeMs(look.text);
+                    if (heldSelected || !(heldEdge > 0)) { continue; }
+                    if (!(look.session.cleanEdge > 0 && heldEdge > look.session.cleanEdge)) { look.session.cleanEdge = heldEdge; continue; }
+                    // Worth a switch only if main's own ad ends well after this one: main is released the same way
+                    // once its ad is over, so the gain is the gap between the two ends, and each switch is a splice.
+                    const heldResumedAt = heldLive.liveResumeMs > 0 ? heldLive.liveResumeMs : heldEdge - 4000;
+                    const mainAdEndAt = Math.max(streamInfo.AdPodEndAt || 0, streamInfo.AdDeclaredEndAt || 0);
+                    if (mainAdEndAt > 0 && mainAdEndAt - heldResumedAt < 6000) {
+                        if (!heldRecheck.skipLogged) {
+                            heldRecheck.skipLogged = true;
+                            console.log('[AD DEBUG] Held session (' + look.type + ') ad over, but the main stream\'s ad ends only ' + Math.max(0, (mainAdEndAt - heldResumedAt) / 1000).toFixed(1) + 's later — staying for it');
+                        }
+                        continue;
+                    }
+                    heldSelected = look;
                 }
                 if (heldSelected) {
                     streamInfo.BackupEncodingsM3U8Cache[heldSelected.type] = heldSelected.session.encodingsM3u8;// the held polls that follow fetch it on this session
@@ -2975,7 +3000,7 @@
                     if (!heldRecheck.selectedAt) {
                         heldRecheck.selectedAt = Date.now();
                         heldRecheck.selectedType = heldSelected.type;
-                        console.log('[AD DEBUG] Held session (' + heldSelected.type + ') ad-free on two rechecks' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' — serving it, no new token');
+                        console.log('[AD DEBUG] Held session (' + heldSelected.type + ') ad over on two rechecks' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' — serving it, no new token');
                     }
                 }
             }
@@ -3003,7 +3028,7 @@
             // backup here would overwrite cleared state and feed stale playlist data to the
             // player (PR #124 from release). Check IsShowingAd to discard stale results.
             if (backupM3u8 && streamInfo.IsShowingAd) {
-                if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !hasAdTags(backupM3u8)) {
+                if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
                     streamInfo.AllBackupsAdLadenAt = 0;
                 }
                 textStr = backupM3u8;
@@ -3026,7 +3051,7 @@
                     // 360p shortcut below is deliberately left as it was.
                     // (xBandaku/TwitchAdSolutions 9f6f399, 1ecc961.)
                     if ((PinBackupPlayerType && backupPlayerType !== 'autoplay') || sourceQualityTypes.includes(backupPlayerType)) {
-                        if (!hasAdTags(backupM3u8)) {
+                        if (!backupCommitHasAds) {
                             streamInfo.PinnedBackupPlayerType = backupPlayerType;
                         } else {
                             console.log('[AD DEBUG] Backup (' + backupPlayerType + ') carried ads — not pinning it for the next break');
@@ -3269,7 +3294,7 @@
                     const held = streamInfo.HeldSessionRecheck;
                     const heldAt = (t) => (streamInfo.AdBreakStartedAt ? ((t - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's' : '?');
                     console.log('[AD DEBUG] Held sessions: rechecked ad-laden backups ' + held.checks + ' time(s) during the hold; '
-                        + (held.adFree > 0 ? held.adFree + ' ad-free, first at ' + heldAt(held.firstAdFreeAt) : 'none ad-free')
+                        + (held.adFree > 0 ? held.adFree + ' with the ad over, first at ' + heldAt(held.firstAdFreeAt) : 'none with the ad over')
                         + (held.selectedAt ? '; ' + held.selectedType + ' served from ' + heldAt(held.selectedAt) : ''));
                 }
                 if (streamInfo.TotalAllStrippedPolls > 0) {
