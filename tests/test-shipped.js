@@ -6693,6 +6693,24 @@ function earlyAdRelease() {
             assert.ok(released >= 200 && checked >= 1200, 'released ' + released + ' polls, checked ' + checked + ' segments');
             assert.ok(elapsedChecked >= 1200 && elapsedExact / elapsedChecked > 0.97, 'ELAPSED-SECS: ' + elapsedExact + ' of ' + elapsedChecked + ' exact');
         });
+        // Twitch's own header DATERANGEs must survive a release: the session, serving assignment, trigger and
+        // playlist-creation timestamp say nothing about the ad, and the player is handed this playlist as if
+        // Twitch had released it. Only the ad's markers and the maf-ad go. TTV-AB 32.0.0 (5be303ca) added the
+        // same check after its test playlists turned out to lack these lines.
+        check(file + ': early release keeps Twitch\'s session, assignment, trigger and timestamp tags', () => {
+            const { earlyReleasePlaylist } = scope(file, [], []);
+            const tags = (t) => (t.match(/CLASS="(timestamp|twitch-session|twitch-assignment|twitch-trigger)"[^\n]*/g) || []).sort();
+            let released = 0;
+            for (const name of fixtures) {
+                for (const p of mainSessionPolls(require('./fixtures/' + name).mediaPolls)) for (const minLive of [2, 1]) {
+                    const r = earlyReleasePlaylist(p, minLive);
+                    if (!r) { continue; }
+                    released++;
+                    assert.deepStrictEqual(tags(r.text), tags(p), name + ': a header DATERANGE was lost or changed');
+                }
+            }
+            assert.ok(released >= 200, 'released only ' + released + ' polls');
+        });
         check(file + ': nothing to release on a clean poll, an all-ad poll, or ad at the edge', () => {
             const { earlyReleasePlaylist } = scope(file, [], []);
             const s = (k, n, from) => Array.from({ length: n }, (_, i) => '#EXT-X-PROGRAM-DATE-TIME:2030-01-01T00:00:' + String(from + i * 2).padStart(2, '0') + '.000Z\n#EXTINF:2.000,' + k + '\nhttps://x.invalid/' + k + (from + i) + '.ts');
