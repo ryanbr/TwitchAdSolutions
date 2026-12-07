@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 193;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 194;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -108,6 +108,7 @@ twitch-videoad.js text/javascript
         scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];// Candidates worth probing only on a PREROLL, mirroring twizen's per-shape `rolls` field. site/ps4 measured clean on prerolls but contaminated within seconds on midrolls (41/41 channels upstream; 3/3 locally), so probing it on a midroll spends a token + m3u8 fetch on a source the evidence says will be dirty.
         scope.DisableVodAdBlock = false;// Replay (VOD) ad blocking: fails client-side ad requests (edge.ads.twitch.tv, amazon-adsystem.com) on /videos/<id> and /<channel>/v/<id> pages, where none of vaft's m3u8 machinery applies. Live pages are never affected. Default on. Set twitchAdSolutions_disableVodAdBlock=true to turn it OFF.
         scope.DisableInAdGapSeek = false;// In-ad frozen-buffer-gap seek (mirrors TTV-AB #33). Default on. Set twitchAdSolutions_disableInAdGapSeek=true to turn it OFF (for A/B isolation of mid-break pause/loading-circle reports).
+        scope.DisableBackgroundResume = false;// Issue #255: resume a Twitch-initiated pause while the tab is hidden (retry chain, strike-capped so a deliberate media-key pause is respected). Default on. Set twitchAdSolutions_disableBackgroundResume=true to turn it OFF.
         scope.DisablePostBreakWedge = false;// Post-break video-wedge recovery (mirrors GosuDRM/TTV-AB _checkPostBreakWedge, v12.0.0). Detects "audio running, video frozen" after an ad break — playhead advancing while the decoder emits no new frames — via getVideoPlaybackQuality().totalVideoFrames, which the currentTime-based freeze checks can't see. Default on. Set twitchAdSolutions_disablePostBreakWedge=true to turn it OFF.
         scope.SkipPlayerReloadOnHevc = false;// If true this will skip player reload on streams which have 2k/4k quality (if you enable this and you use the 2k/4k quality setting you'll get error #4000 / #3000 / spinning wheel on chrome based browsers). Despite the name, gates BOTH enhanced families (HEVC and AV1) since v68.5.3.
         scope.AlwaysReloadPlayerOnAd = false;// Always pause/play when entering/leaving ads
@@ -3456,6 +3457,55 @@ twitch-videoad.js text/javascript
         inAdBreak: false,
         vaftEverUnmuted: false
     };
+    // play() hands back a promise whose rejection tells apart the browser refusing the call
+    // (NotAllowedError — autoplay policy on a backgrounded tab) from a play() that went through
+    // while the player stayed paused anyway. Log it instead of dropping it (issue #255).
+    function playPlayer(target, context) {
+        try {
+            return target.play()?.catch?.((err) => console.log('[AD DEBUG] play() rejected after ' + context + ': ' + (err?.name || err)));
+        } catch (err) {
+            console.log('[AD DEBUG] play() threw after ' + context + ': ' + (err?.name || err));
+        }
+    }
+    // Issue #255: with real visibility exposed (spoof removed in the TTV-AB v6.5.0 sync), Twitch
+    // pauses hidden tabs at ad time and nothing resumed them until tab focus — background
+    // listeners lost audio for the rest of the break. Resume with a short retry chain (shaped
+    // like TTV-AB's hidden-tab resume guard; browser throttling stretches the delays, which is
+    // fine). A pause while hidden can't be the player's pause button, but it CAN be a media key —
+    // the strike cap stops us fighting a deliberate media-key pause.
+    const backgroundResumeState = {
+        timers: [],
+        chains: 0,// resume chains fired during the current hidden period
+        loggedGiveUp: false
+    };
+    const BackgroundResumeRetryDelaysMs = [150, 600, 1800, 4000];
+    const BackgroundResumeMaxChains = 2;// paused-again strikes while hidden before treating it as deliberate
+    function clearBackgroundResumeTimers() {
+        for (const t of backgroundResumeState.timers) clearTimeout(t);
+        backgroundResumeState.timers = [];
+    }
+    function scheduleBackgroundResume(video) {
+        if (backgroundResumeState.chains >= BackgroundResumeMaxChains) {
+            if (!backgroundResumeState.loggedGiveUp) {
+                backgroundResumeState.loggedGiveUp = true;
+                console.log('[AD DEBUG] Hidden-tab pause persisted after ' + BackgroundResumeMaxChains + ' resume chains — treating as deliberate (media-key) pause, backing off until tab focus');
+            }
+            playerBufferState.userPauseIntent = true;// let the rest of the script respect it too
+            return;
+        }
+        backgroundResumeState.chains++;
+        clearBackgroundResumeTimers();
+        console.log('[AD DEBUG] Twitch paused a hidden tab (ad-time background pause, issue #255) — resuming (chain ' + backgroundResumeState.chains + '/' + BackgroundResumeMaxChains + ')');
+        playPlayer(video, 'hidden-tab pause');
+        for (const delay of BackgroundResumeRetryDelaysMs) {
+            backgroundResumeState.timers.push(setTimeout(() => {
+                if (!isDocumentHidden()) return;// the tab-focus handler owns the visible side
+                if (video.isConnected && video.paused && !video.ended) {
+                    playPlayer(video, 'hidden-tab resume retry');
+                }
+            }, delay));
+        }
+    }
     // Poll the player state to detect and fix buffering caused by ad stream switching
     // navigator.onLine === false is a definite "no network"; true only means "maybe", so this is
     // usable as a skip signal and useless as a go-ahead. While offline a stall fix cannot succeed,
@@ -3502,9 +3552,16 @@ twitch-videoad.js text/javascript
                 if (video && !video.__tasIntentHooked) {
                     video.__tasIntentHooked = true;
                     video.addEventListener('pause', () => {
-                        if (!playerBufferState.weJustPaused || (Date.now() - playerBufferState.weJustPaused) > 2000) {
-                            playerBufferState.userPauseIntent = true;
+                        if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) <= 2000) {
+                            return;// our own pause (pause/play fix, MSE-teardown) — not user intent
                         }
+                        if (isDocumentHidden() && !DisableBackgroundResume) {
+                            // A hidden-tab pause can't be the player's pause button — it's Twitch
+                            // pausing a background tab at ad time (issue #255), not user intent.
+                            scheduleBackgroundResume(video);
+                            return;
+                        }
+                        playerBufferState.userPauseIntent = true;
                     });
                     video.addEventListener('play', () => {
                         playerBufferState.userPauseIntent = false;
@@ -5096,9 +5153,10 @@ twitch-videoad.js text/javascript
         // Resume the player on tab focus if Twitch paused it during an ad on a hidden tab.
         // Previously also spoofed document.hidden / visibilityState / hasFocus and swallowed
         // the events on the capture phase. That broke other extensions that key off real
-        // visibility (e.g. BetterTTV "Mute Invisible Player"). Resume-on-focus alone is
-        // enough to keep playback alive across hidden→visible transitions during ads.
-        // Sync'd with TTV-AB v6.5.0.
+        // visibility (e.g. BetterTTV "Mute Invisible Player"). Sync'd with TTV-AB v6.5.0.
+        // Issue #255 hardening: the hidden side now has its own resume guard (see
+        // scheduleBackgroundResume), and the focus-side resume is verified — a rejected play()
+        // here used to strand the player paused ("still frozen when I come back").
         // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
         // `true` default meant a tab that was already hidden when the script loaded — or any
         // session where the hidden branch was skipped — would resume a paused video it had never
@@ -5106,10 +5164,10 @@ twitch-videoad.js text/javascript
         // any reason, nothing is resumed rather than everything.
         let sawHidden = false;
         let wasVideoPlaying = false;
+        const focusResumeTimers = [];
         const visibilityChange = () => {
             // getPlayerVideoElement(), not videos[0]: the first <video> in the DOM can be a side
-            // or chat ad element (#249), and resuming or reading the paused state of one of those
-            // is exactly the mix-up v68.5.4 fixed everywhere except here.
+            // or chat ad element (#249).
             const video = getPlayerVideoElement();
             if (!video) return;
             if (isDocumentHidden()) {
@@ -5117,15 +5175,19 @@ twitch-videoad.js text/javascript
                 wasVideoPlaying = !video.paused && !video.ended;
                 return;
             }
+            // Back to visible: the hidden-side guard is done — reset its strike budget
+            backgroundResumeState.chains = 0;
+            backgroundResumeState.loggedGiveUp = false;
+            clearBackgroundResumeTimers();
+            for (const t of focusResumeTimers) clearTimeout(t);
+            focusResumeTimers.length = 0;
             if (!playerBufferState.hasStreamStarted) {
                 playerBufferState.hasStreamStarted = true;
             }
-            // sawHidden is the evidence that licenses a resume: only if we actually saw this tab
-            // go hidden WHILE PLAYING can the pause be attributed to Twitch rather than the user.
-            // userPauseIntent is deliberately NOT consulted. Twitch's own ad pause fires a pause
-            // event we did not cause, which is exactly what sets that flag, so honouring it here
-            // would block the resume this handler exists for. It is cleared instead, as the
-            // testing pair already does, on the strength of the sawHidden evidence.
+            // sawHidden is what licenses clearing the intent below: only if we actually observed
+            // this tab go hidden WHILE PLAYING can the pause be attributed to Twitch rather than
+            // the user. Without it, a lying visibility getter made this resume — and clear a real
+            // user pause, then retry twice — on any visibilitychange (#245).
             // No never-played escape hatch here. v68.5.25 let a confirmed-empty `played` range
             // stand in for sawHidden, to keep background-tab autoplay working on a tab that
             // loaded hidden and so never produced a transition to observe. That premise — "a
@@ -5138,7 +5200,16 @@ twitch-videoad.js text/javascript
             // sound licence for a resume.
             if (sawHidden && wasVideoPlaying && !video.ended && video.paused) {
                 playerBufferState.userPauseIntent = false;
-                video.play()?.catch?.(() => {});
+                console.log('[AD DEBUG] Tab focused with the video paused — resuming (muted: ' + video.muted + ')');
+                playPlayer(video, 'tab focus');
+                for (const delay of [400, 1500]) {
+                    focusResumeTimers.push(setTimeout(() => {
+                        const v = getPlayerVideoElement();
+                        if (v && !isDocumentHidden() && v.paused && !v.ended && !playerBufferState.userPauseIntent) {
+                            playPlayer(v, 'tab-focus resume retry');
+                        }
+                    }, delay));
+                }
             }
         };
         document.addEventListener('visibilitychange', visibilityChange);
@@ -5337,6 +5408,11 @@ twitch-videoad.js text/javascript
         if (lsDisablePostBreakWedge === 'true') {
             DisablePostBreakWedge = true;
             console.log('[AD DEBUG] Post-break video-wedge recovery DISABLED via localStorage — audio-alive/video-frozen after a break will not be auto-recovered');
+        }
+        const lsDisableBackgroundResume = localStorage.getItem('twitchAdSolutions_disableBackgroundResume');
+        if (lsDisableBackgroundResume === 'true') {
+            DisableBackgroundResume = true;
+            console.log('[AD DEBUG] Background resume DISABLED via localStorage — a hidden-tab pause during ads stays paused until tab focus (A/B isolation)');
         }
         const lsHideAdOverlay = localStorage.getItem('twitchAdSolutions_hideAdOverlay');
         if (lsHideAdOverlay === 'true') {

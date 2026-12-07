@@ -9122,6 +9122,7 @@ asyncChecks.then(() => {
     testingHdBackupTypes();
     breakContextLogs();
     keepAutoQuality();
+    backgroundResumeGuard();
     playerWarningGate();
     iosCompat();
     realComplete30();
@@ -9156,3 +9157,54 @@ asyncChecks.then(() => {
     console.log('\n' + passed + ' passed, ' + failed + ' failed');
     process.exit(failed > 0 ? 1 : 0);
 });
+
+// Hidden-tab resume guard (#255): testing since v672, release since 68.5.108. Twitch can pause the
+// player while the tab is hidden; nothing resumed it until tab focus. The guard block is sliced
+// from each shipped file and run with a fake clock and visibility, and must be byte-identical in
+// all four vaft files.
+function backgroundResumeGuard() {
+    const START = '    function playPlayer(target, context) {';
+    const END = '    // Poll the player state to detect';
+    const blocks = {};
+    for (const file of VAFT) {
+        check(file + ': hidden-tab resume guard is present and wired to the pause hook', () => {
+            const src = read(file);
+            const a = src.indexOf(START), b = src.indexOf(END, a);
+            assert.ok(a > 0 && b > a, 'guard block not found');
+            blocks[file] = src.slice(a, b);
+            assert.ok(src.includes('if (isDocumentHidden() && !DisableBackgroundResume) {\n'), 'pause hook does not call the guard');
+            assert.ok(/scope\.DisableBackgroundResume = false;/.test(src), 'option not declared');
+            assert.ok(src.includes("localStorage.getItem('twitchAdSolutions_disableBackgroundResume')"), 'opt-out not read');
+        });
+        check(file + ': a hidden-tab pause is resumed, retried, and capped at two chains', () => {
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            let hidden = true; const timers = []; const logs = [];
+            const state = { userPauseIntent: false };
+            const fn = new Function('isDocumentHidden', 'playerBufferState', 'setTimeout', 'clearTimeout', 'console',
+                block + '\n return { scheduleBackgroundResume, backgroundResumeState, clearBackgroundResumeTimers };');
+            const g = fn(() => hidden, state, (f, d) => { timers.push({ f, d }); return timers.length; }, () => {}, { log: (m) => logs.push(m) });
+            const video = { paused: true, ended: false, isConnected: true, plays: 0, play() { this.plays++; return Promise.resolve(); } };
+            g.scheduleBackgroundResume(video);
+            assert.strictEqual(video.plays, 1, 'first chain plays at once');
+            assert.deepStrictEqual(timers.map((t) => t.d), [150, 600, 1800, 4000]);
+            for (const t of timers) t.f();
+            assert.strictEqual(video.plays, 5, 'each retry plays while still paused and hidden');
+            hidden = false; timers[0].f();
+            assert.strictEqual(video.plays, 5, 'a retry after the tab is visible leaves it to the focus handler');
+            hidden = true;
+            g.scheduleBackgroundResume(video);
+            assert.strictEqual(g.backgroundResumeState.chains, 2);
+            assert.strictEqual(state.userPauseIntent, false);
+            const before = video.plays;
+            g.scheduleBackgroundResume(video);
+            assert.strictEqual(video.plays, before, 'a third pause in one hidden period is not fought');
+            assert.strictEqual(state.userPauseIntent, true, 'a persistent hidden pause is treated as deliberate');
+            assert.strictEqual(logs.filter((m) => m.includes('treating as deliberate')).length, 1);
+        });
+    }
+    check('hidden-tab resume guard is byte-identical across the four vaft files', () => {
+        const vals = VAFT.map((f) => blocks[f]);
+        assert.ok(vals.every((v) => v && v === vals[0]));
+    });
+}
