@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.110 / vaft-testing 715.0.69 — a buffering stall no longer counts as you pausing the stream.** Twitch's player pauses its own video while it waits for data. vaft took that as a pause by you, and while it believed you had paused, it held back the recoveries it uses for a stuck stream (the post-break freeze check, the loading-circle reload and the automatic resume). In a 40-minute test on 2026-12-07 that was a 16-second stall at startup. A pause while Twitch's player is buffering and still set to play is no longer treated as yours, and the log line reads `Video paused by Twitch's player while buffering`. Pausing it yourself during a stall still counts.
+
 ### Added
 - **vaft 68.5.109 / vaft-testing 715.0.68 — the log now records video freezes, and pauses vaft did not cause.** Two reports on 2026-12-07 described the video freezing on a still picture after an ad break and then carrying on by itself, with nothing in the log. New debug lines cover freezes and, separately, real pauses. `Video paused, not by vaft` prints when the video is paused by something other than vaft, with whether the tab was hidden, the playhead, how long since the last ad break, and whether it is the same video element; `Video playing again after Ns paused` follows when it resumes. `Picture frozen` prints when the tab is visible and the video keeps playing but no new frames appear for a second or more, with how long the tab had been visible again; `Picture moving again after Ns frozen` follows. Log lines only; playback is unchanged. Both are capped so a long session cannot flood the log.
 
