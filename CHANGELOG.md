@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft-testing 715.0.70 — tries a backup stream requested as an iPhone/iPad client.** When the main stream has ads, testing now also tries the `site` stream asked for as the iOS app would (`site-IOS`), right after the normal `site` one. AdGuard Extra requests all its replacement streams this way; nobody has measured whether it gets fewer ads, so this is an experiment, like `site-PS4`. The debug log names it (`Blocking midroll ads (site-IOS)` or `Backup stream (site-IOS) also has ads`), so field logs will show whether it is worth keeping. It costs one more request per break when `site` has ads.
+
 ### Fixed
 - **vaft 68.5.110 / vaft-testing 715.0.69 — a buffering stall no longer counts as you pausing the stream.** Twitch's player pauses its own video while it waits for data. vaft took that as a pause by you, and while it believed you had paused, it held back the recoveries it uses for a stuck stream (the post-break freeze check, the loading-circle reload and the automatic resume). In a 40-minute test on 2026-12-07 that was a 16-second stall at startup. A pause while Twitch's player is buffering and still set to play is no longer treated as yours, and the log line reads `Video paused by Twitch's player while buffering`. Pausing it yourself during a stall still counts.
 
