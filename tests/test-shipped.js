@@ -9124,6 +9124,8 @@ asyncChecks.then(() => {
     breakContextLogs();
     keepAutoQuality();
     backgroundResumeGuard();
+    pauseEdgeLog();
+    frozenPictureLog();
     playerWarningGate();
     iosCompat();
     realComplete30();
@@ -9205,6 +9207,120 @@ function backgroundResumeGuard() {
         });
     }
     check('hidden-tab resume guard is byte-identical across the four vaft files', () => {
+        const vals = VAFT.map((f) => blocks[f]);
+        assert.ok(vals.every((v) => v && v === vals[0]));
+    });
+}
+
+// Pause/play edge log (68.5.109 / 715.0.68): every pause vaft did not cause is logged with the
+// visibility, playhead, break context and element identity, and the play that ends it with the
+// time paused. Runs the shipped helper, which must be byte-identical in all four vaft files.
+function pauseEdgeLog() {
+    const START = '    const pauseLogState = {';
+    const END = '    function describeDecodeForLog(video) {';
+    const blocks = {};
+    for (const file of VAFT) {
+        check(file + ': pause/play edges are logged from the pause hook', () => {
+            const src = read(file);
+            const a = src.indexOf(START), b = src.indexOf(END, a);
+            assert.ok(a > 0 && b > a, 'helper block not found');
+            blocks[file] = src.slice(a, b);
+            assert.ok(src.includes("not user intent\n                        }\n                        notePauseEdge(video, 'pause');\n"), 'pause edge must be noted after the own-pause return');
+            assert.ok(src.includes("video.addEventListener('play', () => {\n                        notePauseEdge(video, 'play');\n"), 'play edge not noted');
+        });
+        check(file + ': pause log names visibility, break context and element, then the resume', () => {
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            let hidden = true, now = 100000; const logs = [];
+            const pbs = { inAdBreak: false, adBreakEndedAt: 70000 };
+            const fn = new Function('isDocumentHidden', 'playerBufferState', 'playerForMonitoringBuffering', 'console', 'Date',
+                block + '\n return { notePauseEdge, pauseLogState };');
+            const g = fn(() => hidden, pbs, { player: { getState: () => 'Idle' } }, { log: (m) => logs.push(m) }, { now: () => now });
+            const v = { readyState: 4, currentTime: 312.34 };
+            g.notePauseEdge(v, 'play');
+            assert.strictEqual(logs.length, 0, 'a play with no pause logged is silent');
+            g.notePauseEdge(v, 'pause');
+            assert.ok(/Video paused, not by vaft \(#1\) — page hidden, readyState 4, playhead 312\.3s, 30\.0s after the last ad break, first element seen, player state Idle/.test(logs[0]), logs[0]);
+            now += 12500; hidden = false;
+            g.notePauseEdge(v, 'play');
+            assert.ok(/Video playing again after 12\.5s paused — page visible/.test(logs[1]), logs[1]);
+            pbs.inAdBreak = true;
+            g.notePauseEdge({ readyState: 1, currentTime: 0 }, 'pause');
+            assert.ok(/during an ad break, new element/.test(logs[2]), logs[2]);
+            for (let i = 0; i < 40; i++) { g.notePauseEdge(v, 'pause'); }
+            const w = { readyState: 4, currentTime: 1 };
+            g.notePauseEdge(w, 'pause');// #44: capped, not printed
+            assert.strictEqual(g.pauseLogState.lastEl, w, 'element tracking must follow capped pauses too');
+            assert.strictEqual(logs.filter((m) => m.includes('Video paused')).length, 20 + 1, 'first 20, then every 20th');
+            g.notePauseEdge(null, 'pause');// never throws
+        });
+    }
+    check('pause/play edge helper is byte-identical across the four vaft files', () => {
+        const vals = VAFT.map((f) => blocks[f]);
+        assert.ok(vals.every((v) => v && v === vals[0]));
+    });
+}
+
+// Frozen-picture log (68.5.109 / 715.0.68): a visible page whose playhead runs with no new frames
+// is logged once per freeze, with how long the page had been visible, and its end is logged. The
+// baseline is dropped while hidden, since hidden pages decode no video.
+function frozenPictureLog() {
+    const START = '    const frozenPictureState = {';
+    const END = "    // Log-only: every pause of the player's <video>";
+    const blocks = {};
+    for (const file of VAFT) {
+        check(file + ': frozen-picture check runs on every monitor tick', () => {
+            const src = read(file);
+            const a = src.indexOf(START), b = src.indexOf(END, a);
+            assert.ok(a > 0 && b > a, 'helper block not found');
+            blocks[file] = src.slice(a, b);
+            assert.ok(src.includes("                    });\n                }\n                noteFrozenPicture(video);\n"), 'tick call not found after the intent hook');
+        });
+        check(file + ': a still picture with a moving playhead is logged, then its end', () => {
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            let hidden = true, now = 1000000; const logs = [];
+            const pbs = { inAdBreak: false, adBreakEndedAt: now - 60000 };
+            const fn = new Function('isDocumentHidden', 'playerBufferState', 'describeDecodeForLog', 'console', 'Date',
+                block + '\n return { noteFrozenPicture };');
+            const g = fn(() => hidden, pbs, () => 'decode ok', { log: (m) => logs.push(m) }, { now: () => now });
+            let frames = 100;
+            const v = { currentTime: 10, readyState: 4, paused: false, ended: false, videoHeight: 936,
+                        getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) };
+            const tick = (dt, df) => { now += 1000; v.currentTime += dt; frames += df; g.noteFrozenPicture(v); };
+            tick(1, 0); tick(1, 0);// hidden: no decode, nothing logged
+            assert.strictEqual(logs.length, 0, 'a hidden page must not be reported');
+            hidden = false;
+            tick(1, 0);// first visible tick only takes a baseline
+            assert.strictEqual(logs.length, 0, 'the hidden span must not be compared');
+            tick(1, 0);
+            assert.strictEqual(logs.length, 1, 'one second of playhead with no frames is a freeze');
+            assert.ok(/Picture frozen \(#1\) — playhead ran 1\.0s with no new frames, page visible 1\.0s since it was last hidden, 6[0-9]\.0s after the last ad break, readyState 4, 936p, decode ok/.test(logs[0]), logs[0]);
+            tick(1, 0);
+            assert.strictEqual(logs.length, 1, 'one line per freeze');
+            tick(1, 30);
+            assert.ok(/Picture moving again after 2\.0s frozen \(playhead ran 2\.0s meanwhile\)/.test(logs[1]), logs[1]);
+            // A seek moves the playhead several seconds in one tick: not frozen playback.
+            const n0 = logs.length;
+            tick(1, 30); tick(8, 0); tick(1, 30);
+            assert.strictEqual(logs.length, n0, 'a seek with no frame yet must not be reported as a freeze');
+            tick(0, 0); tick(0, 0);// a stall (playhead still too) is not a frozen picture
+            assert.strictEqual(logs.length, 2);
+            v.paused = true; tick(1, 0); tick(1, 0);
+            assert.strictEqual(logs.length, 2, 'a paused element is not a frozen picture');
+            v.paused = false; tick(1, 30);
+            for (let i = 0; i < 30; i++) { tick(1, 0); tick(1, 0); tick(1, 30); }
+            assert.strictEqual(logs.filter((m) => m.includes('Picture frozen')).length, 10 + 2, 'first 10, then every 10th');
+            // A freeze cut short by the page going hidden ends silently and is reported afresh.
+            tick(1, 0); tick(1, 0);
+            const before = logs.length;
+            hidden = true; tick(1, 0); hidden = false; tick(1, 0); tick(1, 30);
+            assert.ok(!logs.slice(before).some((m) => m.includes('moving again')), 'no moving-again line for a freeze the hide ended');
+            g.noteFrozenPicture(null);
+            g.noteFrozenPicture({});// never throws
+        });
+    }
+    check('frozen-picture helper is byte-identical across the four vaft files', () => {
         const vals = VAFT.map((f) => blocks[f]);
         assert.ok(vals.every((v) => v && v === vals[0]));
     });

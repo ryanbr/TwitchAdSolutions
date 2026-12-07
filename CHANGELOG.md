@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.109 / vaft-testing 715.0.68 — the log now records video freezes, and pauses vaft did not cause.** Two reports on 2026-12-07 described the video freezing on a still picture after an ad break and then carrying on by itself, with nothing in the log. New debug lines cover freezes and, separately, real pauses. `Video paused, not by vaft` prints when the video is paused by something other than vaft, with whether the tab was hidden, the playhead, how long since the last ad break, and whether it is the same video element; `Video playing again after Ns paused` follows when it resumes. `Picture frozen` prints when the tab is visible and the video keeps playing but no new frames appear for a second or more, with how long the tab had been visible again; `Picture moving again after Ns frozen` follows. Log lines only; playback is unchanged. Both are capped so a long session cannot flood the log.
+
 ### Fixed
 - **vaft 68.5.108 — a video paused in a background tab is resumed without waiting for you to come back.** Twitch can pause the player while its tab is hidden. Release vaft only resumed it once the tab was focused again, so anyone listening in the background lost audio. vaft now resumes it straight away while the tab is still hidden, retrying a few times over ~4s, and prints `Twitch paused a hidden tab … resuming`. A pause that comes back after two rounds in one hidden stretch is treated as deliberate (a media key) and left alone. Returning to the tab also retries the resume twice and logs it, and a refused `play()` is now logged instead of dropped. Ported from the testing scripts, where it has run since v672 (#255). Opt out with `localStorage.twitchAdSolutions_disableBackgroundResume = 'true'`.
 
