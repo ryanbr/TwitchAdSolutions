@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.111
+// @version      68.5.112
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 197;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 198;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -102,6 +102,12 @@
             // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
             // Kept in case it ever succeeds on some channel/user combo.
             'site',//Source
+            // 'site' with platform ios (testing 715.0.70, release 68.5.112). AdGuard Extra requests
+            // every backup token as platform "ios". First field break (2026-12-07, testing 786): clean at
+            // the playing 1080p60 AVC rendition when site had ads. Not yet shown cleaner than a fresh web
+            // session, so it is an extra candidate, tried on midrolls too. Remove it if field logs keep
+            // showing 'Backup stream (site-IOS) also has ads' while it never wins.
+            'site-IOS',//Source, platform ios
             'channel_home_live',//Source: the channel home page's player (TTV-AB 31.0.0, 6e315555)
             'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
