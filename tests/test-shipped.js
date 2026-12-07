@@ -1264,6 +1264,7 @@ const asyncChecks = (async () => {
     await vsnMasterFailurePassthrough();
     await vsnBackupSearchEndToEnd();
     await heldSessionRecheck();
+    backupAdLengthNote();
     return logs;
 })();
 
@@ -5959,7 +5960,7 @@ function breakDiagnostics() {
             assert.strictEqual(dd({ getVideoPlaybackQuality: () => ({ totalVideoFrames: 1, droppedVideoFrames: 0 }), error: null }), 'frames 1 decoded, 0 dropped, ? corrupted (this element), no media error');
             assert.strictEqual(dd({ getVideoPlaybackQuality: () => { throw new Error('x'); } }), 'decode state unreadable');
             const src = read(file);
-            assert.ok(src.includes("') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));"), 'the also-has-ads line is timed');
+            assert.ok(src.includes("') also has ads' + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + backupAdNote);"), 'the also-has-ads line is timed');
         });
     }
     // The end-of-break reload's reason names the codec restore on HEVC/AV1 (68.5.101): it used to say
@@ -7424,6 +7425,58 @@ async function heldSessionRecheck() {
     });
 }
 
+// The also-has-ads line names the backup's own declared ad and whether it ends before or after the
+// main stream's (68.5.117 / 715.0.77): a backup only shortens the wait if its ad ends sooner.
+function backupAdLengthNote() {
+    console.log('--- backup ad length on the also-has-ads line ---');
+    const START = '            // Its own ad\'s declared length and end against the main stream\'s';
+    const END = "                                            console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads'";
+    const dr = (start, dur, pos, filled) => '#EXT-X-DATERANGE:ID="stitched-ad-' + start + '",CLASS="twitch-stitched-ad",START-DATE="' + start + '",DURATION=' + dur
+        + (pos !== undefined ? ',X-TV-TWITCH-AD-POD-POSITION="' + pos + '",X-TV-TWITCH-AD-POD-FILLED-DURATION="' + filled + '"' : '') + '\n';
+    const notes = [];
+    for (const file of VAFT) {
+        let note;
+        try {
+            const src = extractFunction(file, 'processM3U8');
+            const a = src.indexOf(START.trim());
+            const b = src.indexOf(END.trim(), a);
+            if (a === -1 || b === -1) { throw new Error('note block not found'); }
+            const block = src.slice(a, b);
+            const gdaw = new Function(extractFunction(file, 'getDeclaredAdWindow') + '\nreturn getDeclaredAdWindow;')();
+            note = (m3u8Text, si) => new Function('getDeclaredAdWindow', 'm3u8Text', 'streamInfo', block + '\nreturn backupAdNote;')(gdaw, m3u8Text, si);
+            notes.push([file, block]);
+        } catch (e) {
+            check(file + ': backup ad-length note found', () => { throw e; });
+            continue;
+        }
+        const T0 = '2026-12-08T00:00:00.000Z';
+        const t0 = Date.parse(T0);
+        const main = { AdPodEndAt: t0 + 15000, AdDeclaredEndAt: t0 + 15241 };
+        check(file + ': a backup ad starting later than main\'s says how much later it ends', () => {
+            assert.strictEqual(note(dr('2026-12-08T00:00:04.000Z', 15.241, 0, 15), main), ' (15s pod, ends 4.0s after the main stream\'s ad)');
+        });
+        check(file + ': a shorter backup ad says it ends first', () => {
+            const longMain = { AdPodEndAt: t0 + 30000, AdDeclaredEndAt: t0 + 15241 };
+            assert.strictEqual(note(dr('2026-12-08T00:00:02.000Z', 15.241, 0, 15), longMain), ' (15s pod, ends 12.8s before the main stream\'s ad)');
+        });
+        check(file + ': a partly marked backup pod is measured to the pod\'s end, not the marked ad\'s', () => {
+            // A 2-ad 30s pod with only its first 15s ad disclosed ends 30s after its start.
+            assert.strictEqual(note(dr(T0, 15.241, 0, 30), main), ' (30s pod, ends 14.8s after the main stream\'s ad)');
+        });
+        check(file + ': within half a second it ends with main\'s; no pod figure falls back to the marked seconds', () => {
+            assert.strictEqual(note(dr(T0, 15.241), main), ' (15.2s declared, ends with the main stream\'s ad)');
+        });
+        check(file + ': no main end known, or no declared ad, still prints', () => {
+            assert.strictEqual(note(dr(T0, 15.241, 0, 15), {}), ' (15s pod)');
+            assert.strictEqual(note('#EXTM3U\n', main), ' (no ad length declared)');
+        });
+    }
+    check('backup ad-length note: identical in all four vaft files', () => {
+        assert.strictEqual(notes.length, 4);
+        for (const [file, b] of notes.slice(1)) { assert.strictEqual(b, notes[0][1], file); }
+    });
+}
+
 // The userscript's GM retry headers, awaited inside asyncChecks.
 async function braveFixRetryHeaders() {
     const UFILE = 'vaft/twitch-brave-fix.user.js';
@@ -8015,7 +8068,7 @@ function testingHdBackupTypes() {
     for (const file of VAFT) {
         check(file + ': channel_home_live and dashboard are tried right after site, as plain web types, and pin', () => {
             // site-IOS (testing 715.0.70, release 68.5.112), from AdGuard Extra, right after site.
-            assert.deepStrictEqual(list(file), ['site-PS4', 'site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
+            assert.deepStrictEqual(list(file), ['site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
             assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
             const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
             {
@@ -8927,7 +8980,9 @@ function candidatePlatform() {
     for (const f of RELEASE.concat(TESTING)) {
         check('platform: ' + f + ' carries the candidate and parses its suffix', () => {
             const src = read(f);
-            assert.ok(src.includes("'site-PS4',//Source, platform ps4"), 'candidate missing');
+            // site-PS4 was removed in 68.5.117 (ads on two prerolls); site-IOS still uses the suffix.
+            assert.ok(!src.includes("'site-PS4',"), 'site-PS4 is back in the list');
+            assert.ok(src.includes("'site-IOS',//Source, platform ios"), 'candidate missing');
             assert.ok(src.includes('platform: platform'), 'platform not taken from the parsed value');
         });
         const PRELUDE = 'let __body = null;\nlet BackupTokensSignedOut = false;\nfunction gqlRequest(b) { __body = b; return Promise.resolve({}); }'
@@ -9199,8 +9254,8 @@ function prerollOnlyGate() {
     for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
                      'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
         const src = read(f);
-        check('gate: ' + f + ' lists site-PS4 as preroll-only', () => {
-            assert.ok(src.includes("scope.PrerollOnlyBackupPlayerTypes = ['site-PS4'];"), 'list missing or changed');
+        check('gate: ' + f + ' has no preroll-only candidate since site-PS4 was removed', () => {
+            assert.ok(src.includes("scope.PrerollOnlyBackupPlayerTypes = [];"), 'list missing or changed');
         });
         check('gate: ' + f + ' filters the list out on a midroll only', () => {
             // Keyed on IsMidroll, so a preroll keeps the candidate — the one case it claims.
