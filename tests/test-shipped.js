@@ -9489,8 +9489,9 @@ function avOffsetLog() {
                 const v = o.v === null ? null : Object.assign({ currentTime: 50, paused: false, readyState: 4, videoHeight: 1080 }, o.v || {});
                 const pending = [];
                 if (v && !o.noRvfc) { v.requestVideoFrameCallback = (cb) => { pending.push(cb); }; }
-                const g = new Function('getPlayerVideoElement', 'isDocumentHidden', 'console', 'setTimeout', blocks[file] + '\nreturn { logAvOffset };')(
-                    () => v, () => hidden, { log: (m) => logs.push(m) }, (fn, ms) => timers.push([fn, ms]));
+                const win = {};
+                const g = new Function('getPlayerVideoElement', 'isDocumentHidden', 'console', 'setTimeout', 'window', blocks[file] + '\nreturn { logAvOffset, tasAvCheck: window.tasAvCheck };')(
+                    () => v, () => hidden, { log: (m) => logs.push(m) }, (fn, ms) => timers.push([fn, ms]), win);
                 // Deliver n frames whose timestamps trail the playhead by lag (+ a little jitter).
                 const frames = (n, lag) => {
                     for (let i = 0; i < n && pending.length; i++) {
@@ -9527,6 +9528,10 @@ function avOffsetLog() {
             r = make({ noRvfc: true }); r.g.logAvOffset('t'); r.g.logAvOffset('t');
             assert.strictEqual(r.logs.length, 1, 'unsupported is said once');
             assert.ok(r.logs[0].includes('no requestVideoFrameCallback'), r.logs[0]);
+            r = make();
+            assert.ok(r.g.tasAvCheck().includes('within 1.5s'), 'the console command says what to expect');
+            r.frames(12, 0);
+            assert.ok(r.logs[0].startsWith('[AD DEBUG] A/V check (on demand): picture in step'), r.logs[0]);
             r = make(); r.v.requestVideoFrameCallback = () => { throw new Error('x'); };
             r.g.logAvOffset('t');// never throws
         });
