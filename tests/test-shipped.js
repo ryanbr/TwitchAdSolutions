@@ -8193,9 +8193,10 @@ function realTwoAdPod() {
 
     check('2adpod: TWITCH-LIVE-SEQUENCE leaves the header during the hold and trails by 2 after', () => {
         const { polls, win, seq, headerLiveSeq, count, byPos } = setup();
-        // complete30 and rotation (one ad each) trail by 1 afterwards. The lag grows by each pod's
-        // ad count and carries across breaks in a session (a 2026-12-06 capture went 1 -> 2 on a
-        // one-ad pod after an earlier break), so 2 here is this break alone -- nothing reads this field.
+        // complete30 and rotation (one ad each) trail by 1 afterwards. The lag grows by
+        // ceil(ad segments - ad seconds / 2), not by the ad count (a 2026-12-07 2-ad pod of 15.2s ads
+        // grew it by 1), and carries across breaks in a session, so 2 here (20 - 18.24) is this
+        // break alone -- nothing reads this field.
         const lastAd = polls.map((t) => t.includes('twitch-stitched-ad')).lastIndexOf(true);
         assert.ok(polls.slice(0, lastAd + 1).some((t) => headerLiveSeq(t) === null));
         const after = polls[lastAd + 1];
