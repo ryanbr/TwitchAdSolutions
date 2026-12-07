@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 790;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 791;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2654,6 +2654,16 @@ twitch-videoad.js text/javascript
                     playerTypesToTry.unshift(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
+            // A session the hold's recheck served stays first for the rest of the break: it is known clean, and with
+            // pinning off nothing else puts it there, so the search would try fresh tokens (each a new ad) before it.
+            if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.selectedType
+                && streamInfo.HeldSessionRecheck.selectedType === streamInfo.LastCommittedBackupPlayerType) {
+                const servedIndex = playerTypesToTry.indexOf(streamInfo.LastCommittedBackupPlayerType);
+                if (servedIndex > 0) {
+                    playerTypesToTry.splice(servedIndex, 1);
+                    playerTypesToTry.unshift(streamInfo.LastCommittedBackupPlayerType);
+                }
+            }
             if (holdingLastResort) {
                 playerTypesToTry.length = 0;
                 playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
@@ -2792,7 +2802,7 @@ twitch-videoad.js text/javascript
                                     // newest per type, full quality only (autoplay is the 360p last resort) and AVC only.
                                     if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {
                                         if (!streamInfo.HeldSessionRecheck) { streamInfo.HeldSessionRecheck = { sessions: new Map(), checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 }; }
-                                        streamInfo.HeldSessionRecheck.sessions.set(playerType, { encodingsM3u8: encodingsM3u8, url: streamM3u8Url, cleanSeq: -1 });
+                                        streamInfo.HeldSessionRecheck.sessions.set(playerType, { encodingsM3u8: encodingsM3u8, url: streamM3u8Url, cleanSeq: -1, lookedAt: 0 });
                                     }
                                     if (backupHasAds) {
                                         if (!streamInfo.LoggedBackupAdsByType) streamInfo.LoggedBackupAdsByType = new Set();
@@ -2844,7 +2854,10 @@ twitch-videoad.js text/javascript
             // slowest of them only. A failed fetch (an expired token) drops that session.
             const heldRecheck = streamInfo.HeldSessionRecheck;
             if (holdingLastResort && heldRecheck && (!backupM3u8 || backupCommitHasAds) && !isEnhanced) {
-                const heldCandidates = [...heldRecheck.sessions].filter((entry) => entry[0] !== streamInfo.LastCommittedBackupPlayerType).slice(0, 4);
+                // A session one look into confirming goes first, then the one looked at longest ago, so every session
+                // is seen within a couple of polls rather than the same 4 every time (upstream orders them so too).
+                const heldCandidates = [...heldRecheck.sessions].filter((entry) => entry[0] !== streamInfo.LastCommittedBackupPlayerType)
+                    .sort((a, b) => ((b[1].cleanSeq >= 0) - (a[1].cleanSeq >= 0)) || (a[1].lookedAt - b[1].lookedAt)).slice(0, 4);
                 const heldLooks = await Promise.all(heldCandidates.map(async (entry) => {
                     try {
                         const heldResponse = await fetchWithTimeout(realFetch, entry[1].url, 3000, 'Held session recheck (' + entry[0] + ')');
@@ -2856,6 +2869,7 @@ twitch-videoad.js text/javascript
                 }));
                 let heldSelected = null;
                 for (const look of heldLooks) {
+                    look.session.lookedAt = Date.now();
                     if (!look.text) { heldRecheck.sessions.delete(look.type); continue; }
                     heldRecheck.checks++;
                     if (hasAdTags(look.text)) { look.session.cleanSeq = -1; continue; }
@@ -2874,6 +2888,9 @@ twitch-videoad.js text/javascript
                     backupCommitReason = 'clean';
                     backupCommitHasAds = false;
                     backupCommitFresh = false;
+                    // A clean session ends the hold, as a clean full search does. Kept, the hold would run out and its
+                    // full search would try this type last, after up to 8 fresh tokens that can each open a new ad.
+                    streamInfo.AllBackupsAdLadenAt = 0;
                     if (!heldRecheck.selectedAt) {
                         heldRecheck.selectedAt = Date.now();
                         heldRecheck.selectedType = heldSelected.type;

@@ -7248,13 +7248,15 @@ function braveFixMatching() {
     }
 }
 
-// Held-session recheck (testing 715.0.66, TTV-AB 32.0.0): while the all-ad-laden hold plays, the
-// break's other ad-laden sessions are rechecked on the playlist URL they already have, and one is
-// served after two ad-free looks with an advancing MEDIA-SEQUENCE. processM3U8 has no harness, so
-// the recheck block and the recording block are sliced out of each testing file and run here.
+// Held-session recheck (testing 715.0.66, release 68.5.116; TTV-AB 32.0.0): while the all-ad-laden hold
+// plays, the break's other ad-laden sessions are rechecked on the playlist URL they already have, and one
+// is served after two ad-free looks with an advancing MEDIA-SEQUENCE, which also ends the hold.
+// processM3U8 has no harness, so the recheck block and the recording block are sliced out of each file.
 async function heldSessionRecheck() {
-    console.log('--- held-session recheck (testing): ad-laden sessions rechecked during the hold ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    console.log('--- held-session recheck: ad-laden sessions rechecked during the hold ---');
+    const TESTING = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const codeOnly = (t) => t.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+    const shipped = [];
     const braceBlock = (src, startText) => {
         const at = src.indexOf(startText);
         if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
@@ -7276,6 +7278,7 @@ async function heldSessionRecheck() {
             if (from === -1 || to === -1) { throw new Error('recheck block not found'); }
             block = src.slice(from, to);
             record = braceBlock(src, "if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {");
+            shipped.push([file, codeOnly(block), record]);
         } catch (e) {
             check(file + ': held-session recheck blocks found', () => { throw e; });
             continue;
@@ -7297,15 +7300,16 @@ async function heldSessionRecheck() {
                 (t) => t, (t) => t.includes('twitch-stitched-ad'), () => 'variant');
             return { result, fetched, logged };
         };
-        const session = () => ({ encodingsM3u8: '#EXTM3U master', url: '', cleanSeq: -1 });
+        const session = () => ({ encodingsM3u8: '#EXTM3U master', url: '', cleanSeq: -1, lookedAt: 0 });
         const base = (types) => {
             const sessions = new Map();
             for (const t of types) { const s = session(); s.url = 'https://v/' + t; sessions.set(t, s); }
-            return { LastCommittedBackupPlayerType: 'embed', BackupEncodingsM3U8Cache: {}, AdBreakStartedAt: Date.now() - 10000,
+            return { LastCommittedBackupPlayerType: 'embed', BackupEncodingsM3U8Cache: {}, AdBreakStartedAt: Date.now() - 10000, AllBackupsAdLadenAt: 12345,
                 HeldSessionRecheck: { sessions, checks: 0, adFree: 0, firstAdFreeAt: 0, selectedType: '', selectedAt: 0 } };
         };
         const si = base(['embed', 'site', 'popout']);
         const r1 = await run(si, { 'https://v/site': pl(100, false), 'https://v/popout': pl(100, true) });
+        const holdAfterOneLook = si.AllBackupsAdLadenAt;
         const r2 = await run(si, { 'https://v/site': pl(101, false), 'https://v/popout': pl(101, true) });
         check(file + ': the committed backup is not rechecked; the others are, with no token fetch', () => {
             assert.deepStrictEqual(r1.fetched.sort(), ['https://v/popout', 'https://v/site']);
@@ -7326,6 +7330,10 @@ async function heldSessionRecheck() {
             assert.strictEqual(si.HeldSessionRecheck.checks, 4);
             assert.strictEqual(si.HeldSessionRecheck.adFree, 2);
             assert.strictEqual(r2.logged.filter((m) => m.includes('Held session (site)')).length, 1);
+        });
+        check(file + ': serving a held session ends the hold; an unserved look leaves it running', () => {
+            assert.strictEqual(holdAfterOneLook, 12345);
+            assert.strictEqual(si.AllBackupsAdLadenAt, 0);
         });
         const st = base(['embed', 'site']);
         await run(st, { 'https://v/site': pl(200, false) });
@@ -7348,6 +7356,42 @@ async function heldSessionRecheck() {
         const many = base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']);
         const rm = await run(many, {});
         check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(rm.fetched.length, 4));
+        {
+            // Five candidates (embed is the held backup): the fifth must be looked at on the next poll,
+            // not the same four again, and a session one clean look into confirming goes first.
+            const rot = base(['embed', 'site', 'popout', 'mobile_web', 'channel_home_live', 'dashboard']);
+            const allAds = { 'https://v/site': pl(1, true), 'https://v/popout': pl(1, true), 'https://v/mobile_web': pl(1, true),
+                'https://v/channel_home_live': pl(1, false), 'https://v/dashboard': pl(1, true) };
+            const p1 = await run(rot, allAds);
+            for (const s of rot.HeldSessionRecheck.sessions.values()) { if (s.lookedAt) { s.lookedAt -= 5000; } }
+            const p2 = await run(rot, allAds);
+            check(file + ': every held session is looked at within two polls', () => {
+                const seen = new Set([...p1.fetched, ...p2.fetched]);
+                assert.strictEqual(seen.size, 5, [...seen].join(' '));
+                assert.ok(!p1.fetched.includes('https://v/dashboard') && p2.fetched.includes('https://v/dashboard'), p2.fetched.join(' '));
+            });
+            check(file + ': a session one clean look into confirming is looked at again first', () => {
+                assert.ok(p1.fetched.includes('https://v/channel_home_live'));
+                assert.ok(p2.fetched.includes('https://v/channel_home_live'), p2.fetched.join(' '));
+            });
+        }
+        check(file + ': a session the recheck served stays first in the next search, whatever else reorders', () => {
+            const src = extractFunction(file, 'processM3U8');
+            const blk = braceBlock(src, 'if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.selectedType');
+            const order = (selectedType, committed) => {
+                const list = ['site-PS4', 'site', 'site-IOS', 'embed', 'autoplay'];
+                new Function('streamInfo', 'playerTypesToTry', blk)({ LastCommittedBackupPlayerType: committed,
+                    HeldSessionRecheck: selectedType === undefined ? null : { selectedType } }, list);
+                return list.join(',');
+            };
+            assert.strictEqual(order('site-IOS', 'site-IOS'), 'site-IOS,site-PS4,site,embed,autoplay');
+            assert.strictEqual(order('site-IOS', 'embed'), 'site-PS4,site,site-IOS,embed,autoplay', 'moved after another commit');
+            assert.strictEqual(order('', 'embed'), 'site-PS4,site,site-IOS,embed,autoplay');
+            assert.strictEqual(order(undefined, 'embed'), 'site-PS4,site,site-IOS,embed,autoplay');
+            const at = src.indexOf('if (streamInfo.HeldSessionRecheck && streamInfo.HeldSessionRecheck.selectedType');
+            assert.ok(at > src.indexOf('if (isDoingMinimalRequests && streamInfo.LastCommittedBackupPlayerType') && at < src.indexOf('if (holdingLastResort) {'),
+                'not after every other reorder');
+        });
         for (const [label, opts] of [['outside the hold', { holding: false }], ['on an HEVC/AV1 stream', { isEnhanced: true }],
             ['when the held backup is clean', { hasAds: false, backupM3u8: pl(5, false) }]]) {
             const rn = await run(base(['embed', 'site']), { 'https://v/site': pl(1, false) }, opts);
@@ -7371,6 +7415,13 @@ async function heldSessionRecheck() {
             assert.strictEqual(si3.HeldSessionRecheck, null);
         });
     }
+    check('held-session recheck: the recheck and recording code is identical in all four vaft files', () => {
+        assert.strictEqual(shipped.length, 4);
+        for (const [file, b, r] of shipped.slice(1)) {
+            assert.strictEqual(b, shipped[0][1], file + ' recheck block differs from ' + shipped[0][0]);
+            assert.strictEqual(r, shipped[0][2], file + ' recording block differs from ' + shipped[0][0]);
+        }
+    });
 }
 
 // The userscript's GM retry headers, awaited inside asyncChecks.
