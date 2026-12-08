@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.83
+// @version      715.0.84
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 798;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 799;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2751,9 +2751,12 @@
                     playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
-            // Main held through the ad (see the numbering check before the commit): no search for 20s, then one
-            // full search, the backup hold's rhythm. Set only on AVC streams, so isEnhanced needs no test here.
-            const holdingMain = streamInfo.MainHeldForAdsAt > 0 && (Date.now() - streamInfo.MainHeldForAdsAt) < 20000;
+            // Main held through the ad (see the numbering check before the commit): no further search this break
+            // (testing 715.0.84). Release re-searches every 20s; in six held field breaks every re-search came back
+            // numbered from 0 with its own ad, ~6 fresh tokens each time, each a new session Twitch can give an ad
+            // to, while main releases itself when its ad ends. Cleared at break start, teardown and on any commit.
+            // Set only on AVC streams, so isEnhanced needs no test here.
+            const holdingMain = streamInfo.MainHeldForAdsAt > 0;
             if (holdingMain) { playerTypesToTry.length = 0; }
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
                 const playerType = playerTypesToTry[playerTypeIndex];

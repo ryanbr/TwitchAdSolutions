@@ -1,3 +1,8 @@
+## Unreleased
+
+### Changed
+- **vaft-testing 715.0.84 — no repeated backup search once the main stream is held through an ad.** When every replacement stream is a separate session with its own ad, vaft keeps the stream you are watching (68.5.123) and, until now, still searched for a replacement again every 20s. In six such breaks every one of those searches came back with the same kind of separate session, about 6 new stream requests each time, each one a new viewer session Twitch can give its own ad, while the stream you are watching comes back by itself when its ad ends. The testing build now stops searching for the rest of that break. Release is unchanged.
+
 ## v68.5.123 (2026-12-08)
 
 Versions: vaft 68.5.123 (internal 209), vaft testing 715.0.83 (798); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.112.

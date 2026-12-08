@@ -7127,13 +7127,16 @@ function testingHoldMain() {
             const r = decide({ backup: null, si: { MainHeldForAdsAt: 55 } });
             assert.strictEqual(r.si.MainHeldForAdsAt, 55);
         });
-        check(file + ': while main is held the search is skipped for 20s, then runs once', () => {
+        // Release re-searches every 20s while main is held; testing (715.0.84) skips the search for the rest of the break.
+        const noReSearch = /testing/.test(file);
+        check(file + (noReSearch ? ': while main is held the search is skipped for the rest of the break' : ': while main is held the search is skipped for 20s, then runs once'), () => {
             if (src instanceof Error) { throw src; }
             const at = src.indexOf('const holdingMain = ');
             const lines = src.slice(at, src.indexOf('if (holdingMain) { playerTypesToTry.length = 0; }', at) + 'if (holdingMain) { playerTypesToTry.length = 0; }'.length);
             const run = (heldAt) => { const list = ['site', 'embed', 'autoplay']; new Function('streamInfo', 'playerTypesToTry', lines)({ MainHeldForAdsAt: heldAt }, list); return list.length; };
             assert.strictEqual(run(Date.now() - 5000), 0);
-            assert.strictEqual(run(Date.now() - 21000), 3);
+            assert.strictEqual(run(Date.now() - 21000), noReSearch ? 0 : 3);
+            assert.strictEqual(run(Date.now() - 600000), noReSearch ? 0 : 3);
             assert.strictEqual(run(0), 3);
             assert.ok(at > src.indexOf('if (holdingLastResort) {') && at < src.indexOf('for (let playerTypeIndex = 0; !backupM3u8'), 'not between the hold and the loop');
         });
