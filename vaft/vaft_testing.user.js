@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.84
+// @version      715.0.85
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 799;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 800;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -101,6 +101,11 @@
             // session, so it is an extra candidate, tried on midrolls too. Remove it if field logs keep
             // showing 'Backup stream (site-IOS) also has ads' while it never wins.
             'site-IOS',//Source, platform ios
+            // 'site' with platform ps5 (testing 715.0.85, TTV-AB 34.0.0 42f29498, which tries ios then ps5
+            // after the other site sessions had ads). Unproven: TTV-AB's anonymous probe found no ps5
+            // prerolls on 10 channels, and site-PS4 had ads on both prerolls logged after its two wins.
+            // Remove it if field logs keep showing 'Backup stream (site-PS5) also has ads' while it never wins.
+            'site-PS5',//Source, platform ps5
             'channel_home_live',//Source: the channel home page's player (TTV-AB 31.0.0, 6e315555)
             'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
@@ -297,6 +302,48 @@
             + (inBreak ? ' during a detected break' : ' with NO break detected — vaft never saw this ad')
             + ' | this type so far: ' + c.noBreak + ' unseen, ' + c.inBreak + ' during breaks'
             + (n === 1 ? ' (client-side insertion, not blockable via m3u8)' : ''));
+    }
+    // Log-only (testing 715.0.85, TTV-AB 34.0.1 bf1b2f23): page requests to any other Twitch or Amazon
+    // ad server, so a new ad address shows in a log before anything depends on it. edge.ads.twitch.tv
+    // has its own counter (countCsaiRequest) and is left to it. Host-exact like csaiAdRequestUrl, with
+    // the same cheap hint first. No query, and path parts that look like IDs read '*', since these logs
+    // are posted publicly. Once per address per 10 minutes, 32 addresses remembered. The answer line
+    // names the HTTP status and content type (an XML ad response against a JSON bid). Never throws.
+    const OtherAdServerHint = /ads\.twitch\.tv|amazon-adsystem\.com/i;
+    const otherAdServerLoggedAt = new Map();
+    function describeOtherAdServerRequest(url) {
+        try {
+            let raw = '';
+            if (typeof url === 'string') { raw = url; }
+            else if (typeof URL !== 'undefined' && url instanceof URL) { raw = url.href; }
+            else if (typeof Request !== 'undefined' && url instanceof Request) { raw = url.url; }
+            if (!raw || !OtherAdServerHint.test(raw)) { return ''; }
+            const u = new URL(raw, location.href);
+            const host = u.hostname.toLowerCase();
+            if (u.protocol !== 'https:' || CsaiAdHost.test(host)) { return ''; }
+            if (!(host === 'ads.twitch.tv' || host.endsWith('.ads.twitch.tv') || host.endsWith('.amazon-adsystem.com'))) { return ''; }
+            const parts = u.pathname.split('/').filter(Boolean);
+            const shown = parts.slice(0, 4).map((p) => /^[a-z0-9_.-]{1,24}$/i.test(p) && !/\d{6,}|[0-9a-f]{12,}/i.test(p) ? p : '*');
+            if (parts.length > shown.length) { shown.push('*'); }
+            const target = host + '/' + shown.join('/');
+            const now = Date.now();
+            if (now - (otherAdServerLoggedAt.get(target) || 0) < 600000) { return ''; }
+            otherAdServerLoggedAt.delete(target);
+            otherAdServerLoggedAt.set(target, now);
+            if (otherAdServerLoggedAt.size > 32) { otherAdServerLoggedAt.delete(otherAdServerLoggedAt.keys().next().value); }
+            return target;
+        } catch {
+            return '';
+        }
+    }
+    function logOtherAdServerAnswer(target, transport, status, contentType) {
+        try {
+            const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+            const n = Math.trunc(Number(status) || 0);
+            console.log('[AD DEBUG] Ad server ' + target + ' (' + transport + ') '
+                + (n > 0 ? 'answered HTTP ' + n + (/^[a-z0-9.+-]{1,40}\/[a-z0-9.+-]{1,60}$/.test(type) ? ' (' + type + ')' : '') : 'failed before a response (blocked or network)')
+                + (playerBufferState.inAdBreak ? ', during an ad break' : ''));
+        } catch {}
     }
     // Replays (VODs) never reach the m3u8 path: their playlist comes from usher /vod/, not
     // /channel/hls/, so processM3U8 finds no streamInfo and returns it untouched, and the buffer
@@ -3866,6 +3913,7 @@
                     });
                 }
                 noteFrozenPicture(video);
+                noteTimelineRestart(video);
             }
         }
         if (playerForMonitoringBuffering) {
@@ -4494,6 +4542,39 @@
     // video in a hidden tab (see isDocumentHidden), so the baseline is dropped while hidden and
     // the log says how long the page had been visible again. Called on every monitor tick; capped
     // (first 10 freezes, then every 10th); never throws.
+    // Log-only (testing 715.0.85, TTV-AB 34.0.1 bf1b2f23): the live video's playhead falling back by
+    // more than 5s on the same element, i.e. the player restarting its timeline. TTV-AB #123 traced an
+    // audio desync and a blackout with no ad break in the log to one of these, found only from the
+    // export's counters. A new element is a rebaseline, not a restart; vaft's own seeks only move
+    // forward. Names a vaft reload in the last 10s, since a soft reload can keep the element.
+    // At most 20 per page; never throws.
+    const timelineRestartState = { el: null, time: -1, src: '', count: 0 };
+    function noteTimelineRestart(video) {
+        const st = timelineRestartState;
+        try {
+            if (!video || playerBufferState.isLive !== true) { st.el = null; st.time = -1; return; }
+            const t = Number(video.currentTime) || 0;
+            const src = String(video.currentSrc || video.src || '');
+            const prevT = st.time, prevSrc = st.src, same = st.el === video;
+            st.el = video; st.time = t; st.src = src;
+            if (!same || prevT < 0 || prevT - t <= 5 || st.count >= 20) { return; }
+            st.count++;
+            const now = Date.now();
+            let brk = 'no ad break seen yet';
+            if (playerBufferState.inAdBreak) {
+                brk = 'during an ad break';
+            } else if (playerBufferState.adBreakEndedAt) {
+                brk = ((now - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the last ad break';
+            }
+            const reloadAgo = playerBufferState.lastReloadAt ? now - playerBufferState.lastReloadAt : -1;
+            let focused = 'unknown';
+            try { focused = document.hasFocus() ? 'focused' : 'unfocused'; } catch {}
+            console.log('[AD DEBUG] Video timeline restarted (#' + st.count + ') at ' + t.toFixed(1) + 's after playing to ' + prevT.toFixed(1) + 's, '
+                + (src !== prevSrc ? 'on a new video source' : 'on the same video source') + ', readyState ' + video.readyState
+                + ', page ' + (isDocumentHidden() ? 'hidden' : 'visible') + ' and ' + focused + ', ' + brk
+                + (reloadAgo >= 0 && reloadAgo < 10000 ? ', ' + (reloadAgo / 1000).toFixed(1) + 's after a vaft reload' : ''));
+        } catch {}
+    }
     const frozenPictureState = { el: null, time: -1, frames: -1, frozenFor: 0, frozenSince: 0, logged: false, counted: false, count: 0, visibleSince: 0, sawHidden: false, onReturn: false };
     function noteFrozenPicture(video) {
         const st = frozenPictureState;
@@ -5532,6 +5613,16 @@
             if (shouldBlockVodAdRequest(requestUrl, 'fetch')) {
                 return Promise.reject(new TypeError('Failed to fetch'));
             }
+            const adServerTarget = describeOtherAdServerRequest(url);
+            if (adServerTarget) {
+                const pending = realFetch.apply(this, arguments);
+                pending.then((r) => {
+                    let ct = '';
+                    try { ct = r.headers.get('content-type') || ''; } catch {}
+                    logOtherAdServerAnswer(adServerTarget, 'fetch', r.status, ct);
+                }, () => logOtherAdServerAnswer(adServerTarget, 'fetch', 0, ''));
+                return pending;
+            }
             return realFetch.apply(this, arguments);
         }, 'fetch');
     }
@@ -5917,6 +6008,17 @@
             // .invalid never resolves, so the request fails with an ordinary network error.
             arguments[1] = 'https://blocked-vod-ad.invalid/';
             return realXHROpen.apply(this, arguments);
+        }
+        const adServerTarget = describeOtherAdServerRequest(url);
+        if (adServerTarget) {
+            const xhr = this;
+            try {
+                xhr.addEventListener('loadend', () => {
+                    let ct = '';
+                    try { ct = xhr.getResponseHeader('content-type') || ''; } catch {}
+                    logOtherAdServerAnswer(adServerTarget, 'xhr', xhr.status, ct);
+                }, { once: true });
+            } catch {}
         }
         return realXHROpen.apply(this, arguments);
     }, 'open');

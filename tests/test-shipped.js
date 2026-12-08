@@ -1689,6 +1689,15 @@ function csaiHostDecls(file) {
     return read(file).split('\n').filter((l) => /const CsaiAdHost\w* =/.test(l)).join('\n');
 }
 
+// The testing pair's other-ad-server log helpers, sliced as shipped (declarations and both functions).
+function otherAdServerDecls(file) {
+    const src = read(file);
+    const a = src.indexOf('    const OtherAdServerHint = ');
+    const b = src.indexOf('    // Replays (VODs) never reach the m3u8 path:', a);
+    assert.ok(a > 0 && b > a, file + ': other-ad-server helpers found');
+    return src.slice(a, b);
+}
+
 function fetchHook(file) {
     const src = read(file);
     // Start at the pre-filter regex, not the assignment, so the slice carries the real
@@ -1723,6 +1732,8 @@ function fetchHook(file) {
                 ? csaiHostDecls(file) + '\n' + extractFunction(file, 'csaiAdRequestUrl') + '\n'
                   + 'const document = { location: { href: "https://www.twitch.tv/x" } };\n'
                 : '')
+            // The other-ad-server log (testing 715.0.85) comes across as shipped, like the CSAI helper.
+            + (body.includes('describeOtherAdServerRequest(') ? otherAdServerDecls(file) + '\nconst playerBufferState = { inAdBreak: false };\n' : '')
             + body + '\nreturn window.fetch;');
         const win = {};
         const hook = fn((f) => f, (k, v) => sent.push([k, v]), (t, tr) => csai.push([t, tr]),
@@ -1739,6 +1750,17 @@ function fetchHook(file) {
     // thing that actually matters here: a URL object reaches the CSAI path without throwing.
     const hasCsaiCounter = body.includes('countCsaiRequest(');
     const hasCsai = body.includes('edge.ads.twitch.tv');
+
+    // The other-ad-server log (testing 715.0.85) only observes: the caller gets the real fetch's own promise.
+    if (body.includes('describeOtherAdServerRequest(')) {
+        check(file + ': an other-ad-server request still returns the real fetch result', () => {
+            const t = build();
+            const r = t.hook('https://c.amazon-adsystem.com/e/dtb/bid?x=1', {});
+            assert.ok(r && typeof r.then === 'function', 'a promise');
+            const p2 = t.hook('https://ads.twitch.tv/other', {});
+            assert.ok(p2 instanceof Promise);
+        });
+    }
 
     // 1. The ordinary case, headers as a plain object, must keep working.
     check(file + ': captures GQL headers from a plain object', () => {
@@ -8308,8 +8330,17 @@ function testingHdBackupTypes() {
     };
     for (const file of VAFT) {
         check(file + ': channel_home_live and dashboard are tried right after site, as plain web types, and pin', () => {
-            // site-IOS (testing 715.0.70, release 68.5.112), from AdGuard Extra, right after site.
-            assert.deepStrictEqual(list(file), ['site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
+            // site-IOS (testing 715.0.70, release 68.5.112), from AdGuard Extra, right after site;
+            // site-PS5 (testing only, 715.0.85, TTV-AB 34.0.0) right after it.
+            const TESTING_ONLY = file.includes('testing');
+            assert.deepStrictEqual(list(file), TESTING_ONLY
+                ? ['site', 'site-IOS', 'site-PS5', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']
+                : ['site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
+            if (TESTING_ONLY) {
+                const ps5 = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')()('site-PS5');
+                assert.deepStrictEqual([ps5.playerType, ps5.platform, ps5.hasPlatformSuffix], ['site', 'ps5', true], 'site-PS5 asks for a site token on platform ps5');
+                assert.ok(!/PrerollOnlyBackupPlayerTypes = \[[^\]]*site-PS5/.test(read(file)), 'site-PS5 is tried on midrolls too');
+            }
             assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
             const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
             {
@@ -9578,6 +9609,7 @@ asyncChecks.then(() => {
     backgroundResumeGuard();
     pauseEdgeLog();
     frozenPictureLog();
+    ttvab34Diagnostics();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10048,6 +10080,69 @@ function signedOutBackupTokens() {
             assert.deepStrictEqual([run(null).on, run(null).logs.length, run('false').on, run('false').logs.length], [false, 0, false, 0]);
             assert.ok(run('true').on && /SIGNED OUT/.test(run('true').logs[0]));
             assert.ok(!run('yes').on && /ignored, so backup tokens stay signed in/.test(run('yes').logs[0]));
+        });
+    }
+}
+
+// TTV-AB 34.0.1 (bf1b2f23) diagnostics in the vaft testing pair (715.0.85), log-only: a live video's
+// timeline falling back on the same element, and requests to Twitch/Amazon ad servers other than the
+// CSAI host. Runs the shipped helpers.
+function ttvab34Diagnostics() {
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    for (const file of TESTING) {
+        check(file + ': a timeline restart on the same live element is logged; a new element, a small step or a non-live page is not', () => {
+            const src = read(file);
+            const a = src.indexOf('    const timelineRestartState = {');
+            const b = src.indexOf('    const frozenPictureState = {', a);
+            assert.ok(a > 0 && b > a, 'helper not found');
+            assert.ok(src.includes('                noteFrozenPicture(video);\n                noteTimelineRestart(video);\n'), 'tick call missing');
+            let now = 1000000, hidden = false; const logs = [];
+            const pbs = { isLive: true, inAdBreak: false, adBreakEndedAt: now - 30000, lastReloadAt: 0 };
+            const g = new Function('playerBufferState', 'isDocumentHidden', 'console', 'Date', 'document',
+                src.slice(a, b) + '\nreturn noteTimelineRestart;')(pbs, () => hidden, { log: (m) => logs.push(m) }, { now: () => now },
+                { hasFocus: () => true });
+            const v = { currentTime: 500, readyState: 4, currentSrc: 'blob:a' };
+            g(v); v.currentTime = 502; g(v);
+            v.currentTime = 498; g(v);// 4s back: under the 5s threshold
+            assert.strictEqual(logs.length, 0, 'a small step back is not a restart');
+            v.currentTime = 3; v.currentSrc = 'blob:b'; now += 2000; g(v);
+            assert.strictEqual(logs.length, 1);
+            assert.ok(/Video timeline restarted \(#1\) at 3\.0s after playing to 498\.0s, on a new video source, readyState 4, page visible and focused, 32\.0s after the last ad break$/.test(logs[0]), logs[0]);
+            const w = { currentTime: 0, readyState: 1, currentSrc: 'blob:c' };
+            v.currentTime = 900; g(v); g(w);// a new element rebaselines
+            assert.strictEqual(logs.length, 1, 'a new element is not a restart');
+            w.currentTime = 600; g(w); pbs.lastReloadAt = now - 1500; pbs.inAdBreak = true; w.currentTime = 1; g(w);
+            assert.ok(/at 1\.0s after playing to 600\.0s, on the same video source, readyState 1, page visible and focused, during an ad break, 1\.5s after a vaft reload$/.test(logs[1]), logs[1]);
+            pbs.isLive = false; w.currentTime = 700; g(w); w.currentTime = 1; g(w);
+            assert.strictEqual(logs.length, 2, 'not live: nothing');
+            pbs.isLive = true;
+            for (let i = 0; i < 40; i++) { w.currentTime = 100; g(w); w.currentTime = 1; g(w); }
+            assert.strictEqual(logs.length, 20, 'at most 20 per page');
+            g(null); g({});// never throws
+        });
+        check(file + ': other ad servers are named host-exact, without query or IDs, once per address per 10 minutes', () => {
+            let now = 5000000; const logs = [];
+            const fn = new Function('console', 'Date', 'location',
+                csaiHostDecls(file) + '\n' + otherAdServerDecls(file) + '\nconst playerBufferState = { inAdBreak: true };\nreturn { describeOtherAdServerRequest, logOtherAdServerAnswer };');
+            const g = fn({ log: (m) => logs.push(m) }, { now: () => now }, { href: 'https://www.twitch.tv/x' });
+            const d = g.describeOtherAdServerRequest;
+            assert.strictEqual(d('https://edge.ads.twitch.tv/ads?bp=midroll'), '', 'the CSAI host is left to its own counter');
+            assert.strictEqual(d('https://example.com/r?u=https://ads.twitch.tv/x'), '', 'host-exact, never a substring');
+            assert.strictEqual(d('http://ads.twitch.tv/x'), '', 'https only');
+            assert.strictEqual(d('https://ads.twitch.tv.evil.com/x'), '');
+            assert.strictEqual(d('https://www.twitch.tv/'), '');
+            assert.strictEqual(d('https://c.amazon-adsystem.com/e/dtb/bid?src=600&u=secret'), 'c.amazon-adsystem.com/e/dtb/bid');
+            assert.strictEqual(d('https://c.amazon-adsystem.com/e/dtb/bid?x=2'), '', 'once per address per 10 minutes');
+            assert.strictEqual(d(new URL('https://spade.ads.twitch.tv/v1/1234567890/0123456789abcdef/x/y/z')), 'spade.ads.twitch.tv/v1/*/*/x/*', 'ID-like parts read *');
+            assert.strictEqual(d(new Request('https://ADS.TWITCH.TV/q')), 'ads.twitch.tv/q', 'a Request, and the host in capitals');
+            now += 600001;
+            assert.strictEqual(d('https://c.amazon-adsystem.com/e/dtb/bid'), 'c.amazon-adsystem.com/e/dtb/bid', 'again after 10 minutes');
+            g.logOtherAdServerAnswer('c.amazon-adsystem.com/e/dtb/bid', 'fetch', 200, 'application/json; charset=utf-8');
+            g.logOtherAdServerAnswer('x.ads.twitch.tv/v', 'xhr', 0, '');
+            assert.strictEqual(logs[0], '[AD DEBUG] Ad server c.amazon-adsystem.com/e/dtb/bid (fetch) answered HTTP 200 (application/json), during an ad break');
+            assert.strictEqual(logs[1], '[AD DEBUG] Ad server x.ads.twitch.tv/v (xhr) failed before a response (blocked or network), during an ad break');
+            assert.strictEqual(d(undefined), '');
+            assert.strictEqual(d('https://ads.twitch.tv/%zz'), 'ads.twitch.tv/*');
         });
     }
 }

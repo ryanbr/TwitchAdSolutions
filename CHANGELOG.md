@@ -1,6 +1,12 @@
 ## Unreleased
 
 ### Added
+- **vaft-testing 715.0.85 — tries a backup stream requested as a PlayStation 5 client, and logs two more things** (from TTV-AB 34.0.0 / 34.0.1).
+  - `site-PS5`: the `site` stream asked for as the PS5 app would, right after `site-IOS`, on pre-rolls and midrolls. Unproven: TTV-AB's signed-out probe found no PS5 pre-rolls on 10 channels, but `site-PS4` had ads on both pre-rolls logged after its two clean ones. It costs one more request per break when the earlier types have ads. The log names it (`Blocking ads (site-PS5)` or `Backup stream (site-PS5) also has ads`).
+  - `Video timeline restarted (#N) at Ns after playing to Ns, …` when the live video's position jumps back more than 5s on the same video element: whether the source changed, ready state, page visibility and focus, ad-break context, and a vaft reload in the last 10s. TTV-AB traced an audio desync and a black screen with no ad break to one of these. At most 20 per page.
+  - `Ad server <host>/<path> (fetch|xhr) answered HTTP N (<content type>)` for requests to Twitch or Amazon ad servers other than the client-side ad host vaft already counts, once per address every 10 minutes, without the query and with ID-like path parts shown as `*`. It shows when Twitch starts using a new ad address.
+
+  Not ported: TTV-AB 34.0.0's clock re-base between sessions, which fixes TTV-AB's own timeline join; vaft has no equivalent.
 - **vaft 68.5.124 — opt-in: request backup streams signed out** (#370). Since 68.5.29 the replacement streams vaft fetches during an ad break are requested with your login, Twitch's integrity token, your session ID and your device ID; before that a bug kept the login out of them. If Twitch decides ads per account, that change means every replacement stream now gets the same ad as the stream you are watching, which would match the black screen through the whole ad reported in #370. With `localStorage.twitchAdSolutions_backupTokensSignedOut = 'true'`, replacement streams are requested as a signed-out viewer would: no login, integrity token or session ID, and a separate random device ID. Your own stream and the ad-tracking requests stay signed in. Off by default, because Twitch can still link the requests by IP and a signed-in page asking for signed-out streams may stand out (#338). The `Blocking ads (...)` line ends `, signed-out token` when it was used. In vaft-testing since 715.0.71.
 
 ### Changed
