@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 794;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 795;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -197,6 +197,7 @@ twitch-videoad.js text/javascript
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
+            MainHeldForAdsAt: 0,// testing: main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
             LoggedSameCodecBackup: false,
             LoggedEarlyReloadSkipThisBreak: false,
@@ -1631,7 +1632,10 @@ twitch-videoad.js text/javascript
             // boundary and replay stale content from the previous cycle. Skip it and fall through to
             // the per-segment recovery cache, which is rebuilt from the current break's polls.
             const recentReloadReentry = streamInfo.LastPlayerReload && (Date.now() - streamInfo.LastPlayerReload) < 8000;
-            if (streamInfo.LastCleanNativeM3U8 && snapshotAge <= 1500 && !recentReloadReentry && !hasAdTags(streamInfo.LastCleanNativeM3U8)) {
+            // Main held through the ad (testing): serve the blanked playlist as Twitch numbered it. Both fallbacks below
+            // change the numbering, and a replay lowers MEDIA-SEQUENCE under the player.
+            const mainHeldForAds = streamInfo.MainHeldForAdsAt > 0;
+            if (!mainHeldForAds && streamInfo.LastCleanNativeM3U8 && snapshotAge <= 1500 && !recentReloadReentry && !hasAdTags(streamInfo.LastCleanNativeM3U8)) {
                 console.log('[AD DEBUG] All segments stripped — reusing last clean native playlist (' + snapshotAge + 'ms old)');
                 streamInfo.IsStrippingAdSegments = hasStrippedAdSegments;
                 return streamInfo.LastCleanNativeM3U8;
@@ -1649,7 +1653,7 @@ twitch-videoad.js text/javascript
                 streamInfo.RecoverySegments = [];
                 streamInfo.RecoveryStartSeq = undefined;
             }
-            if (streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0) {
+            if (!mainHeldForAds && streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0) {
                 console.log('[AD DEBUG] All segments stripped — restoring ' + streamInfo.RecoverySegments.length + ' recovery segments');
                 if (streamInfo.RecoveryStartSeq !== undefined) {
                     for (let j = 0; j < lines.length; j++) {
@@ -2270,6 +2274,7 @@ twitch-videoad.js text/javascript
                 streamInfo.LastServedBackupM3u8 = null;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.HeldSessionRecheck = null;
+                streamInfo.MainHeldForAdsAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedSameCodecBackup = false;
                 streamInfo.EarlyReleasedSources.clear();
@@ -2673,6 +2678,10 @@ twitch-videoad.js text/javascript
                     playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
+            // Main held through the ad (see the numbering check before the commit): no search for 20s, then one
+            // full search, the backup hold's rhythm. Set only on AVC streams, so isEnhanced needs no test here.
+            const holdingMain = streamInfo.MainHeldForAdsAt > 0 && (Date.now() - streamInfo.MainHeldForAdsAt) < 20000;
+            if (holdingMain) { playerTypesToTry.length = 0; }
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
                 const playerType = playerTypesToTry[playerTypeIndex];
                 const realPlayerType = playerType.replace('-CACHED', '');
@@ -2837,7 +2846,9 @@ twitch-videoad.js text/javascript
                                     if (isDoingMinimalRequests || streamInfo.ConsecutiveZeroStripBreaks >= 3 || playerTypeIndex >= playerTypesToTry.length - 1) {
                                         if (playerTypeIndex >= playerTypesToTry.length - 1 && !isDoingMinimalRequests && streamInfo.ConsecutiveZeroStripBreaks < 3) {
                                             if (!holdingLastResort) {
-                                                console.log('[AD DEBUG] All backup player types ad-laden — taking ' + playerType + ' as last-resort fallback, holding it for 20s instead of searching every poll');
+                                                if (!(streamInfo.MainHeldForAdsAt > 0)) {// with main held, the check before the commit overrides this, so the line would say something untrue every 20s
+                                                    console.log('[AD DEBUG] All backup player types ad-laden — taking ' + playerType + ' as last-resort fallback, holding it for 20s instead of searching every poll');
+                                                }
                                                 streamInfo.AllBackupsAdLadenAt = Date.now();
                                             }
                                         }
@@ -2954,6 +2965,31 @@ twitch-videoad.js text/javascript
             // completed AFTER a later poll already ran the end-of-break reset, committing the
             // backup here would overwrite cleared state and feed stale playlist data to the
             // player (PR #124 from release). Check IsShowingAd to discard stale results.
+            // A backup is served only if it continues main's segment numbering. A session opened during an ad
+            // gets its own pre-roll and is numbered from 0, so mid-stream it sits far behind main, and a player
+            // handed it waits for numbers above the ones it already has: 2026-12-08, an embed session at 0-26
+            // against main at 213 left the player paused 42s until a reload. Then main is kept and its own ad
+            // blanked, so the numbering never jumps and the early release continues into live. Not on HEVC/AV1,
+            // where a blanked segment is error 4000. Backups that share main's numbering are never affected.
+            if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {
+                const mainSeqNow = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                const backupSeqNow = parseInt((backupM3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                if (Number.isFinite(mainSeqNow) && Number.isFinite(backupSeqNow) && backupSeqNow < mainSeqNow - 10) {
+                    if (!streamInfo.BreakCommitNotes.has('mainheld')) {
+                        streamInfo.BreakCommitNotes.add('mainheld');
+                        console.log('[AD DEBUG] Holding the main stream through the ad: the ' + backupPlayerType + ' backup is a separate session numbered from segment ' + backupSeqNow + ', main is at ' + mainSeqNow + ', and a player switched to it would wait for segments it already has'
+                            + (streamInfo.AdBreakStartedAt ? ' (' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break)' : ''));
+                    }
+                    streamInfo.MainHeldForAdsAt = Date.now();
+                    streamInfo.AllBackupsAdLadenAt = 0;// the backup hold and its recheck would only offer such sessions again
+                    streamInfo.ActiveBackupPlayerType = null;// the banner and later commits must not name a backup no longer served
+                    streamInfo.LastServedBackupM3u8 = null;// nor may the release log describe a switch from one
+                    backupM3u8 = null;
+                    backupPlayerType = null;
+                    backupCommitHasAds = false;
+                }
+            }
+            if (backupM3u8) { streamInfo.MainHeldForAdsAt = 0; }
             if (backupM3u8 && streamInfo.IsShowingAd) {
                 if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
                     streamInfo.AllBackupsAdLadenAt = 0;
@@ -3010,7 +3046,7 @@ twitch-videoad.js text/javascript
             } else if (backupM3u8 && !streamInfo.IsShowingAd) {
                 console.log('[AD DEBUG] Discarded stale backup commit (' + backupPlayerType + ', ' + (Date.now() - backupSearchStart) + 'ms) — break ended during search');
             } else {
-                console.log('[AD DEBUG] No ad-free backup stream found — ads may leak. Tried: ' + playerTypesToTry.join(', '));
+                if (!(streamInfo.MainHeldForAdsAt > 0)) { console.log('[AD DEBUG] No ad-free backup stream found — ads may leak. Tried: ' + playerTypesToTry.join(', ')); }
             }
             // TODO: strip should also fire on a backup/current codec mismatch (both ways) —
             // a cross-family backup commit (see the getStreamUrlForResolution fallback log)
@@ -3076,7 +3112,7 @@ twitch-videoad.js text/javascript
             // asks Twitch for a new session for the main stream: one more fresh token like the
             // ones that all just came back with ads. In the field log above both reloads came
             // back "still ads" within seconds; holding the backup is what lets that recover.
-            const allBackupsAdLaden = streamInfo.AllBackupsAdLadenAt > 0;
+            const allBackupsAdLaden = streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0;// a reload is a fresh session with its own ad either way
             if (allBackupsAdLaden && EarlyReloadPollThreshold > 0 && (streamInfo.ConsecutiveAllStrippedPolls || 0) >= effectiveThreshold && !streamInfo.LoggedEarlyReloadSkipThisBreak) {
                 streamInfo.LoggedEarlyReloadSkipThisBreak = true;
                 console.log('[AD DEBUG] Early reload skipped — every backup type had ads, so a new session would too; holding the backup instead');
@@ -3272,6 +3308,7 @@ twitch-videoad.js text/javascript
                 streamInfo.LoggedContamReorderThisBreak = false;
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.HeldSessionRecheck = null;// read by the held-sessions line above
+                streamInfo.MainHeldForAdsAt = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.LoggedSameCodecBackup = false;
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
@@ -3404,7 +3441,7 @@ twitch-videoad.js text/javascript
             isStrippingAdSegments: streamInfo.IsStrippingAdSegments,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments,
             activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
-            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0
+            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0
         });
         return textStr;
     }

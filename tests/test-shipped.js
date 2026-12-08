@@ -7040,6 +7040,154 @@ function recoveryCacheAge() {
     }
 }
 
+// Testing 715.0.80: a backup is served only if it continues main's segment numbering. A session opened
+// during an ad gets its own pre-roll and is numbered from 0; mid-stream, a player handed it waits for numbers
+// above the ones it has (2026-12-08: embed at 0-26 against main at 213, paused 42s until a reload). Main is
+// then kept and its own ad blanked, with no snapshot or recovery replay, which would change the numbering.
+function testingHoldMain() {
+    console.log('--- testing: hold main when the backup is numbered far behind it ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const braceBlock = (src, startText) => {
+        const at = src.indexOf(startText);
+        if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
+        let depth = 0, seen = false;
+        for (let i = at; i < src.length; i++) {
+            if (src[i] === '{') { depth++; seen = true; }
+            else if (src[i] === '}') { depth--; if (seen && depth === 0) { return src.slice(at, i + 1); } }
+        }
+        throw new Error('unbalanced: ' + startText.slice(0, 60));
+    };
+    const media = (seq, ads) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n' + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '')
+        + '#EXTINF:2.000,' + (ads ? 'DCM|1' : 'live') + '\nhttps://x/s' + seq + '.ts\n';
+    for (const file of TESTING) {
+        const src = (() => { try { return extractFunction(file, 'processM3U8'); } catch (e) { return e; } })();
+        const decide = (opts) => {
+            if (src instanceof Error) { throw src; }
+            const o = Object.assign({ main: 213, backup: 5, enhanced: false, stripping: true, showing: true, type: 'embed' }, opts);
+            // The check and the line after it, both as shipped: that line is what clears the hold on any commit.
+            const head = braceBlock(src, 'if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {');
+            const after = src.slice(src.indexOf(head) + head.length).split('\n')[1];
+            const block = head + '\n' + (after.includes('MainHeldForAdsAt') ? after : '');
+            const logs = [];
+            const si = Object.assign({ IsShowingAd: o.showing, BreakCommitNotes: new Set(), AllBackupsAdLadenAt: 777, MainHeldForAdsAt: 0, AdBreakStartedAt: Date.now() - 20000,
+                ActiveBackupPlayerType: 'autoplay', LastServedBackupM3u8: '#EXTM3U old' }, o.si || {});
+            const r = new Function('streamInfo', 'textStr', 'isEnhanced', 'IsAdStrippingEnabled', 'console', 'state',
+                'let backupM3u8 = state.b, backupPlayerType = state.t, backupCommitHasAds = true;\n' + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitHasAds };')(
+                si, media(o.main, true), o.enhanced, o.stripping, { log: (m) => logs.push(String(m)) },
+                { b: o.backup === null ? null : media(o.backup, true), t: o.type });
+            return Object.assign(r, { si, logs });
+        };
+        check(file + ': a backup numbered far behind main is not served; main is held and the hold ended', () => {
+            const r = decide({});
+            assert.strictEqual(r.backupM3u8, null);
+            assert.strictEqual(r.backupPlayerType, null);
+            assert.strictEqual(r.backupCommitHasAds, false);
+            assert.ok(r.si.MainHeldForAdsAt > 0);
+            assert.strictEqual(r.si.AllBackupsAdLadenAt, 0);
+            assert.strictEqual(r.si.ActiveBackupPlayerType, null, 'the banner would still name the old backup');
+            assert.strictEqual(r.si.LastServedBackupM3u8, null, 'the release log would describe a switch from it');
+            assert.strictEqual(r.logs.length, 1);
+            assert.ok(/Holding the main stream through the ad: the embed backup is a separate session numbered from segment 5, main is at 213/.test(r.logs[0]), r.logs[0]);
+        });
+        check(file + ': logged once per break', () => {
+            const notes = new Set(['mainheld']);
+            assert.strictEqual(decide({ si: { BreakCommitNotes: notes } }).logs.length, 0);
+        });
+        check(file + ': a backup sharing main\'s numbering, or ahead of it, is served and clears the hold', () => {
+            for (const backup of [213, 205, 203, 250]) {
+                const r = decide({ backup, si: { MainHeldForAdsAt: 123 } });
+                assert.ok(r.backupM3u8, 'backup at ' + backup + ' not served');
+                assert.strictEqual(r.si.MainHeldForAdsAt, 0, 'hold not cleared at ' + backup);
+                assert.strictEqual(r.si.AllBackupsAdLadenAt, 777);
+            }
+            assert.ok(decide({ backup: 202 }).backupM3u8 === null, '11 behind should hold main');
+        });
+        check(file + ': a page-open pre-roll (main numbered from 0 too) is unaffected', () => assert.ok(decide({ main: 0, backup: 0 }).backupM3u8));
+        check(file + ': HEVC/AV1, stripping off, or no ad break: unchanged', () => {
+            assert.ok(decide({ enhanced: true }).backupM3u8);
+            assert.ok(decide({ stripping: false }).backupM3u8);
+            assert.ok(decide({ showing: false }).backupM3u8);
+        });
+        check(file + ': with main held, the last-resort branch still starts the hold but says nothing', () => {
+            if (src instanceof Error) { throw src; }
+            const block = braceBlock(src, 'if (!holdingLastResort) {');
+            const runIt = (held) => {
+                const logs = [];
+                const si = { AllBackupsAdLadenAt: 0, MainHeldForAdsAt: held };
+                new Function('streamInfo', 'holdingLastResort', 'console', 'playerType', block)(si, false, { log: (m) => logs.push(String(m)) }, 'embed');
+                return { si, logs };
+            };
+            const held = runIt(Date.now());
+            assert.deepStrictEqual(held.logs, []);
+            assert.ok(held.si.AllBackupsAdLadenAt > 0, 'the hold must still start: the check before the commit reads the result');
+            assert.strictEqual(runIt(0).logs.length, 1, 'the line is gone outside the main hold');
+        });
+        check(file + ': with no backup, nothing changes', () => {
+            const r = decide({ backup: null, si: { MainHeldForAdsAt: 55 } });
+            assert.strictEqual(r.si.MainHeldForAdsAt, 55);
+        });
+        check(file + ': while main is held the search is skipped for 20s, then runs once', () => {
+            if (src instanceof Error) { throw src; }
+            const at = src.indexOf('const holdingMain = ');
+            const lines = src.slice(at, src.indexOf('if (holdingMain) { playerTypesToTry.length = 0; }', at) + 'if (holdingMain) { playerTypesToTry.length = 0; }'.length);
+            const run = (heldAt) => { const list = ['site', 'embed', 'autoplay']; new Function('streamInfo', 'playerTypesToTry', lines)({ MainHeldForAdsAt: heldAt }, list); return list.length; };
+            assert.strictEqual(run(Date.now() - 5000), 0);
+            assert.strictEqual(run(Date.now() - 21000), 3);
+            assert.strictEqual(run(0), 3);
+            assert.ok(at > src.indexOf('if (holdingLastResort) {') && at < src.indexOf('for (let playerTypeIndex = 0; !backupM3u8'), 'not between the hold and the loop');
+        });
+        check(file + ': reloads stay off while main is held, and the "ads may leak" line is not printed for it', () => {
+            if (src instanceof Error) { throw src; }
+            assert.ok(src.includes('const allBackupsAdLaden = streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0;'));
+            assert.ok(src.includes('allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0'));
+            assert.ok(src.includes("if (!(streamInfo.MainHeldForAdsAt > 0)) { console.log('[AD DEBUG] No ad-free backup stream found"));
+            const commitAt = src.indexOf('            if (backupM3u8 && streamInfo.IsShowingAd) {');
+            assert.ok(src.indexOf('if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {') < commitAt, 'the check is not before the commit');
+            assert.ok(src.indexOf('const heldRecheck = streamInfo.HeldSessionRecheck;') < src.indexOf('if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced'), 'the check runs before the recheck');
+        });
+        // The strip path while main is held: the shipped stripAdSegments in a real worker scope.
+        const strip = (() => {
+            try {
+                const decl = extractFunction(file, 'declareOptions');
+                const keys = Object.keys(new Function(decl + '\nconst o = {}; declareOptions(o); return o;')());
+                const logs = [];
+                const body = 'const console = { log: (m) => logs.push(String(m)) };\n'
+                    + ['declareOptions', 'hasAdTags', 'createStreamInfo', 'stripAdSegments'].map((n) => extractFunction(file, n)).join('\n')
+                    + '\nconst __o = {}; declareOptions(__o);\n' + keys.map((k) => 'let ' + k + ' = __o.' + k + ';').join('\n')
+                    + '\nreturn { stripAdSegments, createStreamInfo };';
+                return Object.assign(new Function('logs', 'postMessage', body)(logs, () => {}), { logs });
+            } catch (e) { return e; }
+        })();
+        const AD = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0';
+        const seg = (title, name) => '#EXTINF:2.000,' + title + '\nhttps://x.invalid/' + name + '.ts';
+        const withLive = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:100', AD, seg('live', 'live1'), seg('live', 'live2'), seg('DCM|1', 'ad1')].join('\n');
+        const allAds = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:103', AD, seg('DCM|1', 'ad2'), seg('DCM|1', 'ad3')].join('\n');
+        const stripRun = (held, snapshot) => {
+            if (strip instanceof Error) { throw strip; }
+            const si = strip.createStreamInfo('somechannel', '#EXTM3U', '?sig=x');
+            strip.stripAdSegments(withLive, false, si);
+            si.MainHeldForAdsAt = held ? Date.now() : 0;
+            if (snapshot) { si.LastCleanNativeM3U8 = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:90\n#EXTINF:2.000,live\nhttps://x.invalid/snap.ts'; si.LastCleanNativePlaylistAt = Date.now(); }
+            return strip.stripAdSegments(allAds, false, si);
+        };
+        check(file + ': while main is held, an all-ad poll keeps its own numbering and replays nothing', () => {
+            const out = stripRun(true);
+            assert.ok(out.includes('#EXT-X-MEDIA-SEQUENCE:103'), 'numbering changed');
+            assert.ok(!out.includes('live1.ts') && !out.includes('live2.ts'), 'recovery segments replayed');
+            assert.ok(out.includes('ad2.ts') && out.includes('ad3.ts'), 'the blanked ad lines are gone');
+            const snap = stripRun(true, true);
+            assert.ok(!snap.includes('snap.ts') && snap.includes('#EXT-X-MEDIA-SEQUENCE:103'), 'the clean snapshot was served');
+        });
+        check(file + ': without the hold, the replay and the snapshot work as before', () => {
+            assert.ok(stripRun(false).includes('live1.ts'), 'recovery not replayed');
+            assert.ok(stripRun(false, true).includes('snap.ts'), 'snapshot not served');
+        });
+    }
+    check('testing hold-main: the release pair does not carry it', () => {
+        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) { assert.ok(!read(f).includes('MainHeldForAdsAt'), f); }
+    });
+}
+
 // The 5-minute stream cleanup. A paused player stops polling, so its LastSeenAt stops moving, and
 // after 30 minutes the cleanup deleted the registration of the stream still on screen; on resume
 // its playlists, ads included, went through unprocessed. The most recently seen stream is kept.
@@ -9500,6 +9648,7 @@ asyncChecks.then(() => {
     workerInjectionQuoting();
     pinCleanOnly();
     recoveryCacheAge();
+    testingHoldMain();
     adUrlRewrite();
     streamInfoFieldsDeclared();
     bannerWriteGuard();

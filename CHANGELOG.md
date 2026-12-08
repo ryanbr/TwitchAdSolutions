@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft-testing 715.0.80 — no stall when every backup stream is a separate session with its own ad.** A replacement stream requested during an ad is a new viewer session: Twitch gives it its own ad and numbers its video segments from 0, while the stream you are watching is numbered from wherever it had reached. Switching the player to it mid-stream made it wait for segment numbers it believed it already had: on 2026-12-08 the player sat paused for 42s through a 2-ad break until a reload. The testing build now serves a replacement stream only if its numbering follows on from the stream you are watching; otherwise it keeps that stream and blanks its own ad, so playback carries straight on when the ad ends, with no reload. The log says `Holding the main stream through the ad: the X backup is a separate session numbered from segment N, main is at M …`. Nothing changes when a replacement stream has no ad of its own, on page-open pre-rolls (every stream starts from 0 there), or on HEVC/AV1 streams.
+
 ### Added
 - **vaft 68.5.119 / vaft-testing 715.0.79 — hides Twitch's ad layer over the player during a break.** Twitch puts an element marked `data-a-target="ax-overlay"` over the player during an ad. vaft now hides it while it is blocking a break and puts it back when the break ends, along with any style Twitch had given it, since it is not known what else Twitch uses it for. The log says `Hidden Twitch ad overlay (ax-overlay) during the break` the first time.
 
