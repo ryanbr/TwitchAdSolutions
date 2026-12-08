@@ -212,7 +212,7 @@
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
-            MainHeldForAdsAt: 0,// testing: main held through the ad because the backup on offer is a separate session numbered far behind it
+            MainHeldForAdsAt: 0,// main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
             LoggedSameCodecBackup: false,
             LoggedEarlyReloadSkipThisBreak: false,
@@ -1673,7 +1673,7 @@
             // boundary and replay stale content from the previous cycle. Skip it and fall through to
             // the per-segment recovery cache, which is rebuilt from the current break's polls.
             const recentReloadReentry = streamInfo.LastPlayerReload && (Date.now() - streamInfo.LastPlayerReload) < 8000;
-            // Main held through the ad (testing): serve the blanked playlist as Twitch numbered it. Both fallbacks below
+            // Main held through the ad: serve the blanked playlist as Twitch numbered it. Both fallbacks below
             // change the numbering, and a replay lowers MEDIA-SEQUENCE under the player.
             const mainHeldForAds = streamInfo.MainHeldForAdsAt > 0;
             if (!mainHeldForAds && streamInfo.LastCleanNativeM3U8 && snapshotAge <= 1500 && !recentReloadReentry && !hasAdTags(streamInfo.LastCleanNativeM3U8)) {
