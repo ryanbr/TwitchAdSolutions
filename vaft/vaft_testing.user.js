@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.81
+// @version      715.0.82
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 796;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 797;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3772,6 +3772,10 @@
                 console.log('[AD DEBUG] Hidden-tab pause persisted after ' + BackgroundResumeMaxChains + ' resume chains — treating as deliberate (media-key) pause, backing off until tab focus');
             }
             playerBufferState.userPauseIntent = true;// let the rest of the script respect it too
+            // The previous chain's retries are still pending: left alone they called play() on a player Twitch
+            // was reloading in the background (2026-12-08: three AbortErrors after this line, then a 15s stall
+            // until the tab was focused).
+            clearBackgroundResumeTimers();
             return;
         }
         backgroundResumeState.chains++;
@@ -3781,7 +3785,7 @@
         for (const delay of BackgroundResumeRetryDelaysMs) {
             backgroundResumeState.timers.push(setTimeout(() => {
                 if (!isDocumentHidden()) return;// the tab-focus handler owns the visible side
-                if (video.isConnected && video.paused && !video.ended) {
+                if (video.isConnected && video.paused && !video.ended && !isPlayerBufferingPause()) {// buffering resumes by itself
                     playPlayer(video, 'hidden-tab resume retry');
                 }
             }, delay));
@@ -3838,14 +3842,17 @@
                             return;// our own pause (pause/play fix, MSE-teardown) — not user intent
                         }
                         notePauseEdge(video, 'pause');
+                        if (isPlayerBufferingPause()) {
+                            // Twitch's player paused its own element while buffering: not user intent, and in a
+                            // hidden tab not a background pause either. It resumes by itself, so it must not start a
+                            // resume chain (play() mid-buffering) or use up one of its strikes (68.5.121).
+                            return;
+                        }
                         if (isDocumentHidden() && !DisableBackgroundResume) {
                             // A hidden-tab pause can't be the player's pause button — it's Twitch
                             // pausing a background tab at ad time (issue #255), not user intent.
                             scheduleBackgroundResume(video);
                             return;
-                        }
-                        if (isPlayerBufferingPause()) {
-                            return;// Twitch's player paused its own element while buffering: not user intent
                         }
                         playerBufferState.userPauseIntent = true;
                     });

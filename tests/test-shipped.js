@@ -9701,9 +9701,10 @@ function backgroundResumeGuard() {
             assert.ok(block, 'no block');
             let hidden = true; const timers = []; const logs = [];
             const state = { userPauseIntent: false };
-            const fn = new Function('isDocumentHidden', 'playerBufferState', 'setTimeout', 'clearTimeout', 'console',
+            let buffering = false;
+            const fn = new Function('isDocumentHidden', 'playerBufferState', 'setTimeout', 'clearTimeout', 'console', 'isPlayerBufferingPause',
                 block + '\n return { scheduleBackgroundResume, backgroundResumeState, clearBackgroundResumeTimers };');
-            const g = fn(() => hidden, state, (f, d) => { timers.push({ f, d }); return timers.length; }, () => {}, { log: (m) => logs.push(m) });
+            const g = fn(() => hidden, state, (f, d) => { timers.push({ f, d }); return timers.length; }, () => {}, { log: (m) => logs.push(m) }, () => buffering);
             const video = { paused: true, ended: false, isConnected: true, plays: 0, play() { this.plays++; return Promise.resolve(); } };
             g.scheduleBackgroundResume(video);
             assert.strictEqual(video.plays, 1, 'first chain plays at once');
@@ -9713,6 +9714,9 @@ function backgroundResumeGuard() {
             hidden = false; timers[0].f();
             assert.strictEqual(video.plays, 5, 'a retry after the tab is visible leaves it to the focus handler');
             hidden = true;
+            buffering = true; timers[1].f();
+            assert.strictEqual(video.plays, 5, 'a retry while Twitch\'s player is buffering leaves it to resume by itself');
+            buffering = false;
             g.scheduleBackgroundResume(video);
             assert.strictEqual(g.backgroundResumeState.chains, 2);
             assert.strictEqual(state.userPauseIntent, false);
@@ -9721,6 +9725,31 @@ function backgroundResumeGuard() {
             assert.strictEqual(video.plays, before, 'a third pause in one hidden period is not fought');
             assert.strictEqual(state.userPauseIntent, true, 'a persistent hidden pause is treated as deliberate');
             assert.strictEqual(logs.filter((m) => m.includes('treating as deliberate')).length, 1);
+        });
+    }
+    for (const file of VAFT) {
+        check(file + ': giving up cancels the last chain\'s pending retries', () => {
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            // A timer clock where a cancelled timer really does not fire.
+            const timers = new Map(); let nextId = 1;
+            const fakeSet = (fn, d) => { const id = nextId++; timers.set(id, { fn, d }); return id; };
+            const fakeClear = (id) => { timers.delete(id); };
+            const runPending = () => { const due = [...timers.values()]; timers.clear(); for (const t of due) t.fn(); };
+            const state = { userPauseIntent: false };
+            const g = new Function('isDocumentHidden', 'playerBufferState', 'setTimeout', 'clearTimeout', 'console', 'isPlayerBufferingPause',
+                block + '\n return { scheduleBackgroundResume, backgroundResumeState };')(() => true, state, fakeSet, fakeClear, { log: () => {} }, () => false);
+            const video = { paused: true, ended: false, isConnected: true, plays: 0, play() { this.plays++; return Promise.resolve(); } };
+            g.scheduleBackgroundResume(video);
+            runPending();
+            g.scheduleBackgroundResume(video);// chain 2: one play now, four retries pending
+            const afterChain2 = video.plays;
+            assert.strictEqual(timers.size, 4);
+            g.scheduleBackgroundResume(video);// the third pause: give up
+            assert.strictEqual(timers.size, 0, 'chain 2 retries still pending after giving up');
+            runPending();
+            assert.strictEqual(video.plays, afterChain2, 'play() was called after giving up');
+            assert.strictEqual(state.userPauseIntent, true);
         });
     }
     check('hidden-tab resume guard is byte-identical across the four vaft files', () => {
@@ -10022,9 +10051,12 @@ function bufferingPauseNotIntent() {
             assert.strictEqual(mk('Playing', false)(), false);
             assert.strictEqual(fn(null)(), false, 'no player found');
             assert.strictEqual(fn({ player: { getState: () => { throw new Error('x'); }, isPaused: () => false } })(), false, 'never throws');
-            // The check sits after the own-pause and hidden-tab returns, right before the intent is set.
-            assert.ok(src.includes("                            scheduleBackgroundResume(video);\n                            return;\n                        }\n                        if (isPlayerBufferingPause()) {\n                            return;// Twitch's player paused its own element while buffering: not user intent\n                        }\n                        playerBufferState.userPauseIntent = true;\n"),
-                'the buffering return must guard the user-intent line');
+            // The check sits after the own-pause return and BEFORE the hidden-tab branch (68.5.121): a buffering pause
+            // in a hidden tab must neither start a resume chain nor use a strike, and must not set the intent.
+            const hook = src.slice(src.indexOf("notePauseEdge(video, 'pause');"), src.indexOf('playerBufferState.userPauseIntent = true;\n', src.indexOf("notePauseEdge(video, 'pause');")));
+            const buf = hook.indexOf('if (isPlayerBufferingPause()) {'), hid = hook.indexOf('if (isDocumentHidden() && !DisableBackgroundResume) {');
+            assert.ok(buf > 0 && hid > buf, 'the buffering return must come before the hidden-tab branch');
+            assert.ok(/if \(isPlayerBufferingPause\(\)\) \{[^}]*return;\s*\}/.test(hook), 'the buffering branch must return');
         });
     }
     check('isPlayerBufferingPause is byte-identical across the four vaft files', () => {
