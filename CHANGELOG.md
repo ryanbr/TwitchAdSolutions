@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.123 — no stall when every backup stream is a separate session with its own ad.** Promoted from vaft-testing 715.0.80 after two clean field breaks (2026-12-08, aussieantics, midrolls of 3 ads, 50s and 60s): each time vaft kept the stream you were watching through the ad and returned to it live with no reload, back at 1080p within about 6s. Release had stalled on the same channel the same day: switched to a replacement stream that numbered its segments from 0 against the main stream's 213, the player sat paused for 42s until a reload. vaft now serves a replacement stream only if its numbering follows on from the stream you are watching; otherwise it keeps that stream and blanks its own ad. The log says `Holding the main stream through the ad: the X backup is a separate session numbered from segment N, main is at M …`. Nothing changes when a replacement stream has no ad of its own, on page-open pre-rolls, or on HEVC/AV1 streams.
+
 ### Removed
 - **vaft 68.5.122 / vaft-testing 715.0.83 — the ad-break card hide is gone; ad-block filter lists handle it.** The "<channel> is taking an ad break; stick around to support the stream" card (`data-a-target="ax-overlay"`) was hidden by vaft since 68.5.119, and in testing it still showed. It is now left to ad-block filter lists, which can be updated without a script release. Nothing else changes.
 

@@ -7039,13 +7039,14 @@ function recoveryCacheAge() {
     }
 }
 
-// Testing 715.0.80: a backup is served only if it continues main's segment numbering. A session opened
+// Testing 715.0.80, release 68.5.123: a backup is served only if it continues main's segment numbering. A session opened
 // during an ad gets its own pre-roll and is numbered from 0; mid-stream, a player handed it waits for numbers
 // above the ones it has (2026-12-08: embed at 0-26 against main at 213, paused 42s until a reload). Main is
 // then kept and its own ad blanked, with no snapshot or recovery replay, which would change the numbering.
 function testingHoldMain() {
-    console.log('--- testing: hold main when the backup is numbered far behind it ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    console.log('--- hold main when the backup is numbered far behind it ---');
+    const TESTING = VAFT;
+    const shippedBlocks = [];
     const braceBlock = (src, startText) => {
         const at = src.indexOf(startText);
         if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
@@ -7066,6 +7067,7 @@ function testingHoldMain() {
             // The check and the line after it, both as shipped: that line is what clears the hold on any commit.
             const head = braceBlock(src, 'if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {');
             const after = src.slice(src.indexOf(head) + head.length).split('\n')[1];
+            if (!shippedBlocks.some((b) => b[0] === file)) { shippedBlocks.push([file, head + '\n' + after]); }
             const block = head + '\n' + (after.includes('MainHeldForAdsAt') ? after : '');
             const logs = [];
             const si = Object.assign({ IsShowingAd: o.showing, BreakCommitNotes: new Set(), AllBackupsAdLadenAt: 777, MainHeldForAdsAt: 0, AdBreakStartedAt: Date.now() - 20000,
@@ -7182,8 +7184,9 @@ function testingHoldMain() {
             assert.ok(stripRun(false, true).includes('snap.ts'), 'snapshot not served');
         });
     }
-    check('testing hold-main: the release pair does not carry it', () => {
-        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) { assert.ok(!read(f).includes('MainHeldForAdsAt'), f); }
+    check('hold-main: the numbering check is identical in all four vaft files', () => {
+        assert.strictEqual(shippedBlocks.length, 4);
+        for (const [f, b] of shippedBlocks.slice(1)) { assert.strictEqual(b, shippedBlocks[0][1], f); }
     });
 }
 
