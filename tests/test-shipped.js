@@ -5426,7 +5426,7 @@ function bannerWriteGuard() {
             + 'const playerBufferState = { isLive: true };\n'
             + 'const live = { player: { core: {} }, state: { props: { content: { type: "live" } } } };\n'
             + 'let twitchPlayerAndState = live;\n'
-            + 'const getPlayerAndState = () => live, hideTwitchAdOverlays = () => {}, setAxOverlayHidden = () => {};\n'
+            + 'const getPlayerAndState = () => live, hideTwitchAdOverlays = () => {};\n'
             + extractFunction(file, 'updateAdblockBanner')
             + '\nfor (const u of updates) { updateAdblockBanner(u); }';
         new Function('document', 'updates', body)(page.document, updates);
@@ -5493,7 +5493,7 @@ function bannerLiveUnknown() {
             const logs = [];
             const state = { isLive: false, contentType: 'clip', loggedBannerNotLive: false };
             const upd = new Function('document', 'playerBufferState', 'console',
-                'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false; const hideTwitchAdOverlays = () => {}, setAxOverlayHidden = () => {};\n'
+                'let cachedPlayerRootDiv = null, isActivelyStrippingAds = false; const hideTwitchAdOverlays = () => {};\n'
                 + extractFunction(file, 'updateAdblockBanner') + '\nreturn updateAdblockBanner;')(
                 { querySelector: (sel) => sel === '.video-player' ? root : null }, state, { log: (m) => logs.push(m) });
             const ad = { hasAds: true, isMidroll: true };
@@ -7660,59 +7660,67 @@ async function heldSessionRecheck() {
     });
 }
 
-// Twitch's [data-a-target="ax-overlay"] layer is hidden only while vaft blocks a break and put back after it,
-// inline display included (68.5.119 / 715.0.79). The shipped helper runs on a fake page.
+// Twitch's ad-break card ("<channel> is taking an ad break; stick around …"), [data-a-target="ax-overlay"],
+// is hidden by a stylesheet rule installed at start-up (68.5.120 / 715.0.81), so it stays hidden whenever
+// Twitch renders it. Until then it was hidden only during vaft's break and put back after, which left it
+// showing. The shipped helpers run on a fake page.
 function axOverlayHide() {
-    console.log('--- ax-overlay: hidden during a break only ---');
-    const style = (display, priority) => {
-        const props = {};
-        if (display) { props.display = [display, priority || '']; }
-        return { props, getPropertyValue: (n) => (props[n] ? props[n][0] : ''), getPropertyPriority: (n) => (props[n] ? props[n][1] : ''),
-            setProperty: (n, v, p) => { props[n] = [v, p || '']; }, removeProperty: (n) => { delete props[n]; } };
-    };
+    console.log('--- ax-overlay: the ad-break card is hidden by a stylesheet rule ---');
     const helpers = [];
     for (const file of VAFT) {
-        let set = null, els = null, logs = null;
+        let api = null, logs = [];
         try {
-            const src = extractFunction(file, 'setAxOverlayHidden');
-            helpers.push(src);
-            els = [];
-            logs = [];
-            const doc = { querySelectorAll: (sel) => (sel === '[data-a-target="ax-overlay"]' ? els : []) };
-            set = new Function('document', 'console', 'let loggedAxOverlayHide = false;\n' + src + '\nreturn setAxOverlayHidden;')(doc, { log: (m) => logs.push(String(m)) });
+            const src = read(file);
+            const cssAt = src.indexOf("    const AxOverlayHideCss = ");
+            const css = src.slice(cssAt, src.indexOf('\n', cssAt));
+            const install = extractFunction(file, 'installAxOverlayHide');
+            const note = extractFunction(file, 'noteAxOverlayHidden');
+            helpers.push(css + '\n' + install + '\n' + note);
+            api = (doc) => new Function('document', 'console', css + '\nlet loggedAxOverlayHide = false;\n' + install + '\n' + note
+                + '\nreturn { installAxOverlayHide, noteAxOverlayHidden };')(doc, { log: (m) => logs.push(String(m)) });
         } catch (e) {
-            check(file + ': setAxOverlayHidden found', () => { throw e; });
+            check(file + ': ax-overlay helpers found', () => { throw e; });
             continue;
         }
-        check(file + ': hidden during a break, logged once', () => {
-            els.length = 0;
-            els.push({ dataset: {}, style: style() }, { dataset: {}, style: style('flex') });
-            set(true);
-            set(true);
-            for (const el of els) { assert.deepStrictEqual(el.style.props.display, ['none', 'important']); }
-            assert.strictEqual(logs.filter((l) => l.includes('ax-overlay')).length, 1);
+        const fakeDoc = (head, present) => {
+            const appended = [];
+            const node = { appendChild: (n) => appended.push(n) };
+            return { appended, head: head ? node : null, documentElement: node,
+                createElement: (t) => ({ tag: t, textContent: '' }), querySelector: (sel) => (present && sel === '[data-a-target="ax-overlay"]' ? {} : null) };
+        };
+        check(file + ': one stylesheet rule hides exactly [data-a-target="ax-overlay"]', () => {
+            const doc = fakeDoc(true);
+            assert.strictEqual(api(doc).installAxOverlayHide(), true);
+            assert.strictEqual(doc.appended.length, 1);
+            assert.strictEqual(doc.appended[0].tag, 'style');
+            assert.strictEqual(doc.appended[0].textContent, '[data-a-target="ax-overlay"] { display: none !important; }');
         });
-        check(file + ': put back after the break, its own inline display included', () => {
-            set(false);
-            assert.strictEqual(els[0].style.props.display, undefined);
-            assert.deepStrictEqual(els[1].style.props.display, ['flex', '']);
-            assert.strictEqual(els[0].dataset.tasAxHidden, undefined);
-            set(false);
-            assert.deepStrictEqual(els[1].style.props.display, ['flex', ''], 'a second restore changed it');
+        check(file + ': with no <head> yet it goes on the root element; a throw is swallowed', () => {
+            const doc = fakeDoc(false);
+            api(doc).installAxOverlayHide();
+            assert.strictEqual(doc.appended.length, 1);
+            assert.strictEqual(api({ createElement: () => { throw new Error('x'); } }).installAxOverlayHide(), false);
         });
-        check(file + ': an element vaft never hid is left alone outside a break', () => {
-            els.length = 0;
-            els.push({ dataset: {}, style: style('block', 'important') });
-            set(false);
-            assert.deepStrictEqual(els[0].style.props.display, ['block', 'important']);
+        check(file + ': the card is logged once, and only when it is on the page', () => {
+            logs = [];
+            const absent = api(fakeDoc(true, false));
+            absent.noteAxOverlayHidden();
+            assert.deepStrictEqual(logs, []);
+            const present = api(fakeDoc(true, true));
+            present.noteAxOverlayHidden();
+            present.noteAxOverlayHidden();
+            assert.strictEqual(logs.length, 1);
+            assert.ok(/Hiding Twitch's ad-break card \(ax-overlay\)/.test(logs[0]), logs[0]);
         });
-        check(file + ': it runs from each poll\'s banner update and every monitor tick', () => {
+        check(file + ': installed at start-up outside the localStorage try, and noted each monitor tick', () => {
             const src = read(file);
-            assert.ok(src.includes('            setAxOverlayHidden(!!data.hasAds);\n'), 'banner call missing');
-            assert.ok(src.includes('        setAxOverlayHidden(!!playerBufferState.inAdBreak);'), 'tick call missing');
+            const at = src.indexOf("\n    installAxOverlayHide();\n    console.log('[AD DEBUG] Config: ReloadPlayerAfterAd = '");
+            assert.ok(at > 0, 'not installed just before the Config line, at top level');
+            assert.ok(src.includes('        noteAxOverlayHidden();\n'), 'tick call missing');
+            assert.ok(!src.includes('setAxOverlayHidden'), 'the break-only hide is back');
         });
     }
-    check('ax-overlay: setAxOverlayHidden is identical in all four vaft files', () => {
+    check('ax-overlay: the rule and both helpers are identical in all four vaft files', () => {
         assert.strictEqual(helpers.length, 4);
         for (const h of helpers.slice(1)) { assert.strictEqual(h, helpers[0]); }
     });
