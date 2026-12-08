@@ -108,6 +108,11 @@ The scripts support runtime configuration via `localStorage`. Set values in the 
 - Set to `false` to revert to the legacy sticky CSAI strip-first path. Use this if you're on a channel/network where backup fetches are unreliable and stripping native is preferable.
 - ⚠ **Bandwidth tradeoff**: extra token fetch on every ad break (~400ms first time per session, much less after `BackupEncodingsM3U8Cache` warms up).
 
+**`twitchAdSolutions_backupTokensSignedOut`** (default: not set, vaft only)
+- `true` - request the backup streams used during an ad break as a signed-out viewer: without your login, Twitch's integrity token or your session ID, and with a separate random device ID. Your own stream and everything else stay signed in.
+- For signed-in viewers who find every backup stream carries the same ad as the stream they are watching: if Twitch decides ads per account, a signed-out backup may not get it. vaft sent backup requests this way, by accident, until v68.5.29.
+- ⚠ Twitch can still link the requests to you by IP, and a signed-in page asking for signed-out streams may itself stand out. Sub-only and age-restricted channels get no signed-out backup. The debug log adds `, signed-out token` to the `Blocking ads (...)` line when it is used.
+
 ```js
 // Faster post-ad transition
 localStorage.setItem('twitchAdSolutions_reloadPlayerAfterAd', 'false');
@@ -127,6 +132,7 @@ localStorage.removeItem('twitchAdSolutions_reloadCooldownSeconds');
 localStorage.removeItem('twitchAdSolutions_disableReloadCap');
 localStorage.removeItem('twitchAdSolutions_preferLowQualityBackup');
 localStorage.removeItem('twitchAdSolutions_backupSwapFirst');
+localStorage.removeItem('twitchAdSolutions_backupTokensSignedOut');
 ```
 
 ## Known Extension Conflicts

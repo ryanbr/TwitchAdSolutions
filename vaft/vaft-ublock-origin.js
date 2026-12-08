@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 209;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 210;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -104,6 +104,8 @@ twitch-videoad.js text/javascript
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
         scope.EarlyAdRelease = true;// Default on since v68.5.81 (opt out: twitchAdSolutions_earlyAdRelease=false): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
         scope.EarlyReleaseSkipReload = true;// Default on since v68.5.84 (opt out: twitchAdSolutions_earlyReleaseSkipReload=false; needs EarlyAdRelease): after a break whose main playlist was released, skip the end-of-break hard reload; the page reloads after all if playback has not resumed 4s later
+        scope.BackupTokensSignedOut = false;// Opt-in (twitchAdSolutions_backupTokensSignedOut=true): request BACKUP stream tokens without the login (no Authorization, Client-Integrity or Client-Session-Id, and a separate random X-Device-Id), as vaft did by accident until v68.5.29 and jackboykin/changeover b71972f does on purpose, on the claim that a signed-in account's ad break follows every token minted with its login (#338, #370). The page's own stream and the ad-tracking events stay signed in
+        scope.SignedOutDeviceID = null;// The device ID sent with signed-out backup tokens: random, made on first use, kept for the worker's lifetime like a real signed-out viewer's
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup). Spoof-accepted does NOT prove not-fingerprinted. Opt in via twitchAdSolutions_disableAdSpoofing=false.
         scope.RecoverFromSilentMute = true;// On hard reload, if the element is already muted but vaft has successfully unmuted at any point earlier this session, treat it as a silent Twitch re-mute and recover via the backstop. Default on; set twitchAdSolutions_recoverFromSilentMute=false to disable (useful for users who deliberately mute mid-session).
@@ -512,6 +514,7 @@ twitch-videoad.js text/javascript
                     LiveMarkerBreakEnd = ${LiveMarkerBreakEnd};
                     EarlyAdRelease = ${EarlyAdRelease};
                     EarlyReleaseSkipReload = ${EarlyReleaseSkipReload};
+                    BackupTokensSignedOut = ${BackupTokensSignedOut};
                     CapturePlaylists = ${CapturePlaylists};
                     ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};
                     GQLDeviceID = ${GQLDeviceID ? JSON.stringify(GQLDeviceID) : null};
@@ -3021,7 +3024,7 @@ twitch-videoad.js text/javascript
                     }
                     const backupVariant = backupVariantByType[backupPlayerType] || '';
                     const variantNote = backupVariant ? ', variant ' + backupVariant + (currentResolution && currentResolution.Resolution && backupVariant.split(' ')[0] !== currentResolution.Resolution ? ' (playing ' + currentResolution.Resolution + ')' : '') : '';
-                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${variantNote}`);
+                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${BackupTokensSignedOut ? ', signed-out token' : ''}${variantNote}`);
                     if (streamInfo.EscapeHatchFired) {
                         const qualityTier = backupPlayerType === 'autoplay' ? '360p' : 'Source';
                         console.log('[AD DEBUG] Post-escape backup: ' + backupPlayerType + ' (' + qualityTier + ') — recovered from sticky-path freeze');
@@ -3487,10 +3490,10 @@ twitch-videoad.js text/javascript
                 }
             }
         };
-        return gqlRequest(body);
+        return gqlRequest(body, BackupTokensSignedOut === true);
     }
     // Send a GQL request to Twitch via the main thread (workers can't make credentialed requests)
-    function gqlRequest(body) {
+    function gqlRequest(body, signedOut) {
         if (!GQLDeviceID) {
             GQLDeviceID = '';
             const dcharacters = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -3507,6 +3510,25 @@ twitch-videoad.js text/javascript
             ...(ClientVersion && {'Client-Version': ClientVersion}),
             ...(ClientSession && {'Client-Session-Id': ClientSession})
         };
+        if (signedOut) {
+            // BackupTokensSignedOut (opt-in): what a signed-out viewer sends. No login, no integrity
+            // token, and no Client-Session-Id, which is the signed-in page's session and the easiest
+            // link back to the account (changeover keeps it). A real signed-out viewer always sends a
+            // device ID, so a separate random one is sent rather than none. Requests go out with no
+            // cookies (cross-origin, default credentials), so dropping the headers is enough.
+            if (!SignedOutDeviceID) {
+                SignedOutDeviceID = '';
+                const sChars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+                for (let i = 0; i < 32; i++) {
+                    SignedOutDeviceID += sChars.charAt(Math.floor(Math.random() * sChars.length));
+                }
+            }
+            headers = {
+                'Client-ID': ClientID,
+                'X-Device-Id': SignedOutDeviceID,
+                ...(ClientVersion && {'Client-Version': ClientVersion})
+            };
+        }
         return new Promise((resolve, reject) => {
             const requestId = Math.random().toString(36).substring(2, 15);
             const fetchRequest = {
@@ -3518,16 +3540,9 @@ twitch-videoad.js text/javascript
                     headers
                 }
             };
-            const timeoutId = setTimeout(() => {
-                if (pendingFetchRequests.has(requestId)) {
-                    pendingFetchRequests.delete(requestId);
-                    reject(new Error('FetchRequest timed out'));
-                }
-            }, 15000);
             pendingFetchRequests.set(requestId, {
                 resolve,
-                reject,
-                timeoutId
+                reject
             });
             postMessage({
                 key: 'FetchRequest',
@@ -5768,6 +5783,13 @@ twitch-videoad.js text/javascript
         if (lsDisableBackgroundResume === 'true') {
             DisableBackgroundResume = true;
             console.log('[AD DEBUG] Background resume DISABLED via localStorage — a hidden-tab pause during ads stays paused until tab focus (A/B isolation)');
+        }
+        const lsBackupTokensSignedOut = localStorage.getItem('twitchAdSolutions_backupTokensSignedOut');
+        if (lsBackupTokensSignedOut === 'true') {
+            BackupTokensSignedOut = true;
+            console.log('[AD DEBUG] Backup tokens requested SIGNED OUT via localStorage — backup streams are requested without your login, integrity or session headers and with a separate device ID; your own stream is unchanged');
+        } else if (lsBackupTokensSignedOut !== null && lsBackupTokensSignedOut !== 'false') {
+            console.log('[AD DEBUG] twitchAdSolutions_backupTokensSignedOut is set to ' + JSON.stringify(lsBackupTokensSignedOut) + ' — ignored, so backup tokens stay signed in; set it to the exact string true to turn it on');
         }
         const lsHideAdOverlay = localStorage.getItem('twitchAdSolutions_hideAdOverlay');
         if (lsHideAdOverlay === 'true') {

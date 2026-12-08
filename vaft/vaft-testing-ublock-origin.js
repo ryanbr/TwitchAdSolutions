@@ -3532,7 +3532,7 @@ twitch-videoad.js text/javascript
             ...(ClientSession && {'Client-Session-Id': ClientSession})
         };
         if (signedOut) {
-            // BackupTokensSignedOut (testing): what a signed-out viewer sends. No login, no integrity
+            // BackupTokensSignedOut (opt-in): what a signed-out viewer sends. No login, no integrity
             // token, and no Client-Session-Id, which is the signed-in page's session and the easiest
             // link back to the account (changeover keeps it). A real signed-out viewer always sends a
             // device ID, so a separate random one is sent rather than none. Requests go out with no

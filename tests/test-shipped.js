@@ -10005,13 +10005,18 @@ function bufferingPauseNotIntent() {
     });
 }
 
-// Signed-out backup tokens (testing 715.0.71, opt-in): jackboykin/changeover b71972f, #338. Backup
+// Signed-out backup tokens (opt-in; testing 715.0.71, release 68.5.124): jackboykin/changeover b71972f,
+// #338, #370 (vaft sent backup tokens without the login by accident until 68.5.29). Backup
 // token requests drop the login, integrity token AND the page's Client-Session-Id (changeover keeps
 // that one), and send their own random device ID. The ad-tracking events stay signed in. Runs the
 // shipped gqlRequest and captures the headers it hands the main thread.
 function signedOutBackupTokens() {
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
-    for (const file of TESTING) {
+    const FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    check('signed-out backup tokens: gqlRequest is byte-identical in all four vaft files', () => {
+        const texts = FILES.map((f) => extractFunction(f, 'gqlRequest'));
+        for (let i = 1; i < texts.length; i++) assert.strictEqual(texts[i], texts[0], FILES[i]);
+    });
+    for (const file of FILES) {
         check(file + ': signed-out backup tokens send no login, integrity or session headers', () => {
             const fn = new Function('postMessage', extractFunction(file, 'gqlRequest')
                 + `\nlet pendingFetchRequests = new Map(); let ClientID = 'cid'; let GQLDeviceID = 'page-device';
@@ -10045,9 +10050,4 @@ function signedOutBackupTokens() {
             assert.ok(!run('yes').on && /ignored, so backup tokens stay signed in/.test(run('yes').logs[0]));
         });
     }
-    check('release vaft does not carry signed-out backup tokens', () => {
-        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
-            assert.ok(!read(f).includes('BackupTokensSignedOut'), f);
-        }
-    });
 }
