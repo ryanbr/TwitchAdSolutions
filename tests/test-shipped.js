@@ -1265,7 +1265,6 @@ const asyncChecks = (async () => {
     await vsnBackupSearchEndToEnd();
     await heldSessionRecheck();
     backupAdLengthNote();
-    axOverlayHide();
     return logs;
 })();
 
@@ -7660,71 +7659,6 @@ async function heldSessionRecheck() {
     });
 }
 
-// Twitch's ad-break card ("<channel> is taking an ad break; stick around …"), [data-a-target="ax-overlay"],
-// is hidden by a stylesheet rule installed at start-up (68.5.120 / 715.0.81), so it stays hidden whenever
-// Twitch renders it. Until then it was hidden only during vaft's break and put back after, which left it
-// showing. The shipped helpers run on a fake page.
-function axOverlayHide() {
-    console.log('--- ax-overlay: the ad-break card is hidden by a stylesheet rule ---');
-    const helpers = [];
-    for (const file of VAFT) {
-        let api = null, logs = [];
-        try {
-            const src = read(file);
-            const cssAt = src.indexOf("    const AxOverlayHideCss = ");
-            const css = src.slice(cssAt, src.indexOf('\n', cssAt));
-            const install = extractFunction(file, 'installAxOverlayHide');
-            const note = extractFunction(file, 'noteAxOverlayHidden');
-            helpers.push(css + '\n' + install + '\n' + note);
-            api = (doc) => new Function('document', 'console', css + '\nlet loggedAxOverlayHide = false;\n' + install + '\n' + note
-                + '\nreturn { installAxOverlayHide, noteAxOverlayHidden };')(doc, { log: (m) => logs.push(String(m)) });
-        } catch (e) {
-            check(file + ': ax-overlay helpers found', () => { throw e; });
-            continue;
-        }
-        const fakeDoc = (head, present) => {
-            const appended = [];
-            const node = { appendChild: (n) => appended.push(n) };
-            return { appended, head: head ? node : null, documentElement: node,
-                createElement: (t) => ({ tag: t, textContent: '' }), querySelector: (sel) => (present && sel === '[data-a-target="ax-overlay"]' ? {} : null) };
-        };
-        check(file + ': one stylesheet rule hides exactly [data-a-target="ax-overlay"]', () => {
-            const doc = fakeDoc(true);
-            assert.strictEqual(api(doc).installAxOverlayHide(), true);
-            assert.strictEqual(doc.appended.length, 1);
-            assert.strictEqual(doc.appended[0].tag, 'style');
-            assert.strictEqual(doc.appended[0].textContent, '[data-a-target="ax-overlay"] { display: none !important; }');
-        });
-        check(file + ': with no <head> yet it goes on the root element; a throw is swallowed', () => {
-            const doc = fakeDoc(false);
-            api(doc).installAxOverlayHide();
-            assert.strictEqual(doc.appended.length, 1);
-            assert.strictEqual(api({ createElement: () => { throw new Error('x'); } }).installAxOverlayHide(), false);
-        });
-        check(file + ': the card is logged once, and only when it is on the page', () => {
-            logs = [];
-            const absent = api(fakeDoc(true, false));
-            absent.noteAxOverlayHidden();
-            assert.deepStrictEqual(logs, []);
-            const present = api(fakeDoc(true, true));
-            present.noteAxOverlayHidden();
-            present.noteAxOverlayHidden();
-            assert.strictEqual(logs.length, 1);
-            assert.ok(/Hiding Twitch's ad-break card \(ax-overlay\)/.test(logs[0]), logs[0]);
-        });
-        check(file + ': installed at start-up outside the localStorage try, and noted each monitor tick', () => {
-            const src = read(file);
-            const at = src.indexOf("\n    installAxOverlayHide();\n    console.log('[AD DEBUG] Config: ReloadPlayerAfterAd = '");
-            assert.ok(at > 0, 'not installed just before the Config line, at top level');
-            assert.ok(src.includes('        noteAxOverlayHidden();\n'), 'tick call missing');
-            assert.ok(!src.includes('setAxOverlayHidden'), 'the break-only hide is back');
-        });
-    }
-    check('ax-overlay: the rule and both helpers are identical in all four vaft files', () => {
-        assert.strictEqual(helpers.length, 4);
-        for (const h of helpers.slice(1)) { assert.strictEqual(h, helpers[0]); }
-    });
-}
 
 // The also-has-ads line names the backup's own declared ad and whether it ends before or after the
 // main stream's (68.5.117 / 715.0.77): a backup only shortens the wait if its ad ends sooner.

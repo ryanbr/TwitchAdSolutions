@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Removed
+- **vaft 68.5.122 / vaft-testing 715.0.83 — the ad-break card hide is gone; ad-block filter lists handle it.** The "<channel> is taking an ad break; stick around to support the stream" card (`data-a-target="ax-overlay"`) was hidden by vaft since 68.5.119, and in testing it still showed. It is now left to ad-block filter lists, which can be updated without a script release. Nothing else changes.
+
 ### Fixed
 - **vaft 68.5.121 / vaft-testing 715.0.82 — the background-tab resume stops when it says it does.** When Twitch pauses a stream in a background tab, vaft resumes it, and after two attempts treats a pause that keeps coming back as deliberate and stops. The retries already queued from the second attempt still ran after that: on 2026-12-08 they called play three times on a player Twitch was reloading in the background, each one failing, and the stream sat loading until the tab was brought back 15s later. Stopping now cancels those queued retries too. Separately, a pause Twitch's player makes while it waits for data in a background tab no longer counts as a background pause: before, it started a resume attempt on a player that resumes by itself and used up one of the two attempts, and a queued retry now also leaves a buffering player alone.
 

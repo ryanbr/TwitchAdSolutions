@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.82
+// @version      715.0.83
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 797;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 798;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4256,7 +4256,6 @@
         // lifecycle and stay visible afterwards. Running here on every monitor tick
         // (1-3s cadence) keeps them hidden without a dedicated interval.
         try { hideTwitchAdOverlays(); } catch {}
-        noteAxOverlayHidden();
         // Visibility-aware backoff: poll 3x slower when tab is hidden (but NOT during PiP — user is still watching).
         // Exception: don't back off during an active ad break — hidden-tab recovery (backup search → reload) is
         // already slowed by browser timer clamping; the 3x backoff compounds the "stuck loading until refocus"
@@ -4806,33 +4805,6 @@
         return '';
     }
     // Hide Twitch's ad break / Turbo promo / stream display ad overlays when we're already blocking ads
-    // Twitch's ad-break card over the player ("<channel> is taking an ad break; stick around to support the
-    // stream"), [data-a-target="ax-overlay"], identified from a 2026-12-08 report. A stylesheet rule hides it
-    // however and whenever Twitch renders it: before vaft detects a break, between monitor ticks, and after vaft
-    // ends a break at the live marker while Twitch's own ad timer still runs. Until 68.5.120 it was hidden only
-    // during vaft's break and put back after, which left the card showing. Exact selector, no parent walking
-    // (PR #141 matched this card by its text and walked up the DOM, and was removed for it).
-    const AxOverlayHideCss = '[data-a-target="ax-overlay"] { display: none !important; }';
-    function installAxOverlayHide() {
-        try {
-            const style = document.createElement('style');
-            style.textContent = AxOverlayHideCss;
-            (document.head || document.documentElement).appendChild(style);
-            return true;
-        } catch {
-            return false;
-        }
-    }
-    // Log-only: says once per page that the card was there to hide, so a report shows the rule had work to do.
-    let loggedAxOverlayHide = false;
-    function noteAxOverlayHidden() {
-        try {
-            if (!loggedAxOverlayHide && document.querySelector('[data-a-target="ax-overlay"]')) {
-                loggedAxOverlayHide = true;
-                console.log('[AD DEBUG] Hiding Twitch\'s ad-break card (ax-overlay)');
-            }
-        } catch {}
-    }
     function hideTwitchAdOverlays() {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) return;
         // Hide stream display ad (SDA) wrapper
@@ -5925,7 +5897,6 @@
             (document.head || document.documentElement).appendChild(style);
         }
     } catch {}
-    installAxOverlayHide();
     console.log('[AD DEBUG] Config: ReloadPlayerAfterAd = ' + ReloadPlayerAfterAd + ', ForceAccessTokenPlayerType = ' + ForceAccessTokenPlayerType + ', PinBackupPlayerType = ' + PinBackupPlayerType);
     hookWindowWorker();
     hookFetch();

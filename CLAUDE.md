@@ -54,7 +54,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS �
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.121/207, video-swap-new 1.114/82, strip 1.20/37, twitch-brave-fix 1.3.4. Testing: vaft 715.0.82/797, video-swap-new -/647. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.122/208, video-swap-new 1.114/82, strip 1.20/37, twitch-brave-fix 1.3.4. Testing: vaft 715.0.83/798, video-swap-new -/647. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 
@@ -415,7 +415,7 @@ Testing-only functions also serialized into the worker blob (same no-outer-scope
 ## Ad Overlay Hiding
 
 `hideTwitchAdOverlays()` hides two ad types during ad blocking:
-- **Twitch's ad-break card** — `[data-a-target="ax-overlay"]`, the "<channel> is taking an ad break; stick around to support the stream" card (identified 2026-12-08). Hidden by a stylesheet rule, `AxOverlayHideCss`, installed once by `installAxOverlayHide()` just before the `Config:` line and outside the `localStorage` try, so it applies whenever Twitch renders the card: before vaft detects a break, between monitor ticks, and after vaft ends a break at the live marker while Twitch's own ad timer runs. 68.5.119 / 715.0.79-80 hid it only during vaft's break and restored it after, and the card stayed visible. `noteAxOverlayHidden()` (each monitor tick) logs once per page when the card is present. Exact attribute selector, no parent walking: the earlier text-matching attempt at this same card (PR #141) walked the DOM and was removed for it. Helpers and rule byte-identical in the four vaft files; `axOverlayHide` runs them on a fake page; mutation-checked (`!important` dropped, selector widened, never installed, logging every tick).
+- **Not here: Twitch's ad-break card** ("<channel> is taking an ad break; stick around to support the stream", `[data-a-target="ax-overlay"]`). vaft hid it in 68.5.119-68.5.121 (during the break and restored after, then by an injected stylesheet rule); the card still showed in testing, and since 68.5.122 / 715.0.83 it is left to ad-block filter lists, which can change without a script release. The element was on the page from load, empty in the first report, so the visible card may live in a different element; a filter author should check which element actually holds it before writing the rule.
 - **Stream display ads (SDA)** — via exact `[data-test-selector="sda-wrapper"]` selector, no parent walking
 - **Separate `<video>` ad elements** beside the player and in chat (#249) — hidden, muted and paused (a `display:none` video still plays audio), marked `dataset.tasAdHidden = '1'`, and restored when the element is recycled onto real content. Two detection signals, mirroring TTV-AB's `_isIndependentVideoAd`:
   1. **Amazon ad-CDN host** (`media-amazon.com`) on `currentSrc`, the `src` attribute or any `<source>` child. Cannot false-positive on the live stream: MediaSource always gives the primary player a `blob:` URL.
