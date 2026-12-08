@@ -1,4 +1,6 @@
-## Unreleased
+## v68.5.123 (2026-12-08)
+
+Versions: vaft 68.5.123 (internal 209), vaft testing 715.0.83 (798); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.112.
 
 ### Fixed
 - **vaft 68.5.123 — no stall when every backup stream is a separate session with its own ad.** Promoted from vaft-testing 715.0.80 after two clean field breaks (2026-12-08, aussieantics, midrolls of 3 ads, 50s and 60s): each time vaft kept the stream you were watching through the ad and returned to it live with no reload, back at 1080p within about 6s. Release had stalled on the same channel the same day: switched to a replacement stream that numbered its segments from 0 against the main stream's 213, the player sat paused for 42s until a reload. vaft now serves a replacement stream only if its numbering follows on from the stream you are watching; otherwise it keeps that stream and blanks its own ad. The log says `Holding the main stream through the ad: the X backup is a separate session numbered from segment N, main is at M …`. Nothing changes when a replacement stream has no ad of its own, on page-open pre-rolls, or on HEVC/AV1 streams.
