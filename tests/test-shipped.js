@@ -5792,13 +5792,52 @@ function breakDiagnostics() {
             assert.deepStrictEqual(run({ TotalAllStrippedPolls: 0, FreezeStartedAt: 1 }), []);
             assert.ok(!fn.includes('freeze duration'), 'not presented as a freeze');
         });
-        check(file + ': the natural-recovery line prints once per break per backup type', () => {
+        check(file + ': the freeze-recovery lines print only for a backup still served after the numbering check', () => {
+            // 68.5.131: they printed at the loop's commit, so a backup the numbering check then refused was logged as
+            // "Cycle switched … recovered" and counted as a cycle rescue (2026-12-09 sugarfree scan).
             const fn = extractFunction(file, 'processM3U8');
-            const at = fn.indexOf("became clean during freeze — natural recovery");
-            assert.ok(at > 0 && fn.indexOf("became clean during freeze — natural recovery", at + 1) === -1, 'one such line');
-            const before = fn.slice(fn.lastIndexOf('\n', fn.lastIndexOf('\n', fn.lastIndexOf('\n', at) - 1) - 1), at);
-            assert.ok(before.includes("if (!streamInfo.BreakCommitNotes.has('natural:' + playerType)) {") && before.includes("streamInfo.BreakCommitNotes.add('natural:' + playerType);"), before);
+            const anchor = 'if (freezeSwitch && backupM3u8 && backupPlayerType === freezeSwitch.type) {';
+            const block = braceFrom(fn, anchor);
+            assert.ok(fn.indexOf(anchor) > fn.indexOf('if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {'), 'after the numbering check');
+            assert.ok(fn.includes('freezeSwitch = { type: playerType, from: streamInfo.LastCommittedBackupPlayerType };'), 'recorded at the loop commit');
+            assert.strictEqual(fn.split("during freeze — recovered without reload").length - 1, 1, 'one cycle line');
+            assert.strictEqual(fn.split("became clean during freeze — natural recovery").length - 1, 1, 'one natural line');
+            const run = (fs, served, type, notes) => {
+                const logs = [];
+                const si = { CycleRescuedThisBreak: false, BreakCommitNotes: notes || new Set() };
+                new Function('streamInfo', 'freezeSwitch', 'backupM3u8', 'backupPlayerType', 'console', block)(si, fs, served, type, { log: (m) => logs.push(String(m)) });
+                return { logs, si };
+            };
+            const cycle = run({ type: 'site', from: 'autoplay' }, '#EXTM3U', 'site');
+            assert.ok(/Cycle switched to different clean type \(site, was autoplay\)/.test(cycle.logs[0]) && cycle.si.CycleRescuedThisBreak, cycle.logs.join(' | '));
+            const refused = run({ type: 'site', from: 'autoplay' }, null, null);
+            assert.deepStrictEqual(refused.logs, []);
+            assert.strictEqual(refused.si.CycleRescuedThisBreak, false, 'a refused backup is no rescue');
+            assert.deepStrictEqual(run({ type: 'site', from: 'autoplay' }, '#EXTM3U', 'embed').logs, [], 'another type committed later');
+            const notes = new Set();
+            const nat = run({ type: 'autoplay', from: 'autoplay' }, '#EXTM3U', 'autoplay', notes);
+            assert.ok(/Same backup type \(autoplay\) became clean/.test(nat.logs[0]) && !nat.si.CycleRescuedThisBreak);
+            assert.deepStrictEqual(run({ type: 'autoplay', from: 'autoplay' }, '#EXTM3U', 'autoplay', notes).logs, [], 'once per break per type');
             assert.ok(fn.includes('streamInfo.BreakCommitNotes.clear();'), 'the per-break notes are cleared at break start');
+        });
+        check(file + ': no fast-autoplay reorder while main is held', () => {
+            const src = extractFunction(file, 'processM3U8');
+            const declAt = src.indexOf('const heldAutoplayTriedLast');
+            const decl = src.slice(declAt, src.indexOf(';', declAt) + 1);
+            const fastAuto = braceFrom(src, 'if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry');
+            const run = (heldAt) => {
+                const logs = [];
+                const list = ['embed', 'site', 'autoplay'];
+                const si = { LastBreakUsedEscapeHatch: true, FastAutoplayConsecutive: 0, LoggedBackupAdsByType: new Set(), AllBackupsAdLadenAt: 0,
+                    LastCommittedBackupPlayerType: null, MainHeldForAdsAt: heldAt };
+                new Function('streamInfo', 'holdingLastResort', 'playerTypesToTry', 'console', 'FastAutoplayFirstTry', 'PreferLowQualityBackup', decl + '\n' + fastAuto)(
+                    si, false, list, { log: (m) => logs.push(String(m)) }, true, true);
+                return { logs, list };
+            };
+            const held = run(Date.now() - 1000);
+            assert.deepStrictEqual(held.logs, []);
+            assert.deepStrictEqual(held.list, ['embed', 'site', 'autoplay']);
+            assert.strictEqual(run(0).list[0], 'autoplay', 'unchanged when main is not held');
         });
         check(file + ': every backup commit records its reason, and hasAdTags runs once per backup fetch', () => {
             const fn = extractFunction(file, 'processM3U8');
@@ -5814,7 +5853,7 @@ function breakDiagnostics() {
             assert.ok(fn.includes("backupCommitReason = backupHasAds ? (holdingLastResort ? 'last resort' : 'last type tried, no fallback fetched') : 'clean';"));
             // processM3U8 has no harness, so a local used outside its block would be a ReferenceError mid-break
             // (the v68.5.34 failure). Each new local's uses must sit inside the block that declares it.
-            for (const decl of ['const backupHasAds', 'let backupCommitReason', 'let backupCommitHasAds', 'let backupCommitFresh', 'let fallbackHasAds', 'const mainReleasedBefore']) {
+            for (const decl of ['const backupHasAds', 'let backupCommitReason', 'let backupCommitHasAds', 'let backupCommitFresh', 'let fallbackHasAds', 'const mainReleasedBefore', 'let freezeSwitch']) {
                 const name = decl.split(' ')[1];
                 const d = fn.indexOf(decl);
                 assert.ok(d > 0 && fn.indexOf(decl, d + 1) === -1, decl);

@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixed
+- **vaft 68.5.131 / vaft-testing 715.0.92 — no "recovered" line for a replacement stream vaft then refused.** When a clean replacement stream turned up during a freeze, the log said `Cycle switched to different clean type … recovered without reload` before vaft's numbering check; if the check then refused that stream (68.5.130), the line was false, and the break was also counted as rescued, which can skip the end-of-break reload. Both freeze-recovery lines now print only for a stream actually served. The `Fast-autoplay first-try` line no longer prints while vaft is keeping your own stream through the ad, since nothing is searched then.
+
 ## v68.5.130 (2026-12-09)
 
 Versions: vaft 68.5.130 (internal 216), vaft testing 715.0.91 (806); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.123.

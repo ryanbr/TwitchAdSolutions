@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 216;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 217;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2651,7 +2651,7 @@ twitch-videoad.js text/javascript
             // (SSAI-uniform signal). Saves ~1.5s of probe buffering. Periodic re-probe every
             // Nth consecutive fast-autoplay win catches channel recovery (Twitch reversing
             // universal CSAI delivery) — without it, channel stays on 360p for the session.
-            if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup) {
+            if (!holdingLastResort && !heldAutoplayTriedLast && FastAutoplayFirstTry && streamInfo.LastBreakUsedEscapeHatch && PreferLowQualityBackup && !(streamInfo.MainHeldForAdsAt > 0)) {// main held: no search worth reordering
                 const FastAutoplayReprobeInterval = 5;
                 const consecutive = streamInfo.FastAutoplayConsecutive || 0;
                 if (consecutive >= FastAutoplayReprobeInterval) {
@@ -2738,6 +2738,7 @@ twitch-videoad.js text/javascript
             // full search, the backup hold's rhythm. Set only on AVC streams, so isEnhanced needs no test here.
             const holdingMain = streamInfo.MainHeldForAdsAt > 0 && (Date.now() - streamInfo.MainHeldForAdsAt) < 20000;
             if (holdingMain) { playerTypesToTry.length = 0; }
+            let freezeSwitch = null;// a clean type found during a freeze, reported once the commit is final
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
                 const playerType = playerTypesToTry[playerTypeIndex];
                 const realPlayerType = playerType.replace('-CACHED', '');
@@ -2852,20 +2853,8 @@ twitch-videoad.js text/javascript
                                     }
                                     if ((backupUsable && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {
                                         if ((streamInfo.ConsecutiveAllStrippedPolls || 0) >= 1 && backupUsable) {
-                                            const prevType = streamInfo.LastCommittedBackupPlayerType;
-                                            if (prevType && prevType !== playerType) {
-                                                console.log('[AD DEBUG] Cycle switched to different clean type (' + playerType + ', was ' + prevType + ') during freeze — recovered without reload');
-                                                // Only mark as cycle-rescued when we ACTUALLY switched player types.
-                                                // Natural recovery (same type became clean) still needs the end-of-break
-                                                // reload to refresh the player buffer — skipping it leaves the player
-                                                // stuck with low buffer and the buffer monitor unable to recover.
-                                                streamInfo.CycleRescuedThisBreak = true;
-                                            } else {
-                                                if (!streamInfo.BreakCommitNotes.has('natural:' + playerType)) {// once per break per type: it repeats every clean poll of a freeze
-                                                    streamInfo.BreakCommitNotes.add('natural:' + playerType);
-                                                    console.log('[AD DEBUG] Same backup type (' + playerType + ') became clean during freeze — natural recovery');
-                                                }
-                                            }
+                                            // Logged (and the rescue flag set) after the numbering check below, only if this backup is still served then.
+                                            freezeSwitch = { type: playerType, from: streamInfo.LastCommittedBackupPlayerType };
                                         }
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
@@ -3091,6 +3080,17 @@ twitch-videoad.js text/javascript
                 }
             }
             if (backupM3u8) { streamInfo.MainHeldForAdsAt = 0; }
+            if (freezeSwitch && backupM3u8 && backupPlayerType === freezeSwitch.type) {
+                const prevType = freezeSwitch.from;
+                if (prevType && prevType !== backupPlayerType) {
+                    console.log('[AD DEBUG] Cycle switched to different clean type (' + backupPlayerType + ', was ' + prevType + ') during freeze — recovered without reload');
+                    // Only when we actually switched type: natural recovery still needs the end-of-break reload to refresh the buffer.
+                    streamInfo.CycleRescuedThisBreak = true;
+                } else if (!streamInfo.BreakCommitNotes.has('natural:' + backupPlayerType)) {// once per break per type: it repeats every clean poll of a freeze
+                    streamInfo.BreakCommitNotes.add('natural:' + backupPlayerType);
+                    console.log('[AD DEBUG] Same backup type (' + backupPlayerType + ') became clean during freeze — natural recovery');
+                }
+            }
             if (backupM3u8 && streamInfo.IsShowingAd) {
                 if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
                     streamInfo.AllBackupsAdLadenAt = 0;
