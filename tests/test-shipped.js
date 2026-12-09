@@ -9635,6 +9635,7 @@ asyncChecks.then(() => {
     frozenPictureLog();
     ttvab34Diagnostics();
     stallFixMinDuration();
+    behindBackupSkipped();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10205,6 +10206,50 @@ function stallFixMinDuration() {
             const t = { numSame: 0, stallFirstAt: 0 }; const f2 = [];
             for (let i = 0; i < 6; i++) { now = 100000 + i * 1800; if (tick(t, 3, 4000, D)) { f2.push(i); t.numSame = 0; } }
             assert.deepStrictEqual(f2, [3]);
+        });
+    }
+}
+
+// 68.5.127 re-review: a clean backup dated >20s behind main is passed over in the search loop, so the search
+// tries the next type instead of committing it and then holding main for the rest of the break (testing never
+// re-searches once main is held). processM3U8 has no harness, so the decision is sliced out as shipped.
+function behindBackupSkipped() {
+    const START = '                                    const backupHasAds = hasAdTags(m3u8Text)';
+    const END = "                                        console.log('[AD DEBUG] Backup stream (' + playerType + ') has no ad but runs '";
+    for (const file of VAFT) {
+        check(file + ': a clean backup dated more than 20s behind main is skipped in the search loop; within 20s it is used', () => {
+            const src = read(file);
+            const a = src.indexOf(START);
+            const e = src.indexOf(END, a);
+            assert.ok(a > 0 && e > a, 'decision not found');
+            const b = src.indexOf('}\n', e) + 2;
+            const block = src.slice(a, b);
+            assert.ok(src.includes('if ((backupUsable && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {'),
+                'the commit condition must read backupUsable');
+            const EDGE = Date.parse('2026-12-09T03:00:00.000Z');
+            const pl = (edge, ads) => '#EXTM3U\n' + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '')
+                + (edge ? '#EXT-X-PROGRAM-DATE-TIME:' + new Date(edge).toISOString() + '\n' : '') + '#EXTINF:2.000,live\nhttps://x/a.ts\n';
+            const run = (o) => {
+                const logs = []; const si = { BreakCommitNotes: o.notes || new Set() };
+                const r = new Function('textStr', 'm3u8Text', 'isEnhanced', 'IsAdStrippingEnabled', 'EarlyAdRelease', 'streamInfo', 'playerType', 'console',
+                    extractFunction(file, 'getPlaylistEdgeMs')
+                    + "\nconst hasAdTags = (t) => t.includes('twitch-stitched-ad'); const getLiveMarkerAdOver = () => ({ over: false });\n"
+                    + block + '\nreturn { backupUsable, backupHasAds };')(
+                    pl(o.main, true), pl(o.backup, o.ads), !!o.enhanced, o.stripping !== false, true, si, 'autoplay', { log: (m) => logs.push(String(m)) });
+                return Object.assign(r, { logs, si });
+            };
+            const behind = run({ main: EDGE, backup: EDGE - 63600 });
+            assert.strictEqual(behind.backupUsable, false);
+            assert.strictEqual(behind.backupHasAds, false, 'still counted as having no ad, so it is not recorded as ad-laden');
+            assert.ok(/Backup stream \(autoplay\) has no ad but runs 63\.6s behind main — trying the next type$/.test(behind.logs[0]), behind.logs[0]);
+            assert.strictEqual(run({ main: EDGE, backup: EDGE - 63600, notes: behind.si.BreakCommitNotes }).logs.length, 0, 'once per type per break');
+            for (const [m, b] of [[EDGE, EDGE - 20000], [EDGE, EDGE - 3000], [EDGE, EDGE + 9000], [0, EDGE - 60000], [EDGE, 0]]) {
+                assert.strictEqual(run({ main: m, backup: b }).backupUsable, true, 'main ' + m + ' backup ' + b);
+            }
+            assert.strictEqual(run({ main: EDGE, backup: EDGE - 63600, enhanced: true }).backupUsable, true, 'HEVC/AV1: main cannot be held, so unchanged');
+            assert.strictEqual(run({ main: EDGE, backup: EDGE - 63600, stripping: false }).backupUsable, true, 'stripping off: unchanged');
+            const ad = run({ main: EDGE, backup: EDGE - 63600, ads: true });
+            assert.deepStrictEqual([ad.backupUsable, ad.backupHasAds, ad.logs.length], [false, true, 0], 'an ad-laden backup is not reported as behind');
         });
     }
 }

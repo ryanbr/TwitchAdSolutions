@@ -2906,11 +2906,26 @@
                                     // markers ~30s after the ad, and once its live marker has 2 live segments behind the block, the early
                                     // release below drops the block from the served playlist, as it does for main (68.5.118).
                                     const backupHasAds = hasAdTags(m3u8Text) && !(EarlyAdRelease && IsAdStrippingEnabled && getLiveMarkerAdOver(m3u8Text, 2).over);
+                                    // A clean backup dated more than 20s behind main is passed over like an ad-laden one, so the
+                                    // search goes on to the next type instead of committing it and then holding main for the rest
+                                    // of the break over one stale session (the check before the commit, 68.5.127). AVC with
+                                    // stripping only, as that check is: elsewhere main cannot be held.
+                                    let backupBehindMs = 0;
+                                    if (!backupHasAds && !isEnhanced && IsAdStrippingEnabled) {
+                                        const mainEdgeAt = getPlaylistEdgeMs(textStr);
+                                        const backupEdgeAt = getPlaylistEdgeMs(m3u8Text);
+                                        if (mainEdgeAt > 0 && backupEdgeAt > 0) { backupBehindMs = mainEdgeAt - backupEdgeAt; }
+                                    }
+                                    const backupUsable = !backupHasAds && !(backupBehindMs > 20000);
+                                    if (!backupHasAds && !backupUsable && !streamInfo.BreakCommitNotes.has('behind:' + playerType)) {
+                                        streamInfo.BreakCommitNotes.add('behind:' + playerType);
+                                        console.log('[AD DEBUG] Backup stream (' + playerType + ') has no ad but runs ' + (backupBehindMs / 1000).toFixed(1) + 's behind main — trying the next type');
+                                    }
                                     if (playerType == FallbackPlayerType) {
                                         fallbackM3u8 = m3u8Text;
                                         fallbackHasAds = backupHasAds;
                                     }
-                                    if ((!backupHasAds && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {
+                                    if ((backupUsable && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= playerTypesToTry.length - 1)) {
                                         if ((streamInfo.ConsecutiveAllStrippedPolls || 0) >= 2 && !backupHasAds) {
                                             const prevType = streamInfo.LastCommittedBackupPlayerType;
                                             if (prevType && prevType !== playerType) {
@@ -3099,7 +3114,7 @@
             // handed it waits for numbers above the ones it already has: 2026-12-08, an embed session at 0-26
             // against main at 213 left the player paused 42s until a reload. Then main is kept and its own ad
             // blanked, so the numbering never jumps and the early release continues into live. Not on HEVC/AV1,
-            // where a blanked segment is error 4000. Backups that share main's numbering are never affected.
+            // where a blanked segment is error 4000. Backups that share main's numbering and are dated within 20s of it are never affected.
             if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {
                 const mainSeqNow = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
                 const backupSeqNow = parseInt((backupM3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
