@@ -7120,8 +7120,8 @@ function testingHoldMain() {
             const notes = new Set(['mainheld']);
             assert.strictEqual(decide({ si: { BreakCommitNotes: notes } }).logs.length, 0);
         });
-        check(file + ': a backup sharing main\'s numbering, or ahead of it, is served and clears the hold', () => {
-            for (const backup of [213, 205, 203, 250]) {
+        check(file + ': a backup sharing main\'s numbering, within 10 either way, is served and clears the hold', () => {
+            for (const backup of [213, 205, 203, 223]) {
                 const r = decide({ backup, si: { MainHeldForAdsAt: 123 } });
                 assert.ok(r.backupM3u8, 'backup at ' + backup + ' not served');
                 assert.strictEqual(r.si.MainHeldForAdsAt, 0, 'hold not cleared at ' + backup);
@@ -7130,6 +7130,26 @@ function testingHoldMain() {
             assert.ok(decide({ backup: 202 }).backupM3u8 === null, '11 behind should hold main');
         });
         check(file + ': a page-open pre-roll (main numbered from 0 too) is unaffected', () => assert.ok(decide({ main: 0, backup: 0 }).backupM3u8));
+        // 68.5.130: numbered far ahead is held out too (a main session opened during a pre-roll, numbered from 0, against
+        // signed-out backups numbered like a stream in progress).
+        check(file + ': a backup numbered more than 10 ahead of main is not served', () => {
+            const r = decide({ main: 126, backup: 3766 });
+            assert.strictEqual(r.backupM3u8, null);
+            assert.ok(r.si.MainHeldForAdsAt > 0);
+            assert.ok(/the embed backup is numbered far ahead of main \(its newest segment #3767, main's #127\), and a player switched to it and back would wait for segments it already has \(20\.0s into the break\)$/.test(r.logs[0]), r.logs[0]);
+            assert.strictEqual(decide({ main: 0, backup: 3640 }).backupM3u8, null, 'the page-open pre-roll from a live-numbered backup');
+            assert.strictEqual(decide({ backup: 224 }).backupM3u8, null, '11 ahead');
+        });
+        check(file + ': ahead is measured on the newest segment: a normal backup in a long break is not refused', () => {
+            // Main's MEDIA-SEQUENCE stands still through the ad while its window grows; the backup's moves on.
+            if (src instanceof Error) { throw src; }
+            const head = braceBlock(src, 'if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {');
+            const many = (seq, n) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n' + Array.from({ length: n }, (_, i) => '#EXTINF:2.000,live\nhttps://x/' + (seq + i) + '.ts\n').join('');
+            const r = new Function('streamInfo', 'textStr', 'isEnhanced', 'IsAdStrippingEnabled', 'console', 'state',
+                extractFunction(file, 'getPlaylistEdgeMs') + '\nlet backupM3u8 = state.b, backupPlayerType = state.t, backupCommitHasAds = true;\n' + head + '\nreturn backupM3u8;')(
+                { IsShowingAd: true, BreakCommitNotes: new Set(), AllBackupsAdLadenAt: 0, MainHeldForAdsAt: 0 }, many(15303, 31), false, true, { log: () => {} }, { b: many(15320, 14), t: 'site' });
+            assert.ok(r, 'main frozen at 15303 with 31 segments (newest #15333), backup at 15320-15333: served');
+        });
         // 68.5.127: the same rule on Twitch's clock. A backup sharing main's numbering but dated more than 20s
         // behind it is not served either (a 63.6s forward jump at the release on 2026-12-09).
         check(file + ': a backup dated more than 20s behind main is not served, whatever its numbering', () => {
