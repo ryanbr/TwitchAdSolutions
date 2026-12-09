@@ -10069,19 +10069,19 @@ function signedOutBackupTokens() {
             assert.notStrictEqual(sent[1]['X-Device-Id'], 'page-device', 'never the page\'s own device ID');
             assert.strictEqual(sent[2]['X-Device-Id'], sent[1]['X-Device-Id'], 'kept for the worker\'s lifetime');
         });
-        check(file + ': only backup tokens go signed out, opt-in by the exact string true, and injected', () => {
+        check(file + ': only backup tokens go signed out, on by default (68.5.126), off only by the exact string false, and injected', () => {
             const src = read(file);
-            assert.ok(src.includes('scope.BackupTokensSignedOut = false;'), 'default off');
+            assert.ok(src.includes('scope.BackupTokensSignedOut = true;'), 'default on');
             assert.ok(src.includes('return gqlRequest(body, BackupTokensSignedOut === true);'), 'getAccessToken passes the flag');
             assert.ok(src.includes('gqlRequest(batch).then('), 'the ad-tracking events stay signed in');
             assert.ok(src.includes('                    BackupTokensSignedOut = ${BackupTokensSignedOut};\n'), 'injected into the worker');
             const at = src.indexOf("const lsBackupTokensSignedOut = localStorage.getItem('twitchAdSolutions_backupTokensSignedOut');");
             const block = src.slice(at, src.indexOf('const lsHideAdOverlay', at));
-            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let BackupTokensSignedOut = false;\n' + block + '\nreturn BackupTokensSignedOut;')(
+            const run = (v) => { const logs = []; const on = new Function('localStorage', 'console', 'let BackupTokensSignedOut = true;\n' + block + '\nreturn BackupTokensSignedOut;')(
                 { getItem: () => v }, { log: (m) => logs.push(String(m)) }); return { on, logs }; };
-            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('false').on, run('false').logs.length], [false, 0, false, 0]);
-            assert.ok(run('true').on && /SIGNED OUT/.test(run('true').logs[0]));
-            assert.ok(!run('yes').on && /ignored, so backup tokens stay signed in/.test(run('yes').logs[0]));
+            assert.deepStrictEqual([run(null).on, run(null).logs.length, run('true').on, run('true').logs.length], [true, 0, true, 0], 'unset and the old opt-in: on, silently');
+            assert.ok(!run('false').on && /Signed-out backup tokens DISABLED/.test(run('false').logs[0]));
+            assert.ok(run('yes').on && /stays ON; set it to the exact string false/.test(run('yes').logs[0]));
         });
     }
 }

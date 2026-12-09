@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.126 / vaft-testing 715.0.87 — backup streams are requested signed out by default** (#370). The replacement streams vaft fetches during an ad break are now requested as a signed-out viewer would, with no login, integrity token or session ID and a separate device ID, unless `localStorage.twitchAdSolutions_backupTokensSignedOut = 'false'`. On 2026-12-09, signed in with the option on, vaft found a clean full-quality replacement stream at once on both breaks: the first was blocked completely, and the second was clean for its first 5s until that stream got a short ad of its own. Without it, every replacement stream carried the same ad as the stream being watched, break after break. Your own stream and the ad-tracking requests stay signed in. Twitch can still link the requests by IP, and a signed-in page asking for signed-out streams may stand out (#338); set the key to `false` to go back. Signed-out viewers see little change: their backup requests only lose the page's device and session IDs.
+
 ### Fixed
 - **vaft 68.5.125 / vaft-testing 715.0.86 — a shorter black screen when every replacement stream has the ad, and no needless restart at the live edge.**
   - When every replacement stream carries the ad, vaft holds one and searches again only after a pause. That pause is now 10s instead of 20s. On 2026-12-09 a page opened during an 8-ad, 186s midroll stayed black for 80s: the searches at 11s, 36s and 61s found the ad on every stream, and the one at 83s found a clean stream. Searching twice as often finds such a stream sooner, at the cost of about twice as many stream requests while it waits. The log line now says how far into the break each search ended.
