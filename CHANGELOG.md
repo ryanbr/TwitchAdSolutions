@@ -1,4 +1,6 @@
-## Unreleased
+## v68.5.130 (2026-12-09)
+
+Versions: vaft 68.5.130 (internal 216), vaft testing 715.0.91 (806); video-swap-new 1.114 (82), video-swap-new uBlock testing 647; strip 1.20 (37); twitch-brave-fix 1.3.4. Covers everything since v68.5.123.
 
 ### Fixed
 - **vaft 68.5.130 / vaft-testing 715.0.91 — no long freezes after opening a channel during a pre-roll.** Opening a channel mid-pre-roll gives your stream its own numbering from 0, while the replacement streams vaft can use are numbered thousands higher, and every switch between them froze the player: on 2026-12-09, 6 seconds going onto a replacement and 30 seconds coming back, until a reload. vaft now keeps your own stream with the ad blanked when a replacement is numbered that far apart (`Holding the main stream through the ad: the <type> backup is numbered far ahead of main …`). On such a page you see the ad blanked rather than a replacement stream, and no freezes.
