@@ -27,10 +27,10 @@ Alternatively:
 
 **There are better / easier to use methods in the above recommendations.**
 
-- vaft - [userscript](https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js) / [uBO scriptlet (userResourcesLocation)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [uBO scriptlet (permalink)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/5e79c780486af2c9f3db7353d1145c459077e00c/vaft/vaft-ublock-origin.js)
+- vaft - [userscript](https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js) / [uBO scriptlet (userResourcesLocation)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [uBO scriptlet (permalink)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/2b444692362e88f87cf40a3ff584aa4087b05813/vaft/vaft-ublock-origin.js)
   - Attempts to get a clean stream as fast as it can
   - If it fails to get a clean stream it removes ad segments (no playback until ad-free stream is found)
-- video-swap-new - [userscript](https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js) / [uBO scriptlet (userResourcesLocation)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/master/video-swap-new/video-swap-new-ublock-origin.js) / [uBO scriptlet (permalink)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/5e79c780486af2c9f3db7353d1145c459077e00c/video-swap-new/video-swap-new-ublock-origin.js)
+- video-swap-new - [userscript](https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js) / [uBO scriptlet (userResourcesLocation)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/master/video-swap-new/video-swap-new-ublock-origin.js) / [uBO scriptlet (permalink)](https://raw.githubusercontent.com/ryanbr/TwitchAdSolutions/2b444692362e88f87cf40a3ff584aa4087b05813/video-swap-new/video-swap-new-ublock-origin.js)
   - Attempts to get a clean stream
   - If it fails to get a clean stream it removes ad segments (no playback until ad-free stream is found)
   - Not recommended, `vaft` is a better script
