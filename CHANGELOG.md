@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.133 / vaft-testing 715.0.94 — the pause log says who paused the video.** Switching tabs can pause the stream, and the log could not say by whom. The `Video paused, not by vaft` line now ends with either `pause() called from <script file> …`, naming the page script (Twitch's player, another Twitch script, or an extension) that paused it, or `no pause() call from page script (the browser paused it)`. Log only; pausing works exactly as before.
+
 ### Fixed
 - **vaft 68.5.132 / vaft-testing 715.0.93 — a background tab is resumed even after earlier pauses.** When Twitch pauses a stream in a background tab, vaft resumes it, and treats a pause that comes back twice as yours (a media key), leaving it paused. The count was only reset when the tab was shown again, so on 2026-12-09 two pauses just after an ad used it up and a pause 35 minutes later, with the tab still in the background, was taken as yours: the stream stayed paused until play was pressed. A pause now counts towards that only if it comes within a minute of vaft's last resume.
 - **vaft 68.5.131 / vaft-testing 715.0.92 — no "recovered" line for a replacement stream vaft then refused.** When a clean replacement stream turned up during a freeze, the log said `Cycle switched to different clean type … recovered without reload` before vaft's numbering check; if the check then refused that stream (68.5.130), the line was false, and the break was also counted as rescued, which can skip the end-of-break reload. Both freeze-recovery lines now print only for a stream actually served. The `Fast-autoplay first-try` line no longer prints while vaft is keeping your own stream through the ad, since nothing is searched then.

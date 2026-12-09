@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 218;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 219;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -4650,7 +4650,13 @@ twitch-videoad.js text/javascript
                     if (p && typeof p.getState === 'function') { ps = ', player state ' + p.getState(); }
                 } catch {}
                 const who = isPlayerBufferingPause() ? ' by Twitch\'s player while buffering' : ', not by vaft';
-                console.log('[AD DEBUG] Video paused' + who + ' (#' + n + ') — ' + where + ', ' + brk + ', ' + el + ps);
+                let caller = '';
+                if (pauseCallState.el === video && now - pauseCallState.at < 1000) {
+                    caller = ', pause() called from ' + describePauseCaller(pauseCallState.stack, pauseCallState.own);
+                } else if (pauseCallState.installed) {
+                    caller = ', no pause() call from page script (the browser paused it)';
+                }
+                console.log('[AD DEBUG] Video paused' + who + ' (#' + n + ') — ' + where + ', ' + brk + ', ' + el + ps + caller);
                 return;
             }
             if (kind === 'play' && pauseLogState.pausedAt) {
@@ -4664,6 +4670,49 @@ twitch-videoad.js text/javascript
             }
         } catch {}
     }
+    // Who paused the <video> (68.5.133 / 715.0.94, log-only). On 2026-12-09 switching tabs paused the stream, and the log could
+    // not say by whom: Twitch's player still reported Playing. pause() is wrapped to record its caller's stack; a pause event
+    // with no call just before it was the browser's own (a background-media policy, a saver mode). Never throws.
+    const pauseCallState = { el: null, at: 0, stack: '', own: '', installed: false };
+    function stackFrameFiles(stack) {
+        const files = [];
+        for (const line of String(stack || '').split('\n')) {
+            const m = line.match(/((?:https?|chrome-extension|moz-extension|safari-web-extension):\/\/[^\s)@]+|\bVM\d+\b)/);
+            if (!m) { continue; }
+            const loc = m[1].replace(/[?#].*$/, '').replace(/(?::\d+)+$/, '');
+            const ext = loc.match(/^[a-z-]+-extension:\/\/([^/]+)/);
+            files.push(ext ? 'extension ' + ext[1] : (/^VM\d+$/.test(loc) ? loc + ' (a userscript or eval)' : loc.slice(loc.lastIndexOf('/') + 1) || loc));
+        }
+        return files;
+    }
+    function describePauseCaller(stack, own) {
+        try {
+            const out = [];
+            for (const f of stackFrameFiles(stack)) {
+                if (f === own || out.includes(f)) { continue; }
+                out.push(f);
+                if (out.length === 3) { break; }
+            }
+            return out.length ? out.join(' < ') : 'page script (no file in the stack)';
+        } catch {
+            return 'page script (unreadable stack)';
+        }
+    }
+    try {
+        if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.pause === 'function') {
+            const realPause = HTMLMediaElement.prototype.pause;
+            pauseCallState.own = stackFrameFiles(new Error().stack)[0] || '';
+            HTMLMediaElement.prototype.pause = maskAsNative(function() {
+                try {
+                    pauseCallState.el = this;
+                    pauseCallState.at = Date.now();
+                    pauseCallState.stack = new Error().stack || '';
+                } catch {}
+                return realPause.apply(this, arguments);
+            }, 'pause');
+            pauseCallState.installed = true;
+        }
+    } catch {}
     // The decoder's own view, for the freeze lines: frames decoded, dropped and corrupted on this element (totals
     // since it was created), and any media error (code 3 is a decode error). Main scope; never throws.
     function describeDecodeForLog(video) {

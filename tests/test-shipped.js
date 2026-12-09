@@ -9893,6 +9893,43 @@ function pauseEdgeLog() {
             g.notePauseEdge(null, 'pause');// never throws
         });
     }
+    for (const file of VAFT) {
+        check(file + ': the pause probe names who called pause(), or says the browser paused it', () => {
+            // 68.5.133: switching tabs paused the stream while Twitch's player still reported Playing.
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            let now = 5000; const logs = [];
+            class FakeMedia {}
+            let realCalls = 0;
+            FakeMedia.prototype.pause = function () { realCalls++; return 'real'; };
+            const make = (Media) => new Function('isDocumentHidden', 'playerBufferState', 'playerForMonitoringBuffering', 'console', 'Date', 'isPlayerBufferingPause', 'HTMLMediaElement', 'maskAsNative',
+                block + '\n return { notePauseEdge, pauseCallState, describePauseCaller };')(
+                () => true, { inAdBreak: false, adBreakEndedAt: 0 }, null, { log: (m) => logs.push(String(m)) }, { now: () => now }, () => false, Media, (fn) => fn);
+            const g = make(FakeMedia);
+            assert.strictEqual(g.pauseCallState.installed, true);
+            const chrome = 'Error\n    at HTMLVideoElement.<anonymous> (VM12349:5480:40)\n    at e.pause (https://assets.twitch.tv/assets/player-core-variant-b-607b9ae704b88cf0339c.js:1:2345)\n'
+                + '    at t.onVisibility (https://assets.twitch.tv/assets/34609-c805adcc696027891f29.js?x=1:1:99)\n    at chrome-extension://abcdefghijklmnop/content.js:10:5';
+            assert.strictEqual(g.describePauseCaller(chrome, 'VM12349 (a userscript or eval)'),
+                'player-core-variant-b-607b9ae704b88cf0339c.js < 34609-c805adcc696027891f29.js < extension abcdefghijklmnop');
+            const firefox = 'pause@moz-extension://1234-abcd/probe.js:3:7\nonHidden@https://assets.twitch.tv/assets/x.js:1:2\n';
+            assert.strictEqual(g.describePauseCaller(firefox, ''), 'extension 1234-abcd < x.js');
+            assert.strictEqual(g.describePauseCaller('Error\n    at <anonymous>', ''), 'page script (no file in the stack)');
+            const v = { readyState: 4, currentTime: 10 };
+            assert.strictEqual(FakeMedia.prototype.pause.call(v), 'real', 'the real pause still runs');
+            assert.strictEqual(realCalls, 1);
+            g.pauseCallState.stack = chrome;// Node's own stack has no URL frames
+            g.pauseCallState.own = 'VM12349 (a userscript or eval)';// what the install reads off its own stack in a browser
+            g.notePauseEdge(v, 'pause');
+            assert.ok(/, pause\(\) called from player-core-variant-b-[0-9a-f]+\.js < /.test(logs[0]), logs[0]);
+            now += 5000;
+            g.notePauseEdge(v, 'pause');
+            assert.ok(/, no pause\(\) call from page script \(the browser paused it\)$/.test(logs[1]), logs[1]);
+            const bare = make(undefined);
+            assert.strictEqual(bare.pauseCallState.installed, false, 'no HTMLMediaElement: nothing installed, nothing claimed');
+            bare.notePauseEdge(v, 'pause');
+            assert.ok(!/pause\(\) call/.test(logs[2]), logs[2]);
+        });
+    }
     check('pause/play edge helper is byte-identical across the four vaft files', () => {
         const vals = VAFT.map((f) => blocks[f]);
         assert.ok(vals.every((v) => v && v === vals[0]));
