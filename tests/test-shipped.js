@@ -9811,6 +9811,33 @@ function backgroundResumeGuard() {
             assert.strictEqual(state.userPauseIntent, true);
         });
     }
+    for (const file of VAFT) {
+        check(file + ': a strike expires 60s after the last resume', () => {
+            // 68.5.132: two pauses 35s after a break used both strikes; a pause 35 minutes later in the same hidden
+            // period was taken for the viewer's and left the stream paused.
+            const block = blocks[file];
+            assert.ok(block, 'no block');
+            let now = 1000000;
+            const state = { userPauseIntent: false };
+            const logs = [];
+            const g = new Function('isDocumentHidden', 'playerBufferState', 'setTimeout', 'clearTimeout', 'console', 'isPlayerBufferingPause', 'Date',
+                block + '\n return { scheduleBackgroundResume, backgroundResumeState };')(() => true, state, () => 0, () => {}, { log: (m) => logs.push(String(m)) }, () => false, { now: () => now });
+            const video = { paused: true, ended: false, isConnected: true, plays: 0, play() { this.plays++; return Promise.resolve(); } };
+            g.scheduleBackgroundResume(video);
+            g.scheduleBackgroundResume(video);
+            now += 35 * 60000;
+            const before = video.plays;
+            g.scheduleBackgroundResume(video);
+            assert.strictEqual(video.plays, before + 1, 'the late pause is resumed');
+            assert.strictEqual(state.userPauseIntent, false);
+            assert.ok(/chain 1\/2/.test(logs[logs.length - 1]), logs.join(' | '));
+            now += 59000;
+            g.scheduleBackgroundResume(video);
+            now += 59000;
+            g.scheduleBackgroundResume(video);
+            assert.strictEqual(state.userPauseIntent, true, 'pauses within 60s of each resume still give up');
+        });
+    }
     check('hidden-tab resume guard is byte-identical across the four vaft files', () => {
         const vals = VAFT.map((f) => blocks[f]);
         assert.ok(vals.every((v) => v && v === vals[0]));

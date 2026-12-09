@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.131
+// @version      68.5.132
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 217;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 218;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3948,15 +3948,24 @@
     const backgroundResumeState = {
         timers: [],
         chains: 0,// resume chains fired during the current hidden period
+        lastChainAt: 0,
         loggedGiveUp: false
     };
     const BackgroundResumeRetryDelaysMs = [150, 600, 1800, 4000];
     const BackgroundResumeMaxChains = 2;// paused-again strikes while hidden before treating it as deliberate
+    // A strike counts only within 60s of the last resume (68.5.132 / 715.0.93): a deliberate pause comes back right after
+    // it is resumed. On 2026-12-09 two pauses 35s after a break used up both strikes, the tab stayed hidden, and a pause
+    // 35 minutes later was taken for the viewer's own, leaving the stream paused until the viewer pressed play.
+    const BackgroundResumeStrikeWindowMs = 60000;
     function clearBackgroundResumeTimers() {
         for (const t of backgroundResumeState.timers) clearTimeout(t);
         backgroundResumeState.timers = [];
     }
     function scheduleBackgroundResume(video) {
+        if (backgroundResumeState.chains > 0 && Date.now() - backgroundResumeState.lastChainAt > BackgroundResumeStrikeWindowMs) {
+            backgroundResumeState.chains = 0;
+            backgroundResumeState.loggedGiveUp = false;
+        }
         if (backgroundResumeState.chains >= BackgroundResumeMaxChains) {
             if (!backgroundResumeState.loggedGiveUp) {
                 backgroundResumeState.loggedGiveUp = true;
@@ -3970,6 +3979,7 @@
             return;
         }
         backgroundResumeState.chains++;
+        backgroundResumeState.lastChainAt = Date.now();
         clearBackgroundResumeTimers();
         console.log('[AD DEBUG] Twitch paused a hidden tab (ad-time background pause, issue #255) — resuming (chain ' + backgroundResumeState.chains + '/' + BackgroundResumeMaxChains + ')');
         playPlayer(video, 'hidden-tab pause');
