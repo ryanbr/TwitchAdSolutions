@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.128 / vaft-testing 715.0.89 — a shorter freeze when the stream switches to a replacement at the start of an ad.** Switching can leave a 2-second hole in what the player has loaded, and the picture froze there until vaft's hole-skip ran after three checks (2.4s on 2026-12-09). When the playhead sits right at the edge of such a hole, vaft now skips it after one check. A new log line, `Switch from main to the <type> backup — …`, shows where the replacement's segments line up with the stream you were on, so the hole's cause can be found and removed rather than skipped.
 - **vaft 68.5.127 / vaft-testing 715.0.88 — no minute-long skip when the stream returns from a replacement that runs behind.** On 2026-12-09 a clean replacement stream served a whole ad break, and when the stream you were watching came back, the player jumped 63.6s forward: the two were about a minute apart in stream time, and every other switch logged lined up within 6s. vaft already refuses a replacement numbered far behind the stream you are watching; it now also passes over one whose newest video is dated more than 20s earlier and tries the next type (`Backup stream (<type>) has no ad but runs Ns behind main — trying the next type`). Only if the stream it ends up with is still that far behind does it keep your stream with its ad blanked instead (`Holding the main stream through the ad: the <type> backup runs Ns behind main …`).
 
 ### Changed

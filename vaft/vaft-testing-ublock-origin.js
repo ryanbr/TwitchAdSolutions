@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 803;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 804;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -519,6 +519,7 @@ twitch-videoad.js text/javascript
                     ${describeVariant.toString()}
                     ${noteBackupCommit.toString()}
                     ${describeReleaseJump.toString()}
+                    ${describeBackupSwitch.toString()}
                     ${isSameCodecVariant.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
@@ -2063,6 +2064,49 @@ twitch-videoad.js text/javascript
     // program time (PROGRAM-DATE-TIME), MEDIA-SEQUENCE, and Twitch's stream time (TWITCH-ELAPSED-SECS).
     // After a 360p-backup break the player has been seen frozen in a ~26s buffer hole right after this
     // switch. Returns text, or '' when either playlist has no segments. Worker-serialized.
+    function describeBackupSwitch(mainText, backupText) {
+        // Where the player lands when it moves from main's playlist to a backup's: it goes on by segment number, so
+        // compare main's last segment with the backup's next one in Twitch's clock (PROGRAM-DATE-TIME). Text, never throws.
+        try {
+            const read = (t) => {
+                if (typeof t !== 'string') { return []; }
+                const lines = t.split('\n');
+                const segs = [];
+                let seq = NaN, pdt = NaN, lastEnd = NaN;
+                for (let i = 0; i < lines.length; i++) {
+                    const l = lines[i].trim();
+                    if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { seq = Number(l.slice(22)); }
+                    else if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) { pdt = Date.parse(l.slice(25)); }
+                    else if (l.startsWith('#EXTINF:')) {
+                        const d = parseFloat(l.slice(8));
+                        if (!Number.isFinite(d)) { continue; }
+                        const start = Number.isFinite(pdt) ? pdt : lastEnd;
+                        segs.push({ seq: Number.isFinite(seq) ? seq + segs.length : NaN, start, end: start + d * 1000 });
+                        lastEnd = start + d * 1000;
+                        pdt = NaN;
+                    }
+                }
+                return segs;
+            };
+            const m = read(mainText), b = read(backupText);
+            if (!m.length || !b.length) { return ''; }
+            const last = m[m.length - 1];
+            if (!Number.isFinite(last.seq) || !Number.isFinite(last.end)) { return ''; }
+            const parts = ['main\'s last segment is #' + last.seq];
+            const next = b.find((s) => s.seq === last.seq + 1);
+            if (!next) {
+                parts.push('the backup has no #' + (last.seq + 1) + ' (its playlist runs #' + b[0].seq + '-#' + b[b.length - 1].seq + ')');
+            } else if (Number.isFinite(next.start)) {
+                const gap = (next.start - last.end) / 1000;
+                parts.push('the backup\'s #' + next.seq + ' starts ' + (Math.abs(gap) < 0.05 ? 'right where it ends' : Math.abs(gap).toFixed(1) + 's ' + (gap > 0 ? 'after it ends (a hole)' : 'before it ends (an overlap)')));
+            }
+            const byTime = b.find((s) => Number.isFinite(s.start) && s.start <= last.end + 50 && s.end > last.end + 50);
+            if (byTime && Number.isFinite(byTime.seq) && byTime.seq !== last.seq + 1) { parts.push('by time the player should go on at the backup\'s #' + byTime.seq); }
+            return parts.join('; ');
+        } catch (e) {
+            return '';
+        }
+    }
     function describeReleaseJump(fromText, toText) {
         const read = (t) => {
             if (typeof t !== 'string') { return null; }
@@ -3079,6 +3123,11 @@ twitch-videoad.js text/javascript
                 if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
                     streamInfo.AllBackupsAdLadenAt = 0;
                 }
+                if (!streamInfo.BreakCommitNotes.has('switchin')) {// the first move off main this break: where the player lands
+                    streamInfo.BreakCommitNotes.add('switchin');
+                    const switchNote = describeBackupSwitch(textStr, backupM3u8);
+                    if (switchNote) { console.log('[AD DEBUG] Switch from main to the ' + backupPlayerType + ' backup — ' + switchNote); }
+                }
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
@@ -4037,7 +4086,18 @@ twitch-videoad.js text/javascript
                     playerBufferState.gapJumpStuckTicks = (playerBufferState.gapJumpStuckTicks || 0) + 1;
                 }
                 playerBufferState.gapJumpLastPosition = ct;
-                if (v && !v.paused && !v.ended && (playerBufferState.gapJumpStuckTicks || 0) >= 3 && (v.readyState ?? 4) < 3 && v.buffered && v.buffered.length > 1) {
+                // A playhead parked at the end of a buffered range with the next range at most 3s on cannot play
+                // on unless the player fills that hole, and switching to a backup leaves exactly that (2026-12-09:
+                // buffered 1305.3-1335.3 then 1337.3, playhead 1335.3, frozen 2.4s). Seek after one frozen tick
+                // there; anywhere else keep the 3-tick confirmation.
+                let gapAtPlayhead = false;
+                if (v && v.buffered && v.buffered.length > 1) {
+                    for (let i = 0; i < v.buffered.length - 1; i++) {
+                        const ahead = v.buffered.start(i + 1) - ct;
+                        if (Math.abs(v.buffered.end(i) - ct) < 0.3 && ahead > 0.25 && ahead <= 3) { gapAtPlayhead = true; break; }
+                    }
+                }
+                if (v && !v.paused && !v.ended && (playerBufferState.gapJumpStuckTicks || 0) >= (gapAtPlayhead ? 1 : 3) && (v.readyState ?? 4) < 3 && v.buffered && v.buffered.length > 1) {
                     for (let i = 0; i < v.buffered.length; i++) {
                         const gapStart = v.buffered.start(i);
                         if (gapStart > ct + 0.25) {

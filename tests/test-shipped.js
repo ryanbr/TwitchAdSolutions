@@ -9636,6 +9636,7 @@ asyncChecks.then(() => {
     ttvab34Diagnostics();
     stallFixMinDuration();
     behindBackupSkipped();
+    backupSwitchGap();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10250,6 +10251,63 @@ function behindBackupSkipped() {
             assert.strictEqual(run({ main: EDGE, backup: EDGE - 63600, stripping: false }).backupUsable, true, 'stripping off: unchanged');
             const ad = run({ main: EDGE, backup: EDGE - 63600, ads: true });
             assert.deepStrictEqual([ad.backupUsable, ad.backupHasAds, ad.logs.length], [false, true, 0], 'an ad-laden backup is not reported as behind');
+        });
+    }
+}
+
+// 68.5.128: the hole a switch to a backup leaves in the buffer is seeked past after one frozen tick, and the switch
+// itself is logged (where main's last segment ends against the backup's next one).
+function backupSwitchGap() {
+    const ranges = (list) => ({ length: list.length, start: (i) => list[i][0], end: (i) => list[i][1] });
+    for (const file of VAFT) {
+        const run = (video, ticks) => {
+            const src = read(file);
+            const at = src.indexOf('        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering');
+            let depth = 0, seen = false, end = -1;
+            for (let i = at; i < src.length; i++) { if (src[i] === '{') { depth++; seen = true; } else if (src[i] === '}') { depth--; if (seen && depth === 0) { end = i + 1; break; } } }
+            const v = Object.assign({ readyState: 2, paused: false, ended: false }, video);
+            const pbs = { inAdBreak: true, gapJumpStuckTicks: 0, gapJumpLastPosition: undefined, allBackupsAdLaden: false, inAdNudges: 0 };
+            const logs = [];
+            const pm = { state: { props: { content: { type: 'live' } } }, player: { getHTMLVideoElement: () => v } };
+            const tick = new Function('playerBufferState', 'isActivelyStrippingAds', 'DisableInAdGapSeek', 'playerForMonitoringBuffering', 'console', 'logRecoveryOutcome', 'nudgeStuckDecoder', src.slice(at, end));
+            for (let i = 0; i < ticks; i++) { tick(pbs, false, false, pm, { log: (m) => logs.push(m) }, () => {}, () => null); }
+            return { v, logs: logs.join('\n') };
+        };
+        check(file + ': the 2s hole a backup switch leaves at the playhead is seeked past after one frozen tick', () => {
+            const field = { currentTime: 1335.3, buffered: ranges([[1305.3, 1335.3], [1337.3, 1337.5]]) };
+            assert.strictEqual(run(field, 1).v.currentTime, 1335.3, 'the first tick only records a baseline');
+            const r = run(field, 2);
+            assert.ok(Math.abs(r.v.currentTime - 1337.35) < 1e-9, String(r.v.currentTime));
+            assert.ok(/frozen 1 ticks \(readyState 2\); seeking 2\.0s past gap to 1337\.3s/.test(r.logs), r.logs);
+            // A hole further on, or a playhead not at the end of its range: the 3-tick confirmation as before.
+            const far = { currentTime: 100.2, buffered: ranges([[90, 100.4], [126, 150]]) };
+            assert.strictEqual(run(far, 3).v.currentTime, 100.2);
+            assert.ok(run(far, 4).v.currentTime > 126);
+            const inside = { currentTime: 95, buffered: ranges([[90, 100.4], [101, 150]]) };
+            assert.strictEqual(run(inside, 3).v.currentTime, 95);
+            const nearHole = { currentTime: 99, buffered: ranges([[90, 100.4], [101, 150]]) };// a hole 2s on, but 1.4s of data still ahead
+            assert.strictEqual(run(nearHole, 3).v.currentTime, 99, 'only a playhead at the end of its range is seeked early');
+            assert.strictEqual(run(Object.assign({}, field, { readyState: 4 }), 4).v.currentTime, 1335.3, 'not while the player has data');
+        });
+        check(file + ': describeBackupSwitch says where the player lands on a backup, and is serialized', () => {
+            const fn = new Function(extractFunction(file, 'describeBackupSwitch') + '\nreturn describeBackupSwitch;')();
+            const T0 = Date.parse('2026-12-09T05:00:00.000Z');
+            const pl = (seq, startMs, n) => {
+                let t = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n';
+                for (let i = 0; i < n; i++) { t += '#EXT-X-PROGRAM-DATE-TIME:' + new Date(startMs + i * 2000).toISOString() + '\n#EXTINF:2.000,live\nhttps://x/' + (seq + i) + '.ts\n'; }
+                return t;
+            };
+            const main = pl(100, T0, 5);// #100-#104, last ends T0+10s
+            assert.strictEqual(fn(main, pl(95, T0 - 10000, 12)), 'main\'s last segment is #104; the backup\'s #105 starts right where it ends');
+            assert.strictEqual(fn(main, pl(96, T0 - 6000, 12)), 'main\'s last segment is #104; the backup\'s #105 starts 2.0s after it ends (a hole); by time the player should go on at the backup\'s #104');
+            assert.strictEqual(fn(main, pl(94, T0 - 14000, 14)), 'main\'s last segment is #104; the backup\'s #105 starts 2.0s before it ends (an overlap); by time the player should go on at the backup\'s #106');
+            assert.strictEqual(fn(main, pl(0, T0 + 4000, 4)), 'main\'s last segment is #104; the backup has no #105 (its playlist runs #0-#3); by time the player should go on at the backup\'s #3');
+            assert.strictEqual(fn('', main), '');
+            assert.strictEqual(fn(null, undefined), '');
+            assert.strictEqual(extractFunction(file, 'describeBackupSwitch'), extractFunction(VAFT[0], 'describeBackupSwitch'));
+            const src = read(file);
+            assert.ok(src.includes('${describeBackupSwitch.toString()}'), 'serialized into the worker blob');
+            assert.ok(src.indexOf("const switchNote = describeBackupSwitch(textStr, backupM3u8);") < src.indexOf('                textStr = backupM3u8;\n                streamInfo.LastCommittedBackupPlayerType'), 'read main before it is replaced');
         });
     }
 }
