@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.126
+// @version      68.5.127
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 212;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 213;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3148,10 +3148,24 @@
             if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {
                 const mainSeqNow = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
                 const backupSeqNow = parseInt((backupM3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
-                if (Number.isFinite(mainSeqNow) && Number.isFinite(backupSeqNow) && backupSeqNow < mainSeqNow - 10) {
+                const numberedBehind = Number.isFinite(mainSeqNow) && Number.isFinite(backupSeqNow) && backupSeqNow < mainSeqNow - 10;
+                // The same rule on Twitch's own clock (68.5.127 / 715.0.88): a backup whose newest segment is
+                // dated more than 20s before main's is behind live, whatever its numbering. The player lines
+                // the two up by stream time, so at the release it skips the gap: on 2026-12-09 a clean
+                // signed-out autoplay backup served a whole break, then the player jumped 63.6s forward
+                // (buffered 1541.4-1571.3, then 1634.9-1646.9) when main came back. Every other release
+                // switch logged lined up within 2.8-6.0s, so 20s is well clear of normal.
+                const mainEdgeMs = getPlaylistEdgeMs(textStr);
+                const backupEdgeMs = getPlaylistEdgeMs(backupM3u8);
+                const edgeBehindMs = mainEdgeMs > 0 && backupEdgeMs > 0 ? mainEdgeMs - backupEdgeMs : 0;
+                const edgeBehind = !numberedBehind && edgeBehindMs > 20000;
+                if (numberedBehind || edgeBehind) {
                     if (!streamInfo.BreakCommitNotes.has('mainheld')) {
                         streamInfo.BreakCommitNotes.add('mainheld');
-                        console.log('[AD DEBUG] Holding the main stream through the ad: the ' + backupPlayerType + ' backup is a separate session numbered from segment ' + backupSeqNow + ', main is at ' + mainSeqNow + ', and a player switched to it would wait for segments it already has'
+                        console.log('[AD DEBUG] Holding the main stream through the ad: the ' + backupPlayerType + ' backup '
+                            + (numberedBehind
+                                ? 'is a separate session numbered from segment ' + backupSeqNow + ', main is at ' + mainSeqNow + ', and a player switched to it would wait for segments it already has'
+                                : 'runs ' + (edgeBehindMs / 1000).toFixed(1) + 's behind main (newest segment dated that much earlier), and the player would skip that much of the stream when main returns')
                             + (streamInfo.AdBreakStartedAt ? ' (' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break)' : ''));
                     }
                     streamInfo.MainHeldForAdsAt = Date.now();

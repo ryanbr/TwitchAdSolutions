@@ -7080,8 +7080,10 @@ function testingHoldMain() {
         }
         throw new Error('unbalanced: ' + startText.slice(0, 60));
     };
-    const media = (seq, ads) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n' + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '')
+    const media = (seq, ads, edgeMs) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + seq + '\n' + (ads ? '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad"\n' : '')
+        + (edgeMs ? '#EXT-X-PROGRAM-DATE-TIME:' + new Date(edgeMs).toISOString() + '\n' : '')
         + '#EXTINF:2.000,' + (ads ? 'DCM|1' : 'live') + '\nhttps://x/s' + seq + '.ts\n';
+    const EDGE = Date.parse('2026-12-09T03:00:00.000Z');
     for (const file of TESTING) {
         const src = (() => { try { return extractFunction(file, 'processM3U8'); } catch (e) { return e; } })();
         const decide = (opts) => {
@@ -7095,10 +7097,11 @@ function testingHoldMain() {
             const logs = [];
             const si = Object.assign({ IsShowingAd: o.showing, BreakCommitNotes: new Set(), AllBackupsAdLadenAt: 777, MainHeldForAdsAt: 0, AdBreakStartedAt: Date.now() - 20000,
                 ActiveBackupPlayerType: 'autoplay', LastServedBackupM3u8: '#EXTM3U old' }, o.si || {});
+            // getPlaylistEdgeMs as shipped (68.5.127's edge rule calls it; it is worker-serialized already).
             const r = new Function('streamInfo', 'textStr', 'isEnhanced', 'IsAdStrippingEnabled', 'console', 'state',
-                'let backupM3u8 = state.b, backupPlayerType = state.t, backupCommitHasAds = true;\n' + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitHasAds };')(
-                si, media(o.main, true), o.enhanced, o.stripping, { log: (m) => logs.push(String(m)) },
-                { b: o.backup === null ? null : media(o.backup, true), t: o.type });
+                extractFunction(file, 'getPlaylistEdgeMs') + '\nlet backupM3u8 = state.b, backupPlayerType = state.t, backupCommitHasAds = true;\n' + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitHasAds };')(
+                si, media(o.main, true, o.mainEdge), o.enhanced, o.stripping, { log: (m) => logs.push(String(m)) },
+                { b: o.backup === null ? null : media(o.backup, true, o.backupEdge), t: o.type });
             return Object.assign(r, { si, logs });
         };
         check(file + ': a backup numbered far behind main is not served; main is held and the hold ended', () => {
@@ -7127,6 +7130,26 @@ function testingHoldMain() {
             assert.ok(decide({ backup: 202 }).backupM3u8 === null, '11 behind should hold main');
         });
         check(file + ': a page-open pre-roll (main numbered from 0 too) is unaffected', () => assert.ok(decide({ main: 0, backup: 0 }).backupM3u8));
+        // 68.5.127: the same rule on Twitch's clock. A backup sharing main's numbering but dated more than 20s
+        // behind it is not served either (a 63.6s forward jump at the release on 2026-12-09).
+        check(file + ': a backup dated more than 20s behind main is not served, whatever its numbering', () => {
+            const r = decide({ backup: 213, mainEdge: EDGE, backupEdge: EDGE - 60000 });
+            assert.strictEqual(r.backupM3u8, null);
+            assert.ok(r.si.MainHeldForAdsAt > 0);
+            assert.strictEqual(r.si.AllBackupsAdLadenAt, 0);
+            assert.ok(/the embed backup runs 60\.0s behind main \(newest segment dated that much earlier\), and the player would skip that much of the stream when main returns \(20\.0s into the break\)$/.test(r.logs[0]), r.logs[0]);
+            assert.strictEqual(decide({ backup: 213, mainEdge: EDGE, backupEdge: EDGE - 20001 }).backupM3u8, null, 'just over 20s');
+        });
+        check(file + ': within 20s, ahead of main, or with no dates: served as before', () => {
+            for (const [m, b] of [[EDGE, EDGE - 20000], [EDGE, EDGE - 6000], [EDGE, EDGE + 30000], [0, EDGE - 60000], [EDGE, 0], [0, 0]]) {
+                assert.ok(decide({ backup: 213, mainEdge: m, backupEdge: b }).backupM3u8, 'main ' + m + ' backup ' + b);
+            }
+        });
+        check(file + ': numbered far behind AND dated behind: the numbering line, once', () => {
+            const r = decide({ mainEdge: EDGE, backupEdge: EDGE - 60000 });
+            assert.strictEqual(r.logs.length, 1);
+            assert.ok(/numbered from segment 5, main is at 213/.test(r.logs[0]), r.logs[0]);
+        });
         check(file + ': HEVC/AV1, stripping off, or no ad break: unchanged', () => {
             assert.ok(decide({ enhanced: true }).backupM3u8);
             assert.ok(decide({ stripping: false }).backupM3u8);

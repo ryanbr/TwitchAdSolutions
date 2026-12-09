@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.127 / vaft-testing 715.0.88 — no minute-long skip when the stream returns from a replacement that runs behind.** On 2026-12-09 a clean replacement stream served a whole ad break, and when the stream you were watching came back, the player jumped 63.6s forward: the two were about a minute apart in stream time, and every other switch logged lined up within 6s. vaft already refuses a replacement numbered far behind the stream you are watching; it now also refuses one whose newest video is dated more than 20s earlier, and keeps your stream with its ad blanked instead. The log says `Holding the main stream through the ad: the <type> backup runs Ns behind main …` when it does.
+
 ### Changed
 - **vaft 68.5.126 / vaft-testing 715.0.87 — backup streams are requested signed out by default** (#370). The replacement streams vaft fetches during an ad break are now requested as a signed-out viewer would, with no login, integrity token or session ID and a separate device ID, unless `localStorage.twitchAdSolutions_backupTokensSignedOut = 'false'`. On 2026-12-09, signed in with the option on, vaft found a clean full-quality replacement stream at once on both breaks: the first was blocked completely, and the second was clean for its first 5s until that stream got a short ad of its own. Without it, every replacement stream carried the same ad as the stream being watched, break after break. Your own stream and the ad-tracking requests stay signed in. Twitch can still link the requests by IP, and a signed-in page asking for signed-out streams may stand out (#338); set the key to `false` to go back. Signed-out viewers see little change: their backup requests only lose the page's device and session IDs.
 
