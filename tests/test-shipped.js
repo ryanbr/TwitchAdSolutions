@@ -6048,8 +6048,9 @@ function lastResortHold() {
             assert.strictEqual(r.held, true);
             assert.deepStrictEqual(r.list, ['autoplay']);
         });
-        check(file + ': the hold ends after 20s, without a cached token, or with no all-ad search', () => {
-            const expired = Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 21000 });
+        check(file + ': the hold ends after 10s (68.5.125; 20s before), without a cached token, or with no all-ad search', () => {
+            assert.strictEqual(runHold(Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 9000 })).held, true, 'held at 9s');
+            const expired = Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 11000 });
             const noCache = Object.assign(base(), { BackupEncodingsM3U8Cache: {} });
             const none = Object.assign(base(), { AllBackupsAdLadenAt: 0 });
             const noCommit = Object.assign(base(), { LastCommittedBackupPlayerType: null });
@@ -6103,7 +6104,7 @@ function lastResortHold() {
         check(file + ': a full search ending all-ad starts the hold and says so', () => {
             const r = lastResort(false);
             assert.ok(r.si.AllBackupsAdLadenAt > 0);
-            assert.ok(r.logs.some((l) => /holding it for 20s/.test(l)), r.logs.join(' | '));
+            assert.ok(r.logs.some((l) => /holding it for 10s instead of searching every poll/.test(l)), r.logs.join(' | '));
         });
         check(file + ': a held poll neither renews the hold nor repeats the line', () => {
             const r = lastResort(true);
@@ -9610,6 +9611,7 @@ asyncChecks.then(() => {
     pauseEdgeLog();
     frozenPictureLog();
     ttvab34Diagnostics();
+    stallFixMinDuration();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10143,6 +10145,43 @@ function ttvab34Diagnostics() {
             assert.strictEqual(logs[1], '[AD DEBUG] Ad server x.ads.twitch.tv/v (xhr) failed before a response (blocked or network), during an ad break');
             assert.strictEqual(d(undefined), '');
             assert.strictEqual(d('https://ads.twitch.tv/%zz'), 'ads.twitch.tv/*');
+        });
+    }
+}
+
+// The buffer monitor's pause/play stall fix (68.5.125 / 715.0.86): 3 frozen ticks are not enough on their
+// own; the freeze must also have lasted PlayerBufferingMinStallMs of wall time. 3 ticks at 600ms is ~1.2s,
+// an ordinary wait for the next segment at the live edge, and on 2026-12-09 each such fire sent the
+// playhead back to 0 for 2s. Runs the shipped gate on a fake clock.
+function stallFixMinDuration() {
+    const START = '                            playerBufferState.numSame++;\n';
+    for (const file of VAFT) {
+        check(file + ': the stall fix waits for PlayerBufferingMinStallMs of freeze, not just 3 ticks', () => {
+            const src = read(file);
+            assert.ok(src.includes('        scope.PlayerBufferingMinStallMs = 4000;'), 'option declared at 4000');
+            assert.ok(src.includes("        stallFirstAt: 0,"), 'declared on playerBufferState');
+            const a = src.indexOf(START);
+            assert.ok(a > 0 && src.indexOf(START, a + 1) < 0, 'one increment site');
+            const end = src.indexOf('>= PlayerBufferingMinStallMs) {', a);
+            assert.ok(end > a, 'gate not found');
+            const gate = src.slice(a, end + '>= PlayerBufferingMinStallMs) {'.length) + ' return true; } return false;';
+            let now = 0;
+            const tick = new Function('playerBufferState', 'PlayerBufferingSameStateCount', 'PlayerBufferingMinStallMs', 'Date', gate);
+            const pbs = { numSame: 0, stallFirstAt: 0 };
+            const D = { now: () => now };
+            const fired = [];
+            for (let i = 0; i < 10; i++) { now = i * 600; if (tick(pbs, 3, 4000, D)) { fired.push(now); pbs.numSame = 0; } }
+            assert.deepStrictEqual(fired, [4200], 'first tick at least 4s after the first frozen one');
+            // a reset (the playhead moved) restarts the clock
+            pbs.numSame = 0; now = 10000; tick(pbs, 3, 4000, D); now = 13900; pbs.numSame = 0; tick(pbs, 3, 4000, D);
+            now = 17800;
+            assert.strictEqual(tick(pbs, 3, 4000, D), false, 'only 3.9s since the run restarted');
+            now = 17900;
+            assert.strictEqual(tick(pbs, 3, 4000, D), true);
+            // throttled ticks (1800ms): 3 ticks already span 3.6s, so the 4th fires
+            const t = { numSame: 0, stallFirstAt: 0 }; const f2 = [];
+            for (let i = 0; i < 6; i++) { now = 100000 + i * 1800; if (tick(t, 3, 4000, D)) { f2.push(i); t.numSame = 0; } }
+            assert.deepStrictEqual(f2, [3]);
         });
     }
 }

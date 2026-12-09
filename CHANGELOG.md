@@ -1,6 +1,9 @@
 ## Unreleased
 
-### Added
+### Fixed
+- **vaft 68.5.125 / vaft-testing 715.0.86 — a shorter black screen when every replacement stream has the ad, and no needless restart at the live edge.**
+  - When every replacement stream carries the ad, vaft holds one and searches again only after a pause. That pause is now 10s instead of 20s. On 2026-12-09 a page opened during an 8-ad, 186s midroll stayed black for 80s: the searches at 11s, 36s and 61s found the ad on every stream, and the one at 83s found a clean stream. Searching twice as often finds such a stream sooner, at the cost of about twice as many stream requests while it waits. The log line now says how far into the break each search ended.
+  - vaft's stall fix pauses and resumes the player when the video stops with almost nothing buffered. It fired after about 1.2s, which is an ordinary wait for the next piece of a live stream, and each time it sent the video back to the start of its timeline for about 2s (twice in a 30-minute test on 2026-12-09, with no ad break). It now waits until the video has been stuck for 4s.
 - **vaft-testing 715.0.85 — tries a backup stream requested as a PlayStation 5 client, and logs two more things** (from TTV-AB 34.0.0 / 34.0.1).
   - `site-PS5`: the `site` stream asked for as the PS5 app would, right after `site-IOS`, on pre-rolls and midrolls. Unproven: TTV-AB's signed-out probe found no PS5 pre-rolls on 10 channels, but `site-PS4` had ads on both pre-rolls logged after its two clean ones. It costs one more request per break when the earlier types have ads. The log names it (`Blocking ads (site-PS5)` or `Backup stream (site-PS5) also has ads`).
   - `Video timeline restarted (#N) at Ns after playing to Ns, …` when the live video's position jumps back more than 5s on the same video element: whether the source changed, ready state, page visibility and focus, ad-break context, and a vaft reload in the last 10s. TTV-AB traced an audio desync and a black screen with no ad break to one of these. At most 20 per page.
