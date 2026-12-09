@@ -10298,10 +10298,13 @@ function backupSwitchGap() {
                 return t;
             };
             const main = pl(100, T0, 5).replace('#EXTINF', '#EXT-X-TWITCH-PREFETCH:https://x/p1.ts\n#EXT-X-TWITCH-PREFETCH:https://x/p2.ts\n#EXTINF');// #100-#104, #104 starts T0+8s
-            assert.strictEqual(fn(main, pl(95, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #104 by time, so the numbering lines up; main listed 2 prefetch hint(s) beyond it');
-            assert.strictEqual(fn(main, pl(96, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #105 by time, so the numbering is 1 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
-            assert.strictEqual(fn(main, pl(5000, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #5009 by time, so the numbering is 4905 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
-            assert.strictEqual(fn(pl(100, T0, 5), pl(0, T0 - 70000, 4)), 'no backup segment starts with main\'s #104 (the backup lists #0-#3, dated -78.0s to -72.0s from it); main listed 0 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(main, pl(95, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #104 by time (starting with it), so the numbering lines up; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(main, pl(96, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #105 by time (starting with it), so the numbering is 1 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(main, pl(5000, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #5009 by time (starting with it), so the numbering is 4905 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(pl(100, T0, 5), pl(0, T0 - 70000, 4)), 'no backup segment is within 1s of main\'s #104: the nearest is #3, starting 72.0s before it (the backup lists #0-#3); main listed 0 prefetch hint(s) beyond it');
+            // Clocks a fraction of a segment apart (TTV-AB saw 11-12.7s between sessions): still matched, with the offset.
+            assert.strictEqual(fn(pl(100, T0, 5), pl(95, T0 - 9300, 14)), 'main\'s #104 is the backup\'s #104 by time (starting 0.7s after it), so the numbering lines up; main listed 0 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(pl(100, T0, 5), pl(96, T0 - 10800, 14)), 'main\'s #104 is the backup\'s #105 by time (starting 0.8s before it), so the numbering is 1 segment(s) ahead on the backup; main listed 0 prefetch hint(s) beyond it');
             assert.strictEqual(fn('', main), '');
             assert.strictEqual(fn(null, undefined), '');
             assert.strictEqual(extractFunction(file, 'describeBackupSwitch'), extractFunction(VAFT[0], 'describeBackupSwitch'));

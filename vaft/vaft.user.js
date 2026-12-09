@@ -2156,14 +2156,21 @@
             const last = m.segs[m.segs.length - 1];
             if (!Number.isFinite(last.seq) || !Number.isFinite(last.start)) { return ''; }
             const parts = [];
-            const same = b.segs.find((s) => Number.isFinite(s.start) && Math.abs(s.start - last.start) < 500);
-            if (same && Number.isFinite(same.seq)) {
-                const off = same.seq - last.seq;
-                parts.push('main\'s #' + last.seq + ' is the backup\'s #' + same.seq + ' by time, so the numbering ' + (off === 0 ? 'lines up' : 'is ' + Math.abs(off) + ' segment(s) ' + (off > 0 ? 'ahead' : 'behind') + ' on the backup'));
+            // The nearest backup segment by start time: sessions' clocks can differ by a fraction of a segment, so an exact
+            // match would lose the offset exactly when it is least obvious.
+            let near = null;
+            for (let i = 0; i < b.segs.length; i++) {
+                const s = b.segs[i];
+                if (Number.isFinite(s.start) && Number.isFinite(s.seq) && (!near || Math.abs(s.start - last.start) < Math.abs(near.start - last.start))) { near = s; }
+            }
+            if (!near) { return ''; }
+            const apartMs = near.start - last.start;
+            const off = near.seq - last.seq;
+            const when = Math.abs(apartMs) < 100 ? 'starting with it' : 'starting ' + (Math.abs(apartMs) / 1000).toFixed(1) + 's ' + (apartMs > 0 ? 'after' : 'before') + ' it';
+            if (Math.abs(apartMs) <= 1000) {
+                parts.push('main\'s #' + last.seq + ' is the backup\'s #' + near.seq + ' by time (' + when + '), so the numbering ' + (off === 0 ? 'lines up' : 'is ' + Math.abs(off) + ' segment(s) ' + (off > 0 ? 'ahead' : 'behind') + ' on the backup'));
             } else {
-                const bFirst = b.segs[0], bLast = b.segs[b.segs.length - 1];
-                const span = Number.isFinite(bFirst.start) && Number.isFinite(bLast.start) ? ', dated ' + ((bFirst.start - last.start) / 1000).toFixed(1) + 's to ' + ((bLast.start - last.start) / 1000).toFixed(1) + 's from it' : '';
-                parts.push('no backup segment starts with main\'s #' + last.seq + ' (the backup lists #' + bFirst.seq + '-#' + bLast.seq + span + ')');
+                parts.push('no backup segment is within 1s of main\'s #' + last.seq + ': the nearest is #' + near.seq + ', ' + when + ' (the backup lists #' + b.segs[0].seq + '-#' + b.segs[b.segs.length - 1].seq + ')');
             }
             parts.push('main listed ' + m.prefetch + ' prefetch hint(s) beyond it');
             return parts.join('; ');
