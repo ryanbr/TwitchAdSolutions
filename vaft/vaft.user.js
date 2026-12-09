@@ -2128,43 +2128,44 @@
     // After a 360p-backup break the player has been seen frozen in a ~26s buffer hole right after this
     // switch. Returns text, or '' when either playlist has no segments. Worker-serialized.
     function describeBackupSwitch(mainText, backupText) {
-        // Where the player lands when it moves from main's playlist to a backup's: it goes on by segment number, so
-        // compare main's last segment with the backup's next one in Twitch's clock (PROGRAM-DATE-TIME). Text, never throws.
+        // How a backup's segment numbering lines up with main's, by Twitch's clock (PROGRAM-DATE-TIME): the player goes on
+        // by number, so an offset means it skips or repeats that many segments. Measured on main's newest listed segment,
+        // not on what the player holds: in low latency it may already be loading main's prefetch hints, which the ad
+        // break's strip removes, so their count is reported too. Text, never throws.
         try {
             const read = (t) => {
-                if (typeof t !== 'string') { return []; }
-                const lines = t.split('\n');
                 const segs = [];
-                let seq = NaN, pdt = NaN, lastEnd = NaN;
+                let prefetch = 0;
+                if (typeof t !== 'string') { return { segs, prefetch }; }
+                const lines = t.split('\n');
+                let seq = NaN, pdt = NaN;
                 for (let i = 0; i < lines.length; i++) {
                     const l = lines[i].trim();
                     if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { seq = Number(l.slice(22)); }
                     else if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) { pdt = Date.parse(l.slice(25)); }
+                    else if (l.startsWith('#EXT-X-TWITCH-PREFETCH:')) { prefetch++; }
                     else if (l.startsWith('#EXTINF:')) {
-                        const d = parseFloat(l.slice(8));
-                        if (!Number.isFinite(d)) { continue; }
-                        const start = Number.isFinite(pdt) ? pdt : lastEnd;
-                        segs.push({ seq: Number.isFinite(seq) ? seq + segs.length : NaN, start, end: start + d * 1000 });
-                        lastEnd = start + d * 1000;
+                        segs.push({ seq: Number.isFinite(seq) ? seq + segs.length : NaN, start: pdt });
                         pdt = NaN;
                     }
                 }
-                return segs;
+                return { segs, prefetch };
             };
             const m = read(mainText), b = read(backupText);
-            if (!m.length || !b.length) { return ''; }
-            const last = m[m.length - 1];
-            if (!Number.isFinite(last.seq) || !Number.isFinite(last.end)) { return ''; }
-            const parts = ['main\'s last segment is #' + last.seq];
-            const next = b.find((s) => s.seq === last.seq + 1);
-            if (!next) {
-                parts.push('the backup has no #' + (last.seq + 1) + ' (its playlist runs #' + b[0].seq + '-#' + b[b.length - 1].seq + ')');
-            } else if (Number.isFinite(next.start)) {
-                const gap = (next.start - last.end) / 1000;
-                parts.push('the backup\'s #' + next.seq + ' starts ' + (Math.abs(gap) < 0.05 ? 'right where it ends' : Math.abs(gap).toFixed(1) + 's ' + (gap > 0 ? 'after it ends (a hole)' : 'before it ends (an overlap)')));
+            if (!m.segs.length || !b.segs.length) { return ''; }
+            const last = m.segs[m.segs.length - 1];
+            if (!Number.isFinite(last.seq) || !Number.isFinite(last.start)) { return ''; }
+            const parts = [];
+            const same = b.segs.find((s) => Number.isFinite(s.start) && Math.abs(s.start - last.start) < 500);
+            if (same && Number.isFinite(same.seq)) {
+                const off = same.seq - last.seq;
+                parts.push('main\'s #' + last.seq + ' is the backup\'s #' + same.seq + ' by time, so the numbering ' + (off === 0 ? 'lines up' : 'is ' + Math.abs(off) + ' segment(s) ' + (off > 0 ? 'ahead' : 'behind') + ' on the backup'));
+            } else {
+                const bFirst = b.segs[0], bLast = b.segs[b.segs.length - 1];
+                const span = Number.isFinite(bFirst.start) && Number.isFinite(bLast.start) ? ', dated ' + ((bFirst.start - last.start) / 1000).toFixed(1) + 's to ' + ((bLast.start - last.start) / 1000).toFixed(1) + 's from it' : '';
+                parts.push('no backup segment starts with main\'s #' + last.seq + ' (the backup lists #' + bFirst.seq + '-#' + bLast.seq + span + ')');
             }
-            const byTime = b.find((s) => Number.isFinite(s.start) && s.start <= last.end + 50 && s.end > last.end + 50);
-            if (byTime && Number.isFinite(byTime.seq) && byTime.seq !== last.seq + 1) { parts.push('by time the player should go on at the backup\'s #' + byTime.seq); }
+            parts.push('main listed ' + m.prefetch + ' prefetch hint(s) beyond it');
             return parts.join('; ');
         } catch (e) {
             return '';

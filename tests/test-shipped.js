@@ -10297,11 +10297,11 @@ function backupSwitchGap() {
                 for (let i = 0; i < n; i++) { t += '#EXT-X-PROGRAM-DATE-TIME:' + new Date(startMs + i * 2000).toISOString() + '\n#EXTINF:2.000,live\nhttps://x/' + (seq + i) + '.ts\n'; }
                 return t;
             };
-            const main = pl(100, T0, 5);// #100-#104, last ends T0+10s
-            assert.strictEqual(fn(main, pl(95, T0 - 10000, 12)), 'main\'s last segment is #104; the backup\'s #105 starts right where it ends');
-            assert.strictEqual(fn(main, pl(96, T0 - 6000, 12)), 'main\'s last segment is #104; the backup\'s #105 starts 2.0s after it ends (a hole); by time the player should go on at the backup\'s #104');
-            assert.strictEqual(fn(main, pl(94, T0 - 14000, 14)), 'main\'s last segment is #104; the backup\'s #105 starts 2.0s before it ends (an overlap); by time the player should go on at the backup\'s #106');
-            assert.strictEqual(fn(main, pl(0, T0 + 4000, 4)), 'main\'s last segment is #104; the backup has no #105 (its playlist runs #0-#3); by time the player should go on at the backup\'s #3');
+            const main = pl(100, T0, 5).replace('#EXTINF', '#EXT-X-TWITCH-PREFETCH:https://x/p1.ts\n#EXT-X-TWITCH-PREFETCH:https://x/p2.ts\n#EXTINF');// #100-#104, #104 starts T0+8s
+            assert.strictEqual(fn(main, pl(95, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #104 by time, so the numbering lines up; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(main, pl(96, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #105 by time, so the numbering is 1 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(main, pl(5000, T0 - 10000, 14)), 'main\'s #104 is the backup\'s #5009 by time, so the numbering is 4905 segment(s) ahead on the backup; main listed 2 prefetch hint(s) beyond it');
+            assert.strictEqual(fn(pl(100, T0, 5), pl(0, T0 - 70000, 4)), 'no backup segment starts with main\'s #104 (the backup lists #0-#3, dated -78.0s to -72.0s from it); main listed 0 prefetch hint(s) beyond it');
             assert.strictEqual(fn('', main), '');
             assert.strictEqual(fn(null, undefined), '');
             assert.strictEqual(extractFunction(file, 'describeBackupSwitch'), extractFunction(VAFT[0], 'describeBackupSwitch'));
