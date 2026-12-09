@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 214;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 215;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3790,6 +3790,32 @@ twitch-videoad.js text/javascript
     // but it still spends the once-per-window reload budget, the wedge escalation and the reload
     // cooldown — so a brief drop can leave the break with nothing left to recover with by the time
     // the connection returns. Mirrors GosuDRM/TTV-AB 25.0.0.
+    // After the stall fix's pause/play, check the player plays again (68.5.129 / 715.0.90). On 2026-12-09 (6cyx, headless,
+    // signed out) segment downloads failed, the pause/play left the element paused at playhead 0, Twitch's player stopped
+    // with ErrorNetworkIO 17s later, and the stream stayed dead for 23 minutes: the stall check skips a paused player.
+    // Armed only by our own pause/play, so a pause by the viewer or by Twitch is never taken for a stopped player. One hard
+    // reload, at most once per 5 minutes. Not on iOS, where a reloaded element needs a tap to start anyway.
+    function checkStoppedAfterStallFix() {
+        clearTimeout(checkStoppedAfterStallFix.timer);
+        checkStoppedAfterStallFix.timer = setTimeout(() => {
+            try {
+                if (playerBufferState.userPauseIntent || playerBufferState.inAdBreak || iosSoftReload || isOfflineNow()) { return; }
+                if (Date.now() - (checkStoppedAfterStallFix.reloadedAt || 0) < 300000) { return; }
+                const pm = getPlayerAndState();
+                const player = pm && pm.player;
+                if (!player) { return; }
+                const video = player.getHTMLVideoElement?.();
+                let state = '';
+                try { state = String(player.getState?.() || ''); } catch {}
+                const paused = !!(video && video.paused && !video.ended);
+                if (!((paused && !isPlayerBufferingPause()) || state === 'Idle')) { return; }
+                checkStoppedAfterStallFix.reloadedAt = Date.now();
+                console.log('[AD DEBUG] Player still stopped 6s after the stall fix (' + (paused ? 'paused' : 'not paused') + ', state ' + (state || 'unknown') + ', readyState ' + (video ? video.readyState : 'n/a') + ') — hard reload');
+                doTwitchPlayerTask(false, true, 'early', true, true);
+                logRecoveryOutcome('Stopped-player reload', 6000);
+            } catch {}
+        }, 6000);
+    }
     function isOfflineNow() {
         try {
             if (DisableOfflineGuard || typeof navigator === 'undefined' || navigator.onLine !== false) { return false; }
@@ -3958,6 +3984,7 @@ twitch-videoad.js text/javascript
                                 const isPausePlay = escalateToReload ? false : !PlayerBufferingDoPlayerReload;
                                 const isReload = escalateToReload ? true : PlayerBufferingDoPlayerReload;
                                 doTwitchPlayerTask(isPausePlay, isReload);
+                                if (isPausePlay) { checkStoppedAfterStallFix(); }
                                 playerBufferState.lastFixTime = Date.now();
                                 playerBufferState.numSame = 0;
                                 if (escalateToReload) {
@@ -5063,7 +5090,7 @@ twitch-videoad.js text/javascript
         try { return localStorage.getItem('twitchAdSolutions_iosSoftReload') !== 'false'; } catch { return true; }
     })();
     // Pause/play or fully reload the Twitch player, preserving quality/volume settings
-    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload) {
+    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload, stoppedPlayer) {
         const playerAndState = getPlayerAndState();
         if (!playerAndState) {
             console.log('Could not find react root');
@@ -5089,11 +5116,15 @@ twitch-videoad.js text/javascript
                 }
                 return;
             }
-            // If WE recently called pause/play and player is still paused, retry play (stuck from autoplay policy or ad-state interference)
-            if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) < 10000) {
-                try { player.play()?.catch?.(() => {}); } catch {}
+            // stoppedPlayer: checkStoppedAfterStallFix saw a player stopped after our own pause/play, not paused by the viewer,
+            // and only its reload goes ahead here.
+            if (!stoppedPlayer) {
+                // If WE recently called pause/play and player is still paused, retry play (stuck from autoplay policy or ad-state interference)
+                if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) < 10000) {
+                    try { player.play()?.catch?.(() => {}); } catch {}
+                }
+                return;
             }
-            return;
         }
         if (!wasPaused) {
             playerBufferState.weJustPaused = 0;

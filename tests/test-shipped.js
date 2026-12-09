@@ -6726,7 +6726,7 @@ function earlyReleaseExperiments() {
         });
         check(file + ': a forced reload bypasses the player-healthy skip, which a frozen decoder passes', () => {
             const src = read(file);
-            const fn = src.indexOf('    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload) {');
+            const fn = src.indexOf('    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload');
             assert.ok(fn > 0);
             const guard = src.indexOf('        if (isReload && !forceReload) {', fn);
             const skip = src.indexOf('Skipping reload — player healthy', fn);
@@ -9637,6 +9637,7 @@ asyncChecks.then(() => {
     stallFixMinDuration();
     behindBackupSkipped();
     backupSwitchGap();
+    stoppedPlayerReload();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10311,6 +10312,55 @@ function backupSwitchGap() {
             const src = read(file);
             assert.ok(src.includes('${describeBackupSwitch.toString()}'), 'serialized into the worker blob');
             assert.ok(src.indexOf("const switchNote = describeBackupSwitch(textStr, backupM3u8);") < src.indexOf('                textStr = backupM3u8;\n                streamInfo.LastCommittedBackupPlayerType'), 'read main before it is replaced');
+        });
+    }
+}
+
+// 68.5.129: a player still stopped 6s after the stall fix's own pause/play gets one hard reload, at most once per 5
+// minutes; never for a viewer pause, Twitch's buffering pause, in an ad break, offline or on iOS.
+function stoppedPlayerReload() {
+    for (const file of VAFT) {
+        check(file + ': a player still stopped after the stall fix gets one hard reload; a viewer pause is left alone', () => {
+            const src = read(file);
+            const make = (env) => new Function('playerBufferState', 'getPlayerAndState', 'isPlayerBufferingPause', 'isOfflineNow', 'doTwitchPlayerTask', 'logRecoveryOutcome', 'iosSoftReload', 'console', 'setTimeout', 'clearTimeout', 'Date',
+                extractFunction(file, 'checkStoppedAfterStallFix') + '\nreturn checkStoppedAfterStallFix;')(
+                env.pbs, () => env.pm, () => !!env.buffering, () => !!env.offline, (...a) => env.tasks.push(a), (...a) => env.outcomes.push(a), !!env.ios,
+                { log: (m) => env.logs.push(String(m)) }, (fn, ms) => { env.timers.push({ fn, ms }); return env.timers.length; }, () => {}, { now: () => env.now });
+            const envFor = (o) => {
+                const video = { paused: o.paused !== false, ended: false, readyState: 4 };
+                return { pbs: { userPauseIntent: !!o.intent, inAdBreak: !!o.inAd }, pm: { player: { getHTMLVideoElement: () => video, getState: () => o.state || 'Ready' } }, video,
+                    buffering: o.buffering, offline: o.offline, ios: o.ios, now: 1000000, tasks: [], outcomes: [], logs: [], timers: [] };
+            };
+            const fire = (env) => { const t = env.timers[env.timers.length - 1]; t.fn(); return t.ms; };
+            const e = envFor({});
+            const check1 = make(e);
+            check1();
+            assert.strictEqual(fire(e), 6000);
+            assert.deepStrictEqual(e.tasks, [[false, true, 'early', true, true]]);
+            assert.strictEqual(e.logs[0], '[AD DEBUG] Player still stopped 6s after the stall fix (paused, state Ready, readyState 4) — hard reload');
+            assert.deepStrictEqual(e.outcomes, [['Stopped-player reload', 6000]]);
+            assert.strictEqual(e.timers.length, 1, 'one reload, no chain');
+            // Once per 5 minutes: a later stall fix within the window does not reload again; after it, it does.
+            e.now += 200000; check1(); fire(e);
+            assert.strictEqual(e.tasks.length, 1);
+            e.now += 101000; check1(); fire(e);
+            assert.strictEqual(e.tasks.length, 2);
+            for (const [o, why] of [[{ paused: false }, 'playing'], [{ intent: true }, 'the viewer paused'], [{ inAd: true }, 'in an ad break'],
+                [{ buffering: true }, "Twitch's buffering pause"], [{ offline: true }, 'offline'], [{ ios: true }, 'iOS']]) {
+                const x = envFor(o); make(x)(); fire(x);
+                assert.deepStrictEqual([x.tasks.length, x.logs.length], [0, 0], why);
+            }
+            const idle = envFor({ paused: false, state: 'Idle' }); make(idle)(); fire(idle);
+            assert.strictEqual(idle.tasks.length, 1, 'Idle counts as stopped');
+            assert.ok(src.includes('doTwitchPlayerTask(isPausePlay, isReload);\n                                if (isPausePlay) { checkStoppedAfterStallFix(); }'), 'armed by the stall fix\'s pause/play only');
+            assert.strictEqual(extractFunction(file, 'checkStoppedAfterStallFix'), extractFunction(VAFT[0], 'checkStoppedAfterStallFix'));
+            if (!/testing/.test(file)) {
+                const dt = extractFunction(file, 'doTwitchPlayerTask');
+                assert.ok(dt.startsWith('    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload, stoppedPlayer) {'));
+                assert.ok(/if \(wasPaused\) \{[\s\S]*?if \(playerBufferState\.userPauseIntent\) \{[\s\S]*?return;\n {12}\}\n[\s\S]*?if \(!stoppedPlayer\) \{/.test(dt),
+                    'only the stopped-player reload goes ahead on a paused player, after the viewer-pause check');
+                assert.strictEqual((src.match(/doTwitchPlayerTask\([^)]*, true, true\)/g) || []).length, 1, 'only checkStoppedAfterStallFix passes stoppedPlayer');
+            }
         });
     }
 }
