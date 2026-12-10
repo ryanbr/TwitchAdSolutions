@@ -5716,10 +5716,18 @@ function recoveryDiagnostics() {
             const a = fn.indexOf("const breakSummary = ");
             const b = fn.indexOf(";\n", a);
             const run = (si) => new Function('streamInfo', fn.slice(a, b + 1) + '\nreturn breakSummary;')(si);
-            assert.strictEqual(run({ LastCommittedBackupPlayerType: 'embed', LoggedBackupAdsByType: new Set(['site', 'popout', 'mobile_web']), BreakTokenFetches: 4 }),
+            const notes = (...n) => new Set(n);
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: 'embed', LoggedBackupAdsByType: new Set(['site', 'popout', 'mobile_web']), BreakTokenFetches: 4, MainHeldForAdsAt: 0, BreakCommitNotes: notes() }),
                 '; served from embed, 3 backup type(s) had ads, 4 fresh token(s)');
-            assert.strictEqual(run({ LastCommittedBackupPlayerType: null, LoggedBackupAdsByType: null, BreakTokenFetches: 0 }),
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: null, LoggedBackupAdsByType: null, BreakTokenFetches: 0, MainHeldForAdsAt: 0, BreakCommitNotes: notes() }),
                 '; no backup committed, 0 backup type(s) had ads, 0 fresh token(s)');
+            // Main held at the end (68.5.134): the 2026-12-09 aspen breaks read 'served from site' with the ad blanked on main.
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: 'site', LoggedBackupAdsByType: new Set(['site']), BreakTokenFetches: 9, MainHeldForAdsAt: 123, BreakCommitNotes: notes('mainheld') }),
+                '; ended on main with its ad blanked (no backup in step with it; site served before that), 1 backup type(s) had ads, 9 fresh token(s)');
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: null, LoggedBackupAdsByType: null, BreakTokenFetches: 0, MainHeldForAdsAt: 123, BreakCommitNotes: notes('mainheld') }),
+                '; ended on main with its ad blanked (no backup in step with it), 0 backup type(s) had ads, 0 fresh token(s)');
+            assert.strictEqual(run({ LastCommittedBackupPlayerType: 'site', LoggedBackupAdsByType: null, BreakTokenFetches: 2, MainHeldForAdsAt: 0, BreakCommitNotes: notes('mainheld') }),
+                '; served from site (main held for part of it), 0 backup type(s) had ads, 2 fresh token(s)');
             const fin = fn.indexOf("+ tailNote + breakSummary");
             assert.ok(a > 0 && fin > a, 'summary built before the Finished line uses it');
             assert.ok(fn.indexOf('streamInfo.LoggedBackupAdsByType.clear();', fin) > fin, 'and before the teardown clears the ad-laden set');
@@ -6594,14 +6602,23 @@ function earlyReleaseExperiments() {
             const indent = lines[start].match(/^\s*/)[0];
             const end = lines.findIndex((l, i) => i > start && l === indent + '} else {');
             const posted = [], logged = [];
-            new Function('streamInfo', 'postMessage', 'console', 'skipReloadAfterRelease', lines.slice(start + 1, end).join('\n'))(
-                si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) }, skip);
+            new Function('streamInfo', 'postMessage', 'console', 'skipReloadAfterRelease', 'endedOnMain', lines.slice(start + 1, end).join('\n'))(
+                si, (m) => posted.push(m), { log: (m) => logged.push(String(m)) }, skip, !!si.endedOnMain);
             return { posted, logged };
         };
         check(file + ': a no-strip break from a committed backup skips its reload, tells the main thread, and says so', () => {
             const r = noStrip({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: 'autoplay', AdSegmentsSeenThisBreak: true }, true);
             assert.deepStrictEqual(r.posted, [{ key: 'EarlyReleaseReloadSkipped', backup: 'autoplay' }]);
             assert.ok(r.logged.some((l) => l.includes('reload skipped (EarlyReleaseSkipReload)')) && !r.logged.some((l) => l.includes('reload follows')), r.logged.join('\n'));
+        });
+        check(file + ': a break that ended on main tells the main thread so, not the backup served before', () => {
+            const r = noStrip({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: 'site', AdSegmentsSeenThisBreak: true, endedOnMain: true }, true);
+            assert.deepStrictEqual(r.posted, [{ key: 'EarlyReleaseReloadSkipped', backup: 'main' }]);
+            const fn = extractFunction(file, 'processM3U8');
+            const cap = fn.indexOf('const endedOnMain = streamInfo.MainHeldForAdsAt > 0;');
+            assert.ok(cap > 0 && cap < fn.lastIndexOf('streamInfo.MainHeldForAdsAt = 0;'), 'captured before the teardown zeroes it');
+            assert.strictEqual(fn.split("backup: endedOnMain ? 'main' : (streamInfo.LastCommittedBackupPlayerType || null)").length - 1, 2, 'both skip sites');
+            assert.ok(read(file).includes("const fromBackup = e.data.backup === 'main' ? ' (break ended on main, its ad blanked)' : "));
         });
         check(file + ': without the skip the committed backup still gets its hard reload', () => {
             const r = noStrip({ IsUsingModifiedM3U8: false, LastCommittedBackupPlayerType: 'autoplay', AdSegmentsSeenThisBreak: true }, false);
@@ -7556,7 +7573,9 @@ async function heldSessionRecheck() {
             const from = src.indexOf('            const heldRecheck = streamInfo.HeldSessionRecheck;');
             const to = src.indexOf('            if (!backupM3u8 && fallbackM3u8) {', from);
             if (from === -1 || to === -1) { throw new Error('recheck block not found'); }
-            block = src.slice(from, to);
+            // The served line and selectedType follow the numbering check (68.5.134): `refuse` stands in for it.
+            block = src.slice(from, to) + '\nif (state.refuse) { backupM3u8 = null; backupPlayerType = null; }\n'
+                + braceBlock(src, 'if (heldServedType && backupM3u8 && backupPlayerType === heldServedType && !heldRecheck.selectedAt) {');
             record = braceBlock(src, "if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {");
             helpers = new Function(['getDeclaredAdWindow', 'getLiveMarkerAdOver', 'getPlaylistEdgeMs'].map((n) => extractFunction(file, n)).join('\n')
                 + '\nreturn { getDeclaredAdWindow, getLiveMarkerAdOver, getPlaylistEdgeMs };')();
@@ -7576,7 +7595,7 @@ async function heldSessionRecheck() {
                 + ' backupCommitReason = "", backupCommitFresh = true; const backupVariantByType = {};\n'
                 + block + '\nreturn { backupM3u8, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh, backupVariantByType }; })();');
             const result = await fn(si, o.holding, o.isEnhanced, null,
-                { backupM3u8: o.backupM3u8, hasAds: o.hasAds, type: si.LastCommittedBackupPlayerType },
+                { backupM3u8: o.backupM3u8, hasAds: o.hasAds, type: si.LastCommittedBackupPlayerType, refuse: !!o.refuse },
                 { log: (m) => logged.push(m) },
                 async (_f, url) => { fetched.push(url); const a = answers[url]; return typeof a === 'number' ? { status: a } : { status: 200, text: async () => a }; },
                 (t) => t, (t) => t.includes('twitch-stitched-ad'), () => 'variant', helpers.getLiveMarkerAdOver, helpers.getPlaylistEdgeMs, o.early, true);
@@ -7690,6 +7709,33 @@ async function heldSessionRecheck() {
                 none.push((await run(base(['embed', 'site']), { 'https://v/site': AD(2) }, opts)).fetched.length);
             }
             return { gone, many, p1, p2, none };
+        });
+        const mainHeld = await scenario(async () => {
+            // Main held (no hold of its own, nothing committed this poll): every session is rechecked, the last committed one too.
+            const si = base(['embed', 'site'], { AllBackupsAdLadenAt: 0, MainHeldForAdsAt: Date.now() - 5000 });
+            const opts = { holding: false, backupM3u8: null, hasAds: false };
+            const r1 = await run(si, { 'https://v/embed': AD(0, false), 'https://v/site': AD(2) }, opts);
+            const r2 = await run(si, { 'https://v/embed': AD(0, false), 'https://v/site': AD(3) }, opts);
+            const off = await run(base(['embed', 'site'], { AllBackupsAdLadenAt: 0 }), { 'https://v/site': AD(2) }, opts);
+            const refused = base(['embed', 'site'], { AllBackupsAdLadenAt: 0, MainHeldForAdsAt: Date.now() - 5000 });
+            await run(refused, { 'https://v/site': AD(2) }, opts);
+            const rr = await run(refused, { 'https://v/site': AD(3) }, Object.assign({ refuse: true }, opts));
+            return { si, r1, r2, off, refused, rr };
+        });
+        check(file + ': with main held, held sessions are rechecked (the last committed type too) and one whose ad is over is served', () => {
+            const { si, r1, r2, off } = ok(mainHeld);
+            assert.deepStrictEqual(r1.fetched.sort(), ['https://v/embed', 'https://v/site']);
+            assert.strictEqual(r2.result.backupPlayerType, 'site');
+            assert.strictEqual(si.HeldSessionRecheck.selectedType, 'site');
+            assert.strictEqual(r2.logged.filter((m) => m.includes('Held session (site) ad over on two rechecks')).length, 1);
+            assert.strictEqual(off.fetched.length, 0, 'rechecked with neither hold set (should not be)');
+        });
+        check(file + ': a rechecked session the numbering check refuses is not logged as served', () => {
+            const { refused, rr } = ok(mainHeld);
+            assert.strictEqual(rr.result.backupPlayerType, null);
+            assert.strictEqual(refused.HeldSessionRecheck.selectedType, '');
+            assert.ok(!rr.logged.some((m) => m.includes('serving it')), rr.logged.join(' | '));
+            assert.ok(!refused.HeldSessionRecheck.sessions.has('site'), 'dropped, as on any selection');
         });
         check(file + ': a session whose fetch fails (an expired token) is dropped', () => assert.ok(!ok(misc).gone.HeldSessionRecheck.sessions.has('site')));
         check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(ok(misc).many.fetched.length, 4));

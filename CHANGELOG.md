@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.134 / vaft-testing 715.0.95 — a replacement stream whose ad ends first can end a blanked ad sooner.** When the only replacement stream on offer is numbered apart from yours, vaft keeps your stream with its ad blanked (68.5.123). It then stopped checking the replacement streams it had already found with ads, even ones numbered in step with yours whose ad ended sooner: on 2026-12-09 (aspen) several ended their ad 8-14s before yours did. vaft now keeps checking those while your stream is held, without opening new streams, and switches to one once its ad is over and yours still has at least 6s to go. The end-of-break line now says `ended on main with its ad blanked` for such a break, instead of naming the replacement stream it had used before, and so does the skipped-reload check.
+
 ### Added
 - **vaft 68.5.133 / vaft-testing 715.0.94 — the pause log says who paused the video.** Switching tabs can pause the stream, and the log could not say by whom. The `Video paused, not by vaft` line now ends with either `pause() called from <script file> …`, naming the page script (Twitch's player, another Twitch script, or an extension) that paused it, or `no pause() call from page script (the browser paused it)`. Log only; pausing works exactly as before.
 
