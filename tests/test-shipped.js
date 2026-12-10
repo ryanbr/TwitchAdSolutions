@@ -7575,6 +7575,7 @@ async function heldSessionRecheck() {
             if (from === -1 || to === -1) { throw new Error('recheck block not found'); }
             // The served line and selectedType follow the numbering check (68.5.134): `refuse` stands in for it.
             block = src.slice(from, to) + '\nif (state.refuse) { backupM3u8 = null; backupPlayerType = null; }\n'
+                + src.slice(src.indexOf('            if (heldServedType && backupM3u8 && backupPlayerType === heldServedType) {'), src.indexOf('            if (heldServedType && backupM3u8 && backupPlayerType === heldServedType && !heldRecheck.selectedAt) {'))
                 + braceBlock(src, 'if (heldServedType && backupM3u8 && backupPlayerType === heldServedType && !heldRecheck.selectedAt) {');
             record = braceBlock(src, "if (backupHasAds && !isEnhanced && realPlayerType !== 'autoplay') {");
             helpers = new Function(['getDeclaredAdWindow', 'getLiveMarkerAdOver', 'getPlaylistEdgeMs'].map((n) => extractFunction(file, n)).join('\n')
@@ -7718,6 +7719,7 @@ async function heldSessionRecheck() {
             const r2 = await run(si, { 'https://v/embed': AD(0, false), 'https://v/site': AD(3) }, opts);
             const off = await run(base(['embed', 'site'], { AllBackupsAdLadenAt: 0 }), { 'https://v/site': AD(2) }, opts);
             const refused = base(['embed', 'site'], { AllBackupsAdLadenAt: 0, MainHeldForAdsAt: Date.now() - 5000 });
+            refused.BackupEncodingsM3U8Cache.site = '#EXTM3U an earlier site session';
             await run(refused, { 'https://v/site': AD(2) }, opts);
             const rr = await run(refused, { 'https://v/site': AD(3) }, Object.assign({ refuse: true }, opts));
             return { si, r1, r2, off, refused, rr };
@@ -7736,6 +7738,8 @@ async function heldSessionRecheck() {
             assert.strictEqual(refused.HeldSessionRecheck.selectedType, '');
             assert.ok(!rr.logged.some((m) => m.includes('serving it')), rr.logged.join(' | '));
             assert.ok(!refused.HeldSessionRecheck.sessions.has('site'), 'dropped, as on any selection');
+            // Cached, its ad now over, it would be the next search's first clean answer, refused again, ending that search.
+            assert.strictEqual(refused.BackupEncodingsM3U8Cache.site, null, 'left in the backup cache');
         });
         check(file + ': a session whose fetch fails (an expired token) is dropped', () => assert.ok(!ok(misc).gone.HeldSessionRecheck.sessions.has('site')));
         check(file + ': at most 4 sessions are fetched on a poll', () => assert.strictEqual(ok(misc).many.fetched.length, 4));

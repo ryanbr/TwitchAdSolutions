@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.135 / vaft-testing 715.0.96 — a refused replacement stream no longer blocks the next search.** When 68.5.134's recheck picked a replacement stream that vaft's numbering check then refused, vaft still remembered that stream for the next search. With its ad over by then, that search would have taken it first, had it refused again, and stopped without trying any other stream. vaft now remembers a rechecked stream only once it is actually served.
+
 ### Changed
 - **vaft 68.5.134 / vaft-testing 715.0.95 — a replacement stream whose ad ends first can end a blanked ad sooner.** When the only replacement stream on offer is numbered apart from yours, vaft keeps your stream with its ad blanked (68.5.123). It then stopped checking the replacement streams it had already found with ads, even ones numbered in step with yours whose ad ended sooner: on 2026-12-09 (aspen) several ended their ad 8-14s before yours did. vaft now keeps checking those while your stream is held, without opening new streams, and switches to one once its ad is over and yours still has at least 6s to go. The end-of-break line now says `ended on main with its ad blanked` for such a break, instead of naming the replacement stream it had used before, and so does the skipped-reload check.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.95
+// @version      715.0.96
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 810;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 811;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3066,7 +3066,7 @@
             // select it. At most 4 are fetched, in parallel with a 3s timeout, so a held poll waits on the
             // slowest of them only. A failed fetch (an expired token) drops that session.
             const heldRecheck = streamInfo.HeldSessionRecheck;
-            let heldServedType = '';
+            let heldServedType = '', heldServedMaster = '';
             // Also while main is held (68.5.134 / 715.0.95): that hold is set by one backup's numbering, and the other
             // sessions found ad-laden may share main's numbering and end their ad sooner (2026-12-09, aspen: autoplay
             // numbered from 183 held main, while full-quality sessions numbered in line with it ended 8.5-14.5s first).
@@ -3114,7 +3114,6 @@
                     heldSelected = look;
                 }
                 if (heldSelected) {
-                    streamInfo.BackupEncodingsM3U8Cache[heldSelected.type] = heldSelected.session.encodingsM3u8;// the held polls that follow fetch it on this session
                     backupVariantByType[heldSelected.type] = describeVariant(heldSelected.session.encodingsM3u8, heldSelected.session.url);
                     heldRecheck.sessions.delete(heldSelected.type);
                     backupPlayerType = heldSelected.type;
@@ -3125,7 +3124,8 @@
                     // A clean session ends the hold, as a clean full search does. Kept, the hold would run out and its
                     // full search would try this type last, after up to 8 fresh tokens that can each open a new ad.
                     streamInfo.AllBackupsAdLadenAt = 0;
-                    heldServedType = heldSelected.type;// logged after the numbering check, only if it is still served then
+                    heldServedType = heldSelected.type;// cached and logged after the numbering check, only if it is still served then
+                    heldServedMaster = heldSelected.session.encodingsM3u8;
                 }
             }
             if (!backupM3u8 && fallbackM3u8) {
@@ -3200,6 +3200,13 @@
                 }
             }
             if (backupM3u8) { streamInfo.MainHeldForAdsAt = 0; }
+            if (heldServedType && backupM3u8 && backupPlayerType === heldServedType) {
+                streamInfo.BackupEncodingsM3U8Cache[heldServedType] = heldServedMaster;// the polls that follow fetch it on this session
+            } else if (heldServedType) {
+                // Refused by the numbering check: its ad is over now, so left in the cache it would be the next search's
+                // first clean answer, refused again, and that search would stop there without trying the other types.
+                streamInfo.BackupEncodingsM3U8Cache[heldServedType] = null;
+            }
             if (heldServedType && backupM3u8 && backupPlayerType === heldServedType && !heldRecheck.selectedAt) {
                 heldRecheck.selectedAt = Date.now();
                 heldRecheck.selectedType = heldServedType;
