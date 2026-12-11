@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.136 / vaft-testing 715.0.97 — fewer new streams opened while every replacement has an ad, and a log that says when the picture will be black** (#339). When every replacement stream vaft tries has its own ad, vaft keeps one and rechecks the others for 10s before searching again. On a pre-roll that search only opens new streams, each with a new ad that ends later: on 2026-12-10 it spent 7 more of them and found nothing, and a stream already found was served 3.3s later. vaft now keeps rechecking past 10s when one of the streams it already has is due to finish its ad within 10s and well before yours (`Hold kept past 10s: …`). The `Autoplay backup committed` line no longer always says 360p (with signed-out requests autoplay can be 1080p), no longer counts autoplay among the full-quality streams it gave up on, and, when the fallback has its own ad, says that ad is blanked, so the picture stays black, and for about how long. Nothing here shortens the black screen when every stream has an ad: that needs a stream without one.
+
 ### Fixed
 - **vaft 68.5.135 / vaft-testing 715.0.96 — a refused replacement stream no longer blocks the next search.** When 68.5.134's recheck picked a replacement stream that vaft's numbering check then refused, vaft still remembered that stream for the next search. With its ad over by then, that search would have taken it first, had it refused again, and stopped without trying any other stream. vaft now remembers a rechecked stream only once it is actually served.
 

@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 221;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 222;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2637,8 +2637,27 @@ twitch-videoad.js text/javascript
             // clean session became possible between 61s and 83s is not known; a 10s hold looks twice as
             // often, at about twice the tokens while held (23 in that break).
             const lastResortHoldMs = 10000;
+            // The hold is kept past lastResortHoldMs while a recorded session's ad ends within the next 10s and at least
+            // 6s before main's, which is when the recheck below would serve it (68.5.136 / 715.0.97). A full search then
+            // only opens fresh sessions, each with a new ad that ends later: 2026-12-10, a pre-roll, the search at the
+            // hold's end spent 7 more tokens and found nothing; the recorded site-IOS session was served 3.3s after it.
+            // Bounded: once that ad is 10s over and the session still not served, the hold runs out as before.
+            let heldSessionDue = null;
+            if (streamInfo.AllBackupsAdLadenAt > 0 && (Date.now() - streamInfo.AllBackupsAdLadenAt) >= lastResortHoldMs && streamInfo.HeldSessionRecheck) {
+                const dueMainAdEnd = Math.max(streamInfo.AdPodEndAt || 0, streamInfo.AdDeclaredEndAt || 0);
+                const dueMainEdge = getPlaylistEdgeMs(textStr);
+                if (dueMainAdEnd > 0 && dueMainEdge > 0) {
+                    for (const [dueType, dueSession] of streamInfo.HeldSessionRecheck.sessions) {
+                        if (dueType === streamInfo.LastCommittedBackupPlayerType || !(dueSession.adEnd > 0) || dueMainAdEnd - dueSession.adEnd < 6000) { continue; }
+                        const dueInMs = dueSession.adEnd - dueMainEdge;
+                        if (dueInMs < 10000 && dueInMs > -10000 && (!heldSessionDue || dueInMs < heldSessionDue.dueInMs)) {
+                            heldSessionDue = { type: dueType, dueInMs: dueInMs };
+                        }
+                    }
+                }
+            }
             const holdingLastResort = streamInfo.AllBackupsAdLadenAt > 0
-                && (Date.now() - streamInfo.AllBackupsAdLadenAt) < lastResortHoldMs
+                && ((Date.now() - streamInfo.AllBackupsAdLadenAt) < lastResortHoldMs || !!heldSessionDue)
                 && !!streamInfo.LastCommittedBackupPlayerType
                 && !!streamInfo.BackupEncodingsM3U8Cache[streamInfo.LastCommittedBackupPlayerType];
             // On a held poll the reorders below are discarded, so they are skipped: their log
@@ -2722,6 +2741,12 @@ twitch-videoad.js text/javascript
                 }
             }
             if (holdingLastResort) {
+                if (heldSessionDue && !streamInfo.BreakCommitNotes.has('holdextended')) {
+                    streamInfo.BreakCommitNotes.add('holdextended');
+                    console.log('[AD DEBUG] Hold kept past 10s: the recorded ' + heldSessionDue.type + ' session\'s ad '
+                        + (heldSessionDue.dueInMs > 0 ? 'ends in about ' + (heldSessionDue.dueInMs / 1000).toFixed(1) + 's' : 'has just ended')
+                        + ', before the main stream\'s, so it is rechecked instead of a search with new tokens');
+                }
                 playerTypesToTry.length = 0;
                 playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
             } else if (streamInfo.AllBackupsAdLadenAt > 0 && streamInfo.LastCommittedBackupPlayerType) {
@@ -3105,7 +3130,9 @@ twitch-videoad.js text/javascript
                 }
             }
             if (backupM3u8 && streamInfo.IsShowingAd) {
-                if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
+                // Also when the hold is only kept for a held session (heldSessionDue): a clean held backup ends it, so the next
+                // poll searches in full as it would have at 10s, and can move off the low-quality fallback.
+                if ((!holdingLastResort || heldSessionDue) && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {
                     streamInfo.AllBackupsAdLadenAt = 0;
                 }
                 if (!streamInfo.BreakCommitNotes.has('switchin')) {// the first move off main this break: where the player lands
@@ -3140,17 +3167,30 @@ twitch-videoad.js text/javascript
                     const backupVariant = backupVariantByType[backupPlayerType] || '';
                     const variantNote = backupVariant ? ', variant ' + backupVariant + (currentResolution && currentResolution.Resolution && backupVariant.split(' ')[0] !== currentResolution.Resolution ? ' (playing ' + currentResolution.Resolution + ')' : '') : '';
                     console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${BackupTokensSignedOut ? ', signed-out token' : ''}${variantNote}`);
+                    // Autoplay is not always 360p: with signed-out tokens it can offer the full ladder (1080p60 on 2026-12-10).
+                    const autoplayHeight = (backupVariant.match(/^\d+x(\d+)/) || [])[1];// no number when the variant is unknown
+                    const autoplayTier = autoplayHeight ? autoplayHeight + 'p' : 'low-quality';
                     if (streamInfo.EscapeHatchFired) {
-                        const qualityTier = backupPlayerType === 'autoplay' ? '360p' : 'Source';
+                        const qualityTier = backupPlayerType === 'autoplay' ? autoplayTier : 'Source';
                         console.log('[AD DEBUG] Post-escape backup: ' + backupPlayerType + ' (' + qualityTier + ') — recovered from sticky-path freeze');
                     } else if (backupPlayerType === 'autoplay' && PreferLowQualityBackup) {
                         const sourceTried = streamInfo.LoggedBackupAdsByType?.size || 0;
+                        // An ad-laden last resort is blanked, so the picture is black until an ad ends: say so, and how long
+                        // its own ad has left by its playlist (a reporter read "360p fallback" as a promise of a picture).
+                        let autoplayAdNote = '';
+                        if (backupCommitHasAds) {
+                            const apAdWindow = getDeclaredAdWindow(backupM3u8);
+                            const apAdLeftMs = Math.max(apAdWindow.podEndMs, apAdWindow.endMs) - getPlaylistEdgeMs(backupM3u8);
+                            autoplayAdNote = '; it has its own ad too, blanked (a black picture)' + (apAdLeftMs > 0 && apAdLeftMs < 600000 ? ' for about ' + (apAdLeftMs / 1000).toFixed(0) + 's more by its playlist' : '')
+                                + ', unless another session or the main stream comes clean first';
+                        }
                         if (sourceTried === 0) {
-                            console.log('[AD DEBUG] Autoplay backup committed — 360p pinned from prior break (PreferLowQualityBackup)');
+                            console.log('[AD DEBUG] Autoplay backup committed — ' + autoplayTier + ' pinned from prior break (PreferLowQualityBackup)' + autoplayAdNote);
                             // Fast-autoplay won without testing Source-tier — increment re-probe counter
                             streamInfo.FastAutoplayConsecutive = (streamInfo.FastAutoplayConsecutive || 0) + 1;
                         } else {
-                            console.log('[AD DEBUG] Autoplay backup committed — 360p fallback after ' + sourceTried + ' Source type(s) ad-laden (PreferLowQualityBackup)');
+                            const fullTried = sourceTried - (streamInfo.LoggedBackupAdsByType.has('autoplay') ? 1 : 0);// the set includes autoplay itself when it had ads
+                            console.log('[AD DEBUG] Autoplay backup committed — ' + autoplayTier + ' fallback after ' + fullTried + ' full-quality type(s) ad-laden (PreferLowQualityBackup)' + autoplayAdNote);
                         }
                         // FastAutoplayFirstTry signal: only flag SSAI-uniform when 4 Source types
                         // were probed and all contaminated. Pinned-from-prior-break (sourceTried==0)

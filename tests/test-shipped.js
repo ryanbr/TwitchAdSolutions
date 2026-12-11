@@ -6084,9 +6084,11 @@ function lastResortHold() {
             const elseAt = src.indexOf('} else if (streamInfo.AllBackupsAdLadenAt > 0', applyAt);
             return src.slice(from, declEnd) + '\n' + src.slice(applyAt, elseAt) + '} else ' + braceBlock(src.slice(elseAt), 'if (streamInfo.AllBackupsAdLadenAt > 0');
         };
-        const runHold = (si) => {
+        const edgeFn = new Function(extractFunction(file, 'getPlaylistEdgeMs') + '\nreturn getPlaylistEdgeMs;')();
+        const runHold = (si, textStr, logs) => {
             const list = ['embed', 'site', 'popout', 'mobile_web', 'autoplay'];
-            const held = new Function('streamInfo', 'playerTypesToTry', holdBlock() + '\nreturn holdingLastResort;')(si, list);
+            const held = new Function('streamInfo', 'playerTypesToTry', 'textStr', 'getPlaylistEdgeMs', 'console', holdBlock() + '\nreturn holdingLastResort;')(
+                si, list, textStr || '', edgeFn, { log: (m) => (logs || []).push(String(m)) });
             return { held, list };
         };
         const base = () => ({ AllBackupsAdLadenAt: Date.now() - 5000, LastCommittedBackupPlayerType: 'autoplay', BackupEncodingsM3U8Cache: { autoplay: '#EXTM3U' } });
@@ -6106,6 +6108,74 @@ function lastResortHold() {
                 assert.strictEqual(r.held, false);
                 assert.strictEqual(r.list.length, 5);
             }
+        });
+        // 68.5.136 / 715.0.97: past 10s the hold is kept while a recorded session's ad ends within 10s and 6s before main's.
+        const E0 = Date.parse('2026-12-10T00:00:30.000Z');// main's newest segment
+        const mainAt = (edge) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PROGRAM-DATE-TIME:' + new Date(edge).toISOString() + '\n#EXTINF:2.000,live\nhttps://x/a.ts\n';
+        const dueBase = (adEnd, extra) => Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 11000, AdPodEndAt: E0 + 16000, AdDeclaredEndAt: E0 + 16241,
+            BreakCommitNotes: new Set(), HeldSessionRecheck: { sessions: new Map([['site-IOS', { adEnd: adEnd }]]) } }, extra || {});
+        check(file + ': past 10s the hold is kept while a recorded session\'s ad ends soon and well before main\'s, logged once', () => {
+            const logs = [];
+            const si = dueBase(E0 + 7000);
+            const r = runHold(si, mainAt(E0), logs);
+            assert.strictEqual(r.held, true);
+            assert.deepStrictEqual(r.list, ['autoplay']);
+            runHold(si, mainAt(E0 + 2000), logs);
+            assert.strictEqual(logs.length, 1, logs.join(' | '));
+            assert.ok(/Hold kept past 10s: the recorded site-IOS session's ad ends in about 7\.0s, before the main stream's/.test(logs[0]), logs[0]);
+            const ended = [];
+            assert.strictEqual(runHold(dueBase(E0 - 3000), mainAt(E0), ended).held, true, 'just ended, not yet served');
+            assert.ok(/has just ended/.test(ended[0]), ended.join(' | '));
+        });
+        check(file + ': the hold is not kept for a session ending late, near main\'s end, long over, or the held type itself', () => {
+            const cases = [
+                ['ends in 11s', dueBase(E0 + 11000, { AdPodEndAt: E0 + 30000, AdDeclaredEndAt: E0 + 30000 })],
+                ['ends 5s before main', dueBase(E0 + 9000, { AdPodEndAt: E0 + 14000, AdDeclaredEndAt: E0 + 13500 })],
+                ['ended 11s ago', dueBase(E0 - 11000)],
+                ['no declared end', dueBase(0)],
+                ['main end unknown', dueBase(E0 + 7000, { AdPodEndAt: 0, AdDeclaredEndAt: 0 })],
+                ['the held type', Object.assign(dueBase(E0 + 7000), { LastCommittedBackupPlayerType: 'site-IOS', BackupEncodingsM3U8Cache: { 'site-IOS': '#EXTM3U' } })],
+                ['no cached token', dueBase(E0 + 7000, { BackupEncodingsM3U8Cache: {} })],
+            ];
+            for (const [name, si] of cases) {
+                const logs = [];
+                const r = runHold(si, mainAt(E0), logs);
+                assert.strictEqual(r.held, false, name);
+                assert.deepStrictEqual(logs, [], name);
+            }
+            assert.strictEqual(runHold(dueBase(E0 + 7000), '#EXTM3U\n').held, false, 'undated main');
+        });
+        check(file + ': within 10s the hold holds as before, without a recheck', () => {
+            const si = Object.assign(dueBase(E0 + 30000), { AllBackupsAdLadenAt: Date.now() - 5000 });
+            const logs = [];
+            assert.strictEqual(runHold(si, mainAt(E0), logs).held, true);
+            assert.deepStrictEqual(logs, []);
+        });
+        check(file + ': the autoplay commit line names its real quality, counts full-quality types only, and says its own ad is blanked', () => {
+            const src = fnSrc(file);
+            const a = src.indexOf('const autoplayHeight');
+            const b = src.indexOf("} else if (FastAutoplayFirstTry && backupPlayerType !== 'autoplay') {", a);
+            assert.ok(a > 0 && b > a, 'autoplay commit block not found');
+            const block = src.slice(a, b) + '}';
+            const gdaw = new Function(extractFunction(file, 'getDeclaredAdWindow') + '\nreturn getDeclaredAdWindow;')();
+            const run = (variant, ads, m3u8, types) => {
+                const logs = [];
+                const si = { EscapeHatchFired: false, LoggedBackupAdsByType: new Set(types), FastAutoplayConsecutive: 0 };
+                new Function('backupVariant', 'streamInfo', 'backupPlayerType', 'PreferLowQualityBackup', 'FastAutoplayFirstTry', 'backupCommitHasAds', 'backupM3u8',
+                    'getDeclaredAdWindow', 'getPlaylistEdgeMs', 'console', block)(variant, si, 'autoplay', true, true, ads, m3u8, gdaw, edgeFn, { log: (m) => logs.push(String(m)) });
+                return logs.join(' | ');
+            };
+            const eight = ['site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed', 'autoplay'];
+            const adText = '#EXTM3U\n#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-12-10T00:00:00.000Z",DURATION=20.0,X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="20"\n'
+                + '#EXT-X-PROGRAM-DATE-TIME:2026-12-10T00:00:04.000Z\n#EXTINF:2.000,DCM|1\nhttps://x/a.ts\n';
+            const line = run('1920x1080 60fps avc1.64002A', true, adText, eight);
+            assert.ok(/Autoplay backup committed — 1080p fallback after 7 full-quality type\(s\) ad-laden \(PreferLowQualityBackup\); it has its own ad too, blanked \(a black picture\) for about 16s more by its playlist/.test(line), line);
+            const clean = run('640x360 30fps avc1.4D401F', false, '#EXTM3U\n', ['site', 'embed']);
+            assert.ok(/— 360p fallback after 2 full-quality type\(s\) ad-laden \(PreferLowQualityBackup\)$/.test(clean), clean);
+            assert.ok(/— low-quality fallback after/.test(run('', false, '#EXTM3U\n', ['site'])), 'no variant: no number claimed');
+            assert.ok(/— low-quality fallback after/.test(run('? avc1.4D401F', false, '#EXTM3U\n', ['site'])), 'no RESOLUTION: no number claimed');
+            assert.ok(/blanked \(a black picture\), unless/.test(run('', true, '#EXTM3U\n', ['site', 'autoplay'])), 'no declared ad: no time left');
+            assert.ok(/— 1080p pinned from prior break \(PreferLowQualityBackup\); it has its own ad too/.test(run('1920x1080 60fps avc1.64002A', true, adText, [])));
         });
         check(file + ': when the hold runs out, the held backup is tried last, so it stays the last resort', () => {
             const expired = Object.assign(base(), { AllBackupsAdLadenAt: Date.now() - 21000, LastCommittedBackupPlayerType: 'embed' });
@@ -6159,15 +6229,18 @@ function lastResortHold() {
             assert.deepStrictEqual(r.logs, []);
         });
         check(file + ': a full search committing a clean backup ends the hold; a held one does not', () => {
-            const block = braceBlock(fnSrc(file), 'if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {');
-            const run = (holding, ads) => {
+            const block = braceBlock(fnSrc(file), 'if ((!holdingLastResort || heldSessionDue) && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {');
+            const run = (holding, ads, due) => {
                 const si = { AllBackupsAdLadenAt: 123 };
-                new Function('streamInfo', 'holdingLastResort', 'backupCommitHasAds', block)(si, holding, ads);
+                new Function('streamInfo', 'holdingLastResort', 'backupCommitHasAds', 'heldSessionDue', block)(si, holding, ads, due || null);
                 return si.AllBackupsAdLadenAt;
             };
             assert.strictEqual(run(false, false), 0);
             assert.strictEqual(run(true, false), 123);
             assert.strictEqual(run(false, true), 123);
+            // 68.5.136: a hold kept past 10s only for a held session ends when the held backup comes clean
+            assert.strictEqual(run(true, false, { type: 'site-IOS', dueInMs: 5000 }), 0);
+            assert.strictEqual(run(true, true, { type: 'site-IOS', dueInMs: 5000 }), 123);
         });
         check(file + ': a held poll logs no search order, a full search still does', () => {
             const src = fnSrc(file);
@@ -7790,7 +7863,7 @@ async function heldSessionRecheck() {
         });
         check(file + ': pinning and ending the hold read the commit\'s verdict, not the raw playlist', () => {
             const src = extractFunction(file, 'processM3U8');
-            assert.ok(src.includes('if (!holdingLastResort && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {'));
+            assert.ok(src.includes('if ((!holdingLastResort || heldSessionDue) && streamInfo.AllBackupsAdLadenAt > 0 && !backupCommitHasAds) {'));
             assert.ok(src.includes('if (!backupCommitHasAds) {\n                            streamInfo.PinnedBackupPlayerType = backupPlayerType;'));
         });
         check(file + ': a session the recheck served stays first in the next search, whatever else reorders', () => {
