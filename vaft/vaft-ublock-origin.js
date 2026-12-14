@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 222;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 223;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -220,6 +220,8 @@ twitch-videoad.js text/javascript
             BreakTokenFetches: 0,// fresh backup access tokens fetched this break, each a new viewer session (the end-of-break summary)
             BreakCommitNotes: new Set(),// commit-reason and clean-again lines already logged this break (noteBackupCommit)
             LastServedBackupM3u8: null,// the backup playlist last served this break, for the release-switch line
+            SignedOutRefusedTypes: new Set(),// backup types refused a signed-out token since the last signed-out success (noteSignedOutBackupFailure)
+            SignedInBackupFallback: false,// signed-out backup tokens were refused on this stream, so its backup tokens go out signed in
             LoggedEarlyReloadAfterReload: false,// the early reload skipped right after the codec-swap reload, logged once per break
             EarlyReloadSentAt: 0,// when an early reload was last sent, so its own LastPlayerReload stamp does not hold the next one
             LoggedBackupAdsByType: null,
@@ -474,6 +476,7 @@ twitch-videoad.js text/javascript
                     ${noteBackupCommit.toString()}
                     ${describeReleaseJump.toString()}
                     ${describeBackupSwitch.toString()}
+                    ${noteSignedOutBackupFailure.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
@@ -2004,6 +2007,20 @@ twitch-videoad.js text/javascript
     // program time (PROGRAM-DATE-TIME), MEDIA-SEQUENCE, and Twitch's stream time (TWITCH-ELAPSED-SECS).
     // After a 360p-backup break the player has been seen frozen in a ~26s buffer hole right after this
     // switch. Returns text, or '' when either playlist has no segments. Worker-serialized.
+    // Signed-out backup tokens (BackupTokensSignedOut) are refused on some channels: an age-restricted one needs a login.
+    // Every backup then fails and the ad is blanked for the whole break. Once 3 different types are refused (no token, or
+    // usher answering 4xx) with no signed-out success between (any backup playlist list fetched clears them), the stream's
+    // backup tokens go out signed in, as before 68.5.126 (68.5.137 / 715.0.98; idea: Helli24/TwitchAdSolutions 68.20.0,
+    // xBandaku #90). Types, not refusals: one flaky type refused on every pass must not switch a channel that works.
+    // Returns true when this refusal made the switch. Worker-serialized.
+    function noteSignedOutBackupFailure(streamInfo, playerType, reason) {
+        streamInfo.SignedOutRefusedTypes.add(playerType);
+        if (streamInfo.SignedInBackupFallback || streamInfo.SignedOutRefusedTypes.size < 3) { return false; }
+        streamInfo.SignedInBackupFallback = true;
+        streamInfo.FailedBackupPlayerTypes.clear();// the types refused signed out are retried signed in at once
+        console.log('[AD DEBUG] Signed-out backup tokens refused for ' + streamInfo.SignedOutRefusedTypes.size + ' backup types in a row on this channel (' + [...streamInfo.SignedOutRefusedTypes].join(', ') + '; last: ' + reason + ') — requesting its backups signed in from now on');
+        return true;
+    }
     function describeBackupSwitch(mainText, backupText) {
         // How a backup's segment numbering lines up with main's, by Twitch's clock (PROGRAM-DATE-TIME): the player goes on
         // by number, so an offset means it skips or repeats that many segments. Measured on main's newest listed segment,
@@ -2785,7 +2802,8 @@ twitch-videoad.js text/javascript
                         backupColdTokenFetches++;
                         streamInfo.BreakTokenFetches++;
                         try {
-                            const accessTokenResponse = await getAccessToken(streamInfo.ChannelName, realPlayerType);
+                            const backupSignedOut = BackupTokensSignedOut === true && !streamInfo.SignedInBackupFallback;
+                            const accessTokenResponse = await getAccessToken(streamInfo.ChannelName, realPlayerType, backupSignedOut);
                             if (accessTokenResponse.status === 200) {
                                 const accessToken = await accessTokenResponse.json();
                                 // Twitch returns streamPlaybackAccessToken in two observed shapes:
@@ -2802,11 +2820,20 @@ twitch-videoad.js text/javascript
                                         streamInfo.LoggedTokenFailureStreak = true;
                                         console.log('[AD DEBUG] Token fetch failed ' + streamInfo.ConsecutiveTokenFetchFailures + ' times consecutively across player types — possible Twitch detection / integrity rotation / rate limiting');
                                     }
+                                    if (backupSignedOut) { noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token'); }
                                     continue;
                                 }
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
+                                // A signed-out token gets its own playback session: the page's play_session_id would tie this
+                                // backup to the signed-in page (68.5.137; idea: TTV-AB 36.0.0, via Helli24 68.20.0). Replaced only
+                                // when present, so the request never gains a parameter the page did not send.
+                                if (backupSignedOut && urlInfo.searchParams.has('play_session_id')) {
+                                    let backupPlaySession = '';
+                                    for (let c = 0; c < 32; c++) { backupPlaySession += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16)); }
+                                    urlInfo.searchParams.set('play_session_id', backupPlaySession);
+                                }
                                 // For a candidate carrying a platform suffix only: twizen set the
                                 // usher player_type as well as the token's, and that pairing is
                                 // what their captures measured. Every other candidate keeps
@@ -2821,8 +2848,12 @@ twitch-videoad.js text/javascript
                                     // Reset detection diagnostic counter on success — token fetched, m3u8 fetched.
                                     streamInfo.ConsecutiveTokenFetchFailures = 0;
                                     streamInfo.LoggedTokenFailureStreak = false;
+                                    if (backupSignedOut) { streamInfo.SignedOutRefusedTypes.clear(); }
                                 } else {
-                                    console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + realPlayerType);
+                                    console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + realPlayerType + (backupSignedOut ? ' (signed-out token)' : ''));
+                                    if (backupSignedOut && encodingsM3u8Response.status >= 400 && encodingsM3u8Response.status < 500) {
+                                        noteSignedOutBackupFailure(streamInfo, realPlayerType, 'usher HTTP ' + encodingsM3u8Response.status);
+                                    }
                                 }
                             } else {
                                 let errorBody = '';
@@ -3166,7 +3197,7 @@ twitch-videoad.js text/javascript
                     }
                     const backupVariant = backupVariantByType[backupPlayerType] || '';
                     const variantNote = backupVariant ? ', variant ' + backupVariant + (currentResolution && currentResolution.Resolution && backupVariant.split(' ')[0] !== currentResolution.Resolution ? ' (playing ' + currentResolution.Resolution + ')' : '') : '';
-                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${BackupTokensSignedOut ? ', signed-out token' : ''}${variantNote}`);
+                    console.log(`[AD DEBUG] Blocking${(streamInfo.IsMidroll ? ' midroll ' : ' ')}ads (${backupPlayerType}) — backup found in ${Date.now() - backupSearchStart}ms${backupColdTokenFetches > 0 ? ` (cold cache: ${backupColdTokenFetches} token fetch${backupColdTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}${BackupTokensSignedOut ? (streamInfo.SignedInBackupFallback ? ', signed-in token (signed-out ones refused on this channel)' : ', signed-out token') : ''}${variantNote}`);
                     // Autoplay is not always 360p: with signed-out tokens it can offer the full ladder (1080p60 on 2026-12-10).
                     const autoplayHeight = (backupVariant.match(/^\d+x(\d+)/) || [])[1];// no number when the variant is unknown
                     const autoplayTier = autoplayHeight ? autoplayHeight + 'p' : 'low-quality';
@@ -3625,7 +3656,7 @@ twitch-videoad.js text/javascript
         }
         return { playerType: playerType, platform: platform, hasPlatformSuffix: playerType !== raw };
     }
-    function getAccessToken(channelName, candidate) {
+    function getAccessToken(channelName, candidate, signedOut) {
         // The caller passes the full candidate (which keeps its own lockout key and log
         // identity); GQL needs the real pair.
         const parsed = parseBackupCandidate(candidate);
@@ -3648,7 +3679,7 @@ twitch-videoad.js text/javascript
                 }
             }
         };
-        return gqlRequest(body, BackupTokensSignedOut === true);
+        return gqlRequest(body, signedOut === true);// the caller decides: BackupTokensSignedOut, unless refused on this stream
     }
     // Send a GQL request to Twitch via the main thread (workers can't make credentialed requests)
     function gqlRequest(body, signedOut) {

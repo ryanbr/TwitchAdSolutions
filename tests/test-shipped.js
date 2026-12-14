@@ -5709,7 +5709,7 @@ function recoveryDiagnostics() {
             assert.ok(src.includes("backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);"));
             // The testing pair notes signed-out backup tokens (715.0.71) between the cache note and the variant.
             assert.ok(src.includes(" : ' (warm cache)'}${variantNote}`);")
-                || src.includes(" : ' (warm cache)'}${BackupTokensSignedOut ? ', signed-out token' : ''}${variantNote}`);"));
+                || src.includes(" : ' (warm cache)'}${BackupTokensSignedOut ? (streamInfo.SignedInBackupFallback ? ', signed-in token (signed-out ones refused on this channel)' : ', signed-out token') : ''}${variantNote}`);"));
         });
         check(file + ': the break summary names the backup, the ad-laden types and the fresh tokens, read before the teardown clears them', () => {
             const fn = extractFunction(file, 'processM3U8');
@@ -10318,6 +10318,10 @@ function bufferingPauseNotIntent() {
 // shipped gqlRequest and captures the headers it hands the main thread.
 function signedOutBackupTokens() {
     const FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    check('signed-out backup tokens: noteSignedOutBackupFailure is byte-identical in all four vaft files', () => {
+        const texts = FILES.map((f) => extractFunction(f, 'noteSignedOutBackupFailure'));
+        for (let i = 1; i < texts.length; i++) assert.strictEqual(texts[i], texts[0], FILES[i]);
+    });
     check('signed-out backup tokens: gqlRequest is byte-identical in all four vaft files', () => {
         const texts = FILES.map((f) => extractFunction(f, 'gqlRequest'));
         for (let i = 1; i < texts.length; i++) assert.strictEqual(texts[i], texts[0], FILES[i]);
@@ -10341,10 +10345,52 @@ function signedOutBackupTokens() {
             assert.notStrictEqual(sent[1]['X-Device-Id'], 'page-device', 'never the page\'s own device ID');
             assert.strictEqual(sent[2]['X-Device-Id'], sent[1]['X-Device-Id'], 'kept for the worker\'s lifetime');
         });
+        check(file + ': 3 backup types refused signed out in a row switch the stream to signed-in backup tokens, once, and a fetched playlist resets the count', () => {
+            const note = new Function(extractFunction(file, 'noteSignedOutBackupFailure') + '\nreturn noteSignedOutBackupFailure;')();
+            const logs = [];
+            const realLog = console.log; console.log = (m) => logs.push(String(m));
+            try {
+                const si = { SignedOutRefusedTypes: new Set(), SignedInBackupFallback: false, FailedBackupPlayerTypes: new Map([['site', 1], ['embed', 2]]) };
+                assert.strictEqual(note(si, 'site', 'no token'), false);
+                assert.strictEqual(note(si, 'site', 'no token'), false, 'the same type again');
+                assert.strictEqual(note(si, 'embed', 'no token'), false);
+                assert.strictEqual(note(si, 'embed', 'no token'), false);
+                assert.strictEqual(si.SignedInBackupFallback, false, 'one or two flaky types never switch');
+                assert.strictEqual(note(si, 'popout', 'usher HTTP 403'), true);
+                assert.strictEqual(si.SignedInBackupFallback, true);
+                assert.strictEqual(si.FailedBackupPlayerTypes.size, 0, 'refused types are retried at once');
+                assert.strictEqual(note(si, 'autoplay', 'again'), false, 'switches once');
+                assert.strictEqual(logs.length, 1, logs.join(' | '));
+                assert.ok(/refused for 3 backup types in a row on this channel \(site, embed, popout; last: usher HTTP 403\) — requesting its backups signed in from now on/.test(logs[0]), logs[0]);
+            } finally { console.log = realLog; }
+            const src = extractFunction(file, 'processM3U8');
+            assert.ok(src.includes("if (backupSignedOut) { noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token'); }\n                                    continue;"), 'a missing token counts');
+            assert.ok(src.includes("if (backupSignedOut && encodingsM3u8Response.status >= 400 && encodingsM3u8Response.status < 500) {\n                                        noteSignedOutBackupFailure("), 'usher 4xx counts, 5xx does not');
+            assert.ok(src.includes('streamInfo.LoggedTokenFailureStreak = false;\n                                    if (backupSignedOut) { streamInfo.SignedOutRefusedTypes.clear(); }'), 'a fetched playlist list resets the count');
+            assert.ok(read(file).includes('${noteSignedOutBackupFailure.toString()}'), 'serialized into the worker blob');
+        });
+        check(file + ': a signed-out backup gets its own play_session_id; signed in, or absent from the page, it is left alone', () => {
+            const src = extractFunction(file, 'processM3U8');
+            const a = src.indexOf("if (backupSignedOut && urlInfo.searchParams.has('play_session_id')) {");
+            assert.ok(a > 0, 'block not found');
+            let depth = 0, end = -1;
+            for (let i = a; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } } }
+            const run = (url, signedOut) => { const u = new URL(url); new Function('urlInfo', 'backupSignedOut', src.slice(a, end))(u, signedOut); return u; };
+            const page = 'https://usher.ttvnw.net/api/v2/channel/hls/x.m3u8?p=1&play_session_id=' + 'a'.repeat(32) + '&player_backend=mediaplayer';
+            const out = run(page, true);
+            assert.ok(/^[0-9a-f]{32}$/.test(out.searchParams.get('play_session_id')), out.href);
+            assert.notStrictEqual(out.searchParams.get('play_session_id'), 'a'.repeat(32));
+            assert.strictEqual(out.searchParams.get('p'), '1');
+            assert.notStrictEqual(run(page, true).searchParams.get('play_session_id'), out.searchParams.get('play_session_id'), 'a new one per backup');
+            assert.strictEqual(run(page, false).searchParams.get('play_session_id'), 'a'.repeat(32), 'signed in: the page\'s');
+            assert.strictEqual(run('https://usher.ttvnw.net/x.m3u8?p=1', true).searchParams.has('play_session_id'), false, 'never added');
+        });
         check(file + ': only backup tokens go signed out, on by default (68.5.126), off only by the exact string false, and injected', () => {
             const src = read(file);
             assert.ok(src.includes('scope.BackupTokensSignedOut = true;'), 'default on');
-            assert.ok(src.includes('return gqlRequest(body, BackupTokensSignedOut === true);'), 'getAccessToken passes the flag');
+            assert.ok(src.includes('return gqlRequest(body, signedOut === true);'), 'getAccessToken passes the caller\'s choice');
+            assert.ok(src.includes('const backupSignedOut = BackupTokensSignedOut === true && !streamInfo.SignedInBackupFallback;\n'), 'the search decides it from the flag and the stream');
+            assert.ok(src.includes('await getAccessToken(streamInfo.ChannelName, realPlayerType, backupSignedOut);'), 'and passes it');
             assert.ok(src.includes('gqlRequest(batch).then('), 'the ad-tracking events stay signed in');
             assert.ok(src.includes('                    BackupTokensSignedOut = ${BackupTokensSignedOut};\n'), 'injected into the worker');
             const at = src.indexOf("const lsBackupTokensSignedOut = localStorage.getItem('twitchAdSolutions_backupTokensSignedOut');");
