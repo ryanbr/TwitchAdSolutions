@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.139 / vaft-testing 715.0.100 — no freeze where Twitch's player pauses at a gap, and no second break from leftover ad markers.** Twitch's player can pause the video where the buffered stream has a gap about 2 seconds long, and wait there for several seconds; vaft skipped such a gap only while the video was playing. It now skips it when the video was paused by Twitch's player (never by you), during a break and for 15 seconds after it, and the end-of-break stall total counts that time. And when a playlist still lists the markers of ads that finished before its first segment, with no ad left in it, vaft no longer treats it as a new ad break. Both from TTV-AB 42.0.0-42.0.1.
+
 ### Added
 - **vaft 68.5.138 / vaft-testing 715.0.99 — recovery from Twitch's error screen.** When Twitch's player showed its error screen ("Error #2000" and the like), it stayed there until you clicked, unless vaft's own stall fix had stopped the player. Now, if the screen is still up 6 seconds after the player reports the error, vaft reloads the player once (at most once every 5 minutes; not on iPhone/iPad or while offline). The log line includes the screen's text. Idea from GiginoTV/Twitch-Adblock.
 - **vaft-testing 715.0.99 — switches between your stream and a replacement stream are marked for the player.** Twitch marks the start and end of its own ads in the playlist (`#EXT-X-DISCONTINUITY`); vaft's switches were unmarked. Testing now marks them, to see whether that helps with the gap, frozen picture or audio drift that can follow a switch. Each switch logs `Source switch main → <type>: marking segment N-M …`. Idea from GiginoTV/Twitch-Adblock.

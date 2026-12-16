@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.99
+// @version      715.0.100
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 814;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 815;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2448,6 +2448,21 @@
         // clears the live marker (see getLiveMarkerAdOver) and is detected as usual.
         if (rawAdTags && LiveMarkerBreakEnd && SimulatedAdsDepth === 0) {
             const adOver = getLiveMarkerAdOver(textStr, EarlyAdRelease ? EarlyReleaseMinLive : 4);
+            // Markers of ads that ended before the playlist's first segment, with no ad segment listed: Twitch keeps a
+            // finished pod's markers after its segments leave (TTV-AB 42.0.0: a rebuilt player's first playlist listed ads
+            // 7 and 8 of a finished 9-ad pod over 14 live segments, no live marker). A new ad's markers come with or before
+            // its segments, dated at or after the playlist edge, so they never match. Every stitched-ad marker must have been
+            // read (DURATION and START-DATE), or a new one without them would leave only the old ads' end.
+            if (!adOver.over && getHeldAdSegmentUrls(textStr).length === 0) {
+                const leftoverWindow = getDeclaredAdWindow(textStr);
+                const leftoverEnd = leftoverWindow.starts.length === textStr.split('CLASS="twitch-stitched-ad"').length - 1 ? leftoverWindow.endMs : 0;
+                const firstPdt = textStr.match(/#EXT-X-PROGRAM-DATE-TIME:([^\n]+)/);
+                const firstMs = firstPdt ? Date.parse(firstPdt[1].trim()) : NaN;
+                if (leftoverEnd > 0 && firstMs >= leftoverEnd) {
+                    adOver.over = true;
+                    if (!streamInfo.LiveMarkerCleanPolls) { console.log('[AD DEBUG] Ad markers listed with no ad segment, every ad ended ' + ((firstMs - leftoverEnd) / 1000).toFixed(1) + 's before the playlist\'s first segment — leftovers of a finished break, not a new one'); }
+                }
+            }
             if (adOver.over) {
                 haveAdTags = false;
                 // The held ad segments are still in the playlist the player now gets. Nothing was
@@ -2456,7 +2471,7 @@
                 const heldAt = Date.now();
                 for (const u of getHeldAdSegmentUrls(textStr)) { AdSegmentCache.set(u, heldAt); }
                 streamInfo.LiveMarkerCleanPolls++;
-                if (streamInfo.LiveMarkerCleanPolls === 1) {
+                if (streamInfo.LiveMarkerCleanPolls === 1 && adOver.liveResumeMs > 0) {
                     console.log('[AD DEBUG] Playlist marked live after the last ad, ' + adOver.trailingLive + ' live segments behind the held ad block — counting its leftover ad markers as clean (LiveMarkerBreakEnd)');
                 }
             }
@@ -4406,7 +4421,9 @@
         // Confirm the playhead is genuinely frozen — no advance for 3 monitor ticks AND readyState < 3
         // (starved) — then seek past the buffered hole. Live-only + confirmed-frozen, so it can't skip
         // VOD content or fire while the player is still progressing.
-        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering
+        // Also for 15s after the break, for a hole Twitch's player paused at (below), where the return to main leaves one.
+        const inAdGapWindow = playerBufferState.inAdBreak || (playerBufferState.adBreakEndedAt > 0 && Date.now() - playerBufferState.adBreakEndedAt < 15000);
+        if (inAdGapWindow && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering
             && playerForMonitoringBuffering.state?.props?.content?.type === 'live') {
             try {
                 const v = playerForMonitoringBuffering.player?.getHTMLVideoElement?.();
@@ -4429,13 +4446,18 @@
                         if (Math.abs(v.buffered.end(i) - ct) < 0.3 && ahead > 0.25 && ahead <= 3) { gapAtPlayhead = true; break; }
                     }
                 }
-                if (v && !v.paused && !v.ended && (playerBufferState.gapJumpStuckTicks || 0) >= (gapAtPlayhead ? 1 : 3) && (v.readyState ?? 4) < 3 && v.buffered && v.buffered.length > 1) {
+                // Twitch's player pauses the video at such a hole and waits for its own 3s check (TTV-AB 42.0.1, 1.9-5.1s freezes
+                // around breaks in their 2026-12-10/15 logs), so that case is seeked too, unless the viewer paused, then resumed.
+                const pausedAtHole = !!v && v.paused && gapAtPlayhead && !playerBufferState.userPauseIntent;
+                if (v && (pausedAtHole || (playerBufferState.inAdBreak && !v.paused)) && !v.ended && (playerBufferState.gapJumpStuckTicks || 0) >= (gapAtPlayhead ? 1 : 3) && (v.readyState ?? 4) < 3 && v.buffered && v.buffered.length > 1) {
+                    const gapLabel = playerBufferState.inAdBreak ? 'In-ad buffer-gap seek' : 'Post-break buffer-gap seek';
                     for (let i = 0; i < v.buffered.length; i++) {
                         const gapStart = v.buffered.start(i);
                         if (gapStart > ct + 0.25) {
-                            console.log('[AD DEBUG] In-ad buffer-gap seek — playhead ' + ct.toFixed(1) + 's frozen ' + playerBufferState.gapJumpStuckTicks + ' ticks (readyState ' + v.readyState + '); seeking ' + (gapStart - ct).toFixed(1) + 's past gap to ' + gapStart.toFixed(1) + 's');
+                            console.log('[AD DEBUG] ' + gapLabel + ' — playhead ' + ct.toFixed(1) + 's frozen ' + playerBufferState.gapJumpStuckTicks + ' ticks (readyState ' + v.readyState + (v.paused ? ', paused by Twitch\'s player' : '') + '); seeking ' + (gapStart - ct).toFixed(1) + 's past gap to ' + gapStart.toFixed(1) + 's');
                             v.currentTime = gapStart + 0.05;
-                            logRecoveryOutcome('In-ad buffer-gap seek', 3000);
+                            if (v.paused) { try { playerForMonitoringBuffering.player.play()?.catch?.(() => {}); } catch {} }
+                            logRecoveryOutcome(gapLabel, 3000);
                             playerBufferState.gapJumpStuckTicks = 0;
                             playerBufferState.gapJumpLastPosition = -1;
                             break;
@@ -4444,7 +4466,7 @@
                 }
                 // No gap ahead but frozen inside buffered data: the decoder is stuck (nudgeStuckDecoder). At most twice a
                 // break, and not while every backup has ads, whose blanked segments carry no frames by design.
-                if (v && (playerBufferState.gapJumpStuckTicks || 0) >= 3 && !playerBufferState.allBackupsAdLaden && (playerBufferState.inAdNudges || 0) < 2) {
+                if (v && playerBufferState.inAdBreak && (playerBufferState.gapJumpStuckTicks || 0) >= 3 && !playerBufferState.allBackupsAdLaden && (playerBufferState.inAdNudges || 0) < 2) {
                     const nudge = nudgeStuckDecoder(v);
                     if (nudge) {
                         playerBufferState.inAdNudges = (playerBufferState.inAdNudges || 0) + 1;
@@ -4818,7 +4840,7 @@
         return null;
     }
     // How long the viewer sat on a frozen playhead during an ad break: the loading circle, which no other line
-    // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; paused time is not counted. A tick
+    // measures. Sampled on each buffer-monitor tick (1-3s), so it is coarse; time the viewer paused is not counted. A tick
     // with no element, or a different one from the last tick, is a reload: the time since the last tick counts
     // as stalled and is also totalled as mid-reload (an HEVC/AV1 break has two reloads in it, which a playhead
     // diff alone cannot see, since a new element has no baseline). Also, for the 360p freeze, whose
@@ -4835,7 +4857,7 @@
             // Relative to the break end once there is one, so a freeze that began just before it is not placed after it.
             const when = (t) => playerBufferState.adBreakEndedAt && t >= playerBufferState.adBreakEndedAt ? ((t - playerBufferState.adBreakEndedAt) / 1000).toFixed(1) + 's after the break' : ((t - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's into the break';
             const sameElement = !!video && video === playerBufferState.adStallEl;
-            const measurable = sameElement && !video.paused && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0;
+            const measurable = sameElement && (!video.paused || !playerBufferState.userPauseIntent) && Number.isFinite(ct) && playerBufferState.adStallLastT >= 0;
             if (playerBufferState.adStallLastAt > 0 && !sameElement) {
                 if (inBreak) {
                     const span = now - playerBufferState.adStallLastAt;
@@ -5117,7 +5139,7 @@
                 return;
             }
             if (!playerBufferState.adBreakSeenAt || playerBufferState.adBreakEndedAt) { return; }
-            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's' + (playerBufferState.adReloadMs > 0 ? ', ' + (playerBufferState.adReloadMs / 1000).toFixed(1) + 's of it mid-reload' : '') + (playerBufferState.adHiddenMs > 0 ? ', page hidden ' + (playerBufferState.adHiddenMs / 1000).toFixed(1) + 's of it' : '') + ' (paused time not counted; sampled every 1-3s)');
+            console.log('[AD DEBUG] Ad break playback: playhead stalled ' + (playerBufferState.adStallMs / 1000).toFixed(1) + 's of ' + ((now - playerBufferState.adBreakSeenAt) / 1000).toFixed(1) + 's' + (playerBufferState.adReloadMs > 0 ? ', ' + (playerBufferState.adReloadMs / 1000).toFixed(1) + 's of it mid-reload' : '') + (playerBufferState.adHiddenMs > 0 ? ', page hidden ' + (playerBufferState.adHiddenMs / 1000).toFixed(1) + 's of it' : '') + ' (time the viewer paused not counted; sampled every 1-3s)');
             playerBufferState.adBreakEndedAt = now;// adBreakSeenAt is kept: the post-break lines place a freeze against both
         } catch {}
     }

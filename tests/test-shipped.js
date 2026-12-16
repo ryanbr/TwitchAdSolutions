@@ -4975,9 +4975,35 @@ function liveMarkerBreakEnd() {
             'getLiveMarkerAdOver', 'getHeldAdSegmentUrls', 'reportUnmarkedAdSegments', 'AdSegmentCache', 'console',
             // The testing scripts' opt-in EarlyAdRelease lowers the threshold; left undefined here
             // (off), so these replays test the default path in all four files.
-            'EarlyAdRelease',
+            'EarlyAdRelease', 'getDeclaredAdWindow',
             src.slice(start, end + endMark.length) + '\nreturn { haveAdTags, rawAdTags };');
     };
+    // TTV-AB 42.0.0: a rebuilt player's first playlist listed ads 7 and 8 of a finished pod over live segments, with no
+    // live marker. Markers of ads that ended before the first listed segment, with no ad segment, are not a new break.
+    for (const file of VAFT) {
+        check(file + ': ad markers left after their segments, with no live marker, do not open a break', () => {
+            const run = decide(read(file));
+            const pl = (ads, labels) => ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:500'].concat(ads,
+                labels.map((l, i) => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(Date.parse('2030-01-01T00:10:00.000Z') + i * 2000).toISOString() + '\n#EXTINF:2.000,' + l + '\nhttps://x/' + i + '.ts')).join('\n');
+            const live14 = Array(14).fill('live');
+            const go = (text, flag) => {
+                const logs = [];
+                const si = { LiveMarkerCleanPolls: 0, CleanPlaylistCount: 0, IsShowingAd: false };
+                const d = run(text, si, flag !== false, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, () => {}, new Map(), { log: (m) => logs.push(String(m)) }, undefined, fns.getDeclaredAdWindow);
+                return { d, logs, si };
+            };
+            const left = go(pl([ad('2030-01-01T00:09:00.000Z', 30.241), ad('2030-01-01T00:09:30.241Z', 15.241)], live14));
+            assert.strictEqual(left.d.haveAdTags, false, 'leftovers count as clean');
+            assert.deepStrictEqual(left.logs, ["[AD DEBUG] Ad markers listed with no ad segment, every ad ended 14.5s before the playlist's first segment — leftovers of a finished break, not a new one"]);
+            assert.strictEqual(left.si.LiveMarkerCleanPolls, 1);
+            assert.strictEqual(go(pl([ad('2030-01-01T00:10:28.000Z', 30.241)], live14)).d.haveAdTags, true, 'a new ad announced at the edge, before its segments');
+            assert.strictEqual(go(pl([ad('2030-01-01T00:09:50.000Z', 15.241)], live14)).d.haveAdTags, true, 'an ad ending inside the window');
+            assert.strictEqual(go(pl([ad('2030-01-01T00:09:00.000Z', 30.241)], ['Amazon|1'].concat(live14))).d.haveAdTags, true, 'an ad segment still listed');
+            assert.strictEqual(go(pl(['#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:09:00.000Z"'], live14)).d.haveAdTags, true, 'no declared end');
+            assert.strictEqual(go(pl([ad('2030-01-01T00:09:00.000Z', 30.241), '#EXT-X-DATERANGE:ID="stitched-ad-2",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:10:28.000Z"'], live14)).d.haveAdTags, true, 'a new marker without DURATION beside an old one');
+            assert.strictEqual(go(pl([ad('2030-01-01T00:09:00.000Z', 30.241)], live14), false).d.haveAdTags, true, 'with LiveMarkerBreakEnd off, as before');
+        });
+    }
     // The shipped clean-poll count, sliced out of processM3U8's clean branch: a poll whose marker
     // has aged out but whose ad segments remain is cached and not counted.
     const countClean = (src) => {
@@ -5003,7 +5029,7 @@ function liveMarkerBreakEnd() {
         polls.forEach((t, i) => {
             const raw = t.includes('twitch-stitched-ad');
             si.IsShowingAd = showing;
-            const d = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, report, cache, log);
+            const d = run(t, si, flag, (x) => x.includes('twitch-stitched-ad'), 0, over, heldUrls, report, cache, log, undefined, fns.getDeclaredAdWindow);
             const h = d.haveAdTags;
             if (raw && !h && firstCountedClean < 0) { firstCountedClean = i; }
             if (h) { si.CleanPlaylistCount = 0; if (!showing) { showing = true; starts++; } }
@@ -5653,7 +5679,7 @@ function recoveryDiagnostics() {
         // the range with nothing ahead, at most twice a break, never while every backup has ads.
         const runInAd = (o) => {
             const src = read(file);
-            const at = src.indexOf('        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering');
+            const at = src.indexOf('        const inAdGapWindow = ');
             let depth = 0, seen = false, end = -1;
             for (let i = at; i < src.length; i++) { if (src[i] === '{') { depth++; seen = true; } else if (src[i] === '}') { depth--; if (seen && depth === 0) { end = i + 1; break; } } }
             const block = src.slice(at, end);
@@ -5739,7 +5765,7 @@ function recoveryDiagnostics() {
         check(file + ': the gap seek and both wedge actions log their outcome', () => {
             const src = read(file);
             const after = (a, b) => { const i = src.indexOf(a); return i > 0 && src.indexOf(b, i) > i && src.indexOf(b, i) - i < a.length + 120; };
-            assert.ok(after('v.currentTime = gapStart + 0.05;', "logRecoveryOutcome('In-ad buffer-gap seek', 3000);"));
+            assert.ok(src.includes("v.currentTime = gapStart + 0.05;\n                            if (v.paused) { try { playerForMonitoringBuffering.player.play()?.catch?.(() => {}); } catch {} }\n                            logRecoveryOutcome(gapLabel, 3000);"));
             assert.ok(after("doTwitchPlayerTask(false, true, 'early', true);// the decoder is frozen", "logRecoveryOutcome('Post-break wedge reload', 6000);"));
             assert.ok(src.includes("doTwitchPlayerTask(true, false);\n                                            logRecoveryOutcome('Post-break wedge pause/play nudge', 3000);"));
             assert.ok(src.includes("', paused ' + v.paused + ', ' + describeLatencyForLog(v) + ', ' + describeBufferedForLog(v));\n"), 'the early-release outcome line carries the latency and the buffered ranges');
@@ -5939,16 +5965,21 @@ function breakDiagnostics() {
             now += 2000; env.trackAdBreakStall(pm);// frozen: +2s
             now += 2000; v.currentTime = 10.05; env.trackAdBreakStall(pm);// still frozen: +2s
             now += 2000; v.currentTime = 12; env.trackAdBreakStall(pm);// moving
-            now += 2000; v.paused = true; env.trackAdBreakStall(pm);// paused: not counted
-            now += 2000; v.paused = false; env.trackAdBreakStall(null);// mid-reload, no element: +2s, reload
+            now += 2000; v.paused = true; pbs.userPauseIntent = true; env.trackAdBreakStall(pm);// paused by the viewer: not counted
+            now += 2000; v.paused = false; pbs.userPauseIntent = false; env.trackAdBreakStall(null);// mid-reload, no element: +2s, reload
             now += 2000; env.trackAdBreakStall(pm);// an element again after none: +2s, reload
             now += 3000; env.trackAdBreakStall(pm);// frozen: +3s
             now += 1000; env.logAdBreakStall(false);
             const total = logs.filter((l) => l.includes('Ad break playback'));
-            assert.deepStrictEqual(total, ['[AD DEBUG] Ad break playback: playhead stalled 11.0s of 16.0s, 4.0s of it mid-reload (paused time not counted; sampled every 1-3s)']);
+            assert.deepStrictEqual(total, ['[AD DEBUG] Ad break playback: playhead stalled 11.0s of 16.0s, 4.0s of it mid-reload (time the viewer paused not counted; sampled every 1-3s)']);
             env.logAdBreakStall(false);
             assert.strictEqual(logs.filter((l) => l.includes('Ad break playback')).length, 1, 'once per break');
             env.trackAdBreakStall({ player: { getHTMLVideoElement: () => { throw new Error('x'); } } });
+            // A pause the viewer did not make (Twitch's player at a buffer hole) is frozen time.
+            env.logAdBreakStall(true); logs.length = 0;
+            env.trackAdBreakStall(pm); now += 2000; v.paused = true; env.trackAdBreakStall(pm); now += 2000; env.trackAdBreakStall(pm); now += 1000; env.logAdBreakStall(false);
+            assert.ok(logs.some((l) => l.includes('playhead stalled 4.0s of 5.0s')), logs.join('\n'));
+            v.paused = false;
             for (const n of ['trackAdBreakStall', 'logAdBreakStall']) { assert.strictEqual(extractFunction(file, n), extractFunction(VAFT[0], n)); }
             const src = read(file);
             assert.ok(src.includes("if (e.data.hasAds !== !!playerBufferState.inAdBreak) {\n                            logAdBreakStall(!!e.data.hasAds);"), 'called on both break edges');
@@ -5971,11 +6002,11 @@ function breakDiagnostics() {
             now += 2000; el = mk(0); env.trackAdBreakStall(pm);// hard reload: a new element: +2s, reload
             now += 2000; el.currentTime = 2; env.trackAdBreakStall(pm);// the new element plays
             now += 1000; env.logAdBreakStall(false);
-            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 2.0s of 7.0s, 2.0s of it mid-reload (paused time not counted; sampled every 1-3s)']);
+            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 2.0s of 7.0s, 2.0s of it mid-reload (time the viewer paused not counted; sampled every 1-3s)']);
             // No reload: the mid-reload clause is left out rather than printed as 0.0s.
             env.logAdBreakStall(true); logs.length = 0;
             env.trackAdBreakStall(pm); now += 2000; el.currentTime = 4; env.trackAdBreakStall(pm); now += 1000; env.logAdBreakStall(false);
-            assert.ok(logs.some((l) => l.includes('stalled 0.0s of 3.0s (paused')), logs.join('\n'));
+            assert.ok(logs.some((l) => l.includes('stalled 0.0s of 3.0s (time the viewer paused')), logs.join('\n'));
             assert.ok(/\n        adStallEl: null,/.test(read(file)) && /\n        adReloadMs: 0,/.test(read(file)), 'declared in playerBufferState');
         });
         check(file + ': freeze starts and ends, and picture-height changes, are logged with when they happened, also just after the break', () => {
@@ -8510,7 +8541,7 @@ function breakContextLogs() {
             tick(2000); tick(3000);// hidden: +5s
             hidden = false; tick(2000);// visible
             now += 1000; env.logAdBreakStall(false);
-            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 0.0s of 8.0s, page hidden 5.0s of it (paused time not counted; sampled every 1-3s)']);
+            assert.deepStrictEqual(logs.filter((l) => l.includes('Ad break playback')), ['[AD DEBUG] Ad break playback: playhead stalled 0.0s of 8.0s, page hidden 5.0s of it (time the viewer paused not counted; sampled every 1-3s)']);
             pbs.inAdBreak = false; hidden = true; tick(2000);
             assert.strictEqual(pbs.adHiddenMs, 5000, 'not counted after the break');
             assert.ok(/\n        adHiddenMs: 0,/.test(read(file)), 'declared in playerBufferState');
@@ -10558,7 +10589,7 @@ function backupSwitchGap() {
     for (const file of VAFT) {
         const run = (video, ticks) => {
             const src = read(file);
-            const at = src.indexOf('        if (playerBufferState.inAdBreak && !isActivelyStrippingAds && !DisableInAdGapSeek && playerForMonitoringBuffering');
+            const at = src.indexOf('        const inAdGapWindow = ');
             let depth = 0, seen = false, end = -1;
             for (let i = at; i < src.length; i++) { if (src[i] === '{') { depth++; seen = true; } else if (src[i] === '}') { depth--; if (seen && depth === 0) { end = i + 1; break; } } }
             const v = Object.assign({ readyState: 2, paused: false, ended: false }, video);
@@ -10584,6 +10615,40 @@ function backupSwitchGap() {
             const nearHole = { currentTime: 99, buffered: ranges([[90, 100.4], [101, 150]]) };// a hole 2s on, but 1.4s of data still ahead
             assert.strictEqual(run(nearHole, 3).v.currentTime, 99, 'only a playhead at the end of its range is seeked early');
             assert.strictEqual(run(Object.assign({}, field, { readyState: 4 }), 4).v.currentTime, 1335.3, 'not while the player has data');
+        });
+        // TTV-AB 42.0.1: Twitch's player pauses the video at such a hole and waits for its own 3s check. Seeked and resumed
+        // unless the viewer paused, in a break and for 15s after it; after the break only that case.
+        const runPaused = (video, ticks, state) => {
+            const src = read(file);
+            const at = src.indexOf('        const inAdGapWindow = ');
+            let depth = 0, seen = false, end = -1;
+            for (let i = at; i < src.length; i++) { if (src[i] === '{') { depth++; seen = true; } else if (src[i] === '}') { depth--; if (seen && depth === 0) { end = i + 1; break; } } }
+            const v = Object.assign({ readyState: 2, paused: true, ended: false }, video);
+            const pbs = Object.assign({ inAdBreak: true, adBreakEndedAt: 0, gapJumpStuckTicks: 0, gapJumpLastPosition: undefined, allBackupsAdLaden: false, inAdNudges: 0, userPauseIntent: false }, state || {});
+            const logs = [], plays = [], outcomes = [];
+            const pm = { state: { props: { content: { type: 'live' } } }, player: { getHTMLVideoElement: () => v, play: () => { plays.push(1); return Promise.resolve(); } } };
+            const tick = new Function('playerBufferState', 'isActivelyStrippingAds', 'DisableInAdGapSeek', 'playerForMonitoringBuffering', 'console', 'logRecoveryOutcome', 'nudgeStuckDecoder', src.slice(at, end));
+            for (let i = 0; i < ticks; i++) { tick(pbs, false, false, pm, { log: (m) => logs.push(m) }, (...a) => outcomes.push(a), () => ({ from: 0, to: 2, skipped: 2 })); }
+            return { v, logs: logs.join('\n'), plays: plays.length, outcomes };
+        };
+        check(file + ': a hole Twitch\'s player paused at is seeked past and resumed, in a break and for 15s after it, never after a viewer pause', () => {
+            const field = () => ({ currentTime: 1335.3, buffered: ranges([[1305.3, 1335.3], [1337.3, 1337.5]]) });
+            const r = runPaused(field(), 2);
+            assert.ok(Math.abs(r.v.currentTime - 1337.35) < 1e-9, String(r.v.currentTime));
+            assert.strictEqual(r.plays, 1, 'resumed');
+            assert.ok(r.logs.includes("In-ad buffer-gap seek — playhead 1335.3s frozen 1 ticks (readyState 2, paused by Twitch's player); seeking 2.0s past gap to 1337.3s"), r.logs);
+            assert.deepStrictEqual(r.outcomes, [['In-ad buffer-gap seek', 3000]]);
+            const viewer = runPaused(field(), 4, { userPauseIntent: true });
+            assert.deepStrictEqual([viewer.v.currentTime, viewer.plays], [1335.3, 0], 'a viewer pause is left alone');
+            const far = runPaused({ currentTime: 100.2, buffered: ranges([[90, 100.4], [126, 150]]) }, 5);
+            assert.deepStrictEqual([far.v.currentTime, far.plays], [100.2, 0], 'paused anywhere but at a hole is left alone');
+            const after = runPaused(field(), 2, { inAdBreak: false, adBreakEndedAt: Date.now() - 5000 });
+            assert.ok(Math.abs(after.v.currentTime - 1337.35) < 1e-9 && after.plays === 1, 'after the break too');
+            assert.ok(after.logs.startsWith('[AD DEBUG] Post-break buffer-gap seek — '), after.logs);
+            const afterPlaying = runPaused(Object.assign(field(), { paused: false }), 5, { inAdBreak: false, adBreakEndedAt: Date.now() - 5000 });
+            assert.deepStrictEqual([afterPlaying.v.currentTime, afterPlaying.logs], [1335.3, ''], 'after the break a playing element is left to the post-release checks, and no nudge');
+            const late = runPaused(field(), 3, { inAdBreak: false, adBreakEndedAt: Date.now() - 16000 });
+            assert.strictEqual(late.v.currentTime, 1335.3, 'not past 15s');
         });
         check(file + ': describeBackupSwitch says where the player lands on a backup, and is serialized', () => {
             const fn = new Function(extractFunction(file, 'describeBackupSwitch') + '\nreturn describeBackupSwitch;')();
