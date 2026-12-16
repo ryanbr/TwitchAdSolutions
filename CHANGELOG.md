@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Changed
+- **vaft 68.5.140 / vaft-testing 715.0.101 — every backup stream gets its own playback session, and testing tries Twitch's mobile feed player.** Backup streams fetched while signed in reused the page's playback session ID, which ties them to the page; they now get a fresh one, as signed-out backups already did. The testing version also tries `mobile_feed` (Twitch's mobile app feed player) after `mobile_web`. Both from TTV-AB.
+
 ### Fixed
 - **vaft 68.5.139 / vaft-testing 715.0.100 — no freeze where Twitch's player pauses at a gap, and no second break from leftover ad markers.** Twitch's player can pause the video where the buffered stream has a gap about 2 seconds long, and wait there for several seconds; vaft skipped such a gap only while the video was playing. It now skips it when the video was paused by Twitch's player (never by you), during a break and for 15 seconds after it, and the end-of-break stall total counts that time. And when a playlist still lists the markers of ads that finished before its first segment, with no ad left in it, vaft no longer treats it as a new ad break. Both from TTV-AB 42.0.0-42.0.1.
 

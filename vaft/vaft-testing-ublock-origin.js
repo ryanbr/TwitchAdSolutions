@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 815;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 816;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -95,6 +95,11 @@ twitch-videoad.js text/javascript
             'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
             'mobile_web',//Mobile
+            // Twitch's mobile app feed player on platform android (testing 715.0.101, TTV-AB c4b93e43, which tries it
+            // after mobile_web had ads). Accepted signed out with site's full AVC catalog in TTV-AB's check; not shown
+            // to avoid ads. Remove it if field logs keep showing 'Backup stream (mobile_feed-ANDROID) also has ads'
+            // while it never wins.
+            'mobile_feed-ANDROID',//Source, platform android
             'embed',//Source (unreliable — see note above)
             // 'autoplay' (360p) removed: when committed as cycle backup, the player gets stuck
             // in an endless loading circle after the CSAI-only path releases the backup —
@@ -2958,10 +2963,11 @@ twitch-videoad.js text/javascript
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
-                                // A signed-out token gets its own playback session: the page's play_session_id would tie this
-                                // backup to the signed-in page (68.5.137; idea: TTV-AB 36.0.0, via Helli24 68.20.0). Replaced only
-                                // when present, so the request never gains a parameter the page did not send.
-                                if (backupSignedOut && urlInfo.searchParams.has('play_session_id')) {
+                                // Every backup gets its own playback session: the page's play_session_id would tie it to the
+                                // page's session and its ad decision (signed out since 68.5.137, every backup since 68.5.140;
+                                // TTV-AB 36.0.0 and 42.0.0). Replaced only when present, so the request never gains a parameter
+                                // the page did not send.
+                                if (urlInfo.searchParams.has('play_session_id')) {
                                     let backupPlaySession = '';
                                     for (let c = 0; c < 32; c++) { backupPlaySession += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16)); }
                                     urlInfo.searchParams.set('play_session_id', backupPlaySession);

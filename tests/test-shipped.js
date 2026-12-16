@@ -8572,12 +8572,14 @@ function testingHdBackupTypes() {
             // site-PS5 (testing only, 715.0.85, TTV-AB 34.0.0) right after it.
             const TESTING_ONLY = file.includes('testing');
             assert.deepStrictEqual(list(file), TESTING_ONLY
-                ? ['site', 'site-IOS', 'site-PS5', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']
+                ? ['site', 'site-IOS', 'site-PS5', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'mobile_feed-ANDROID', 'embed']
                 : ['site', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'embed']);
             if (TESTING_ONLY) {
                 const ps5 = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')()('site-PS5');
                 assert.deepStrictEqual([ps5.playerType, ps5.platform, ps5.hasPlatformSuffix], ['site', 'ps5', true], 'site-PS5 asks for a site token on platform ps5');
                 assert.ok(!/PrerollOnlyBackupPlayerTypes = \[[^\]]*site-PS5/.test(read(file)), 'site-PS5 is tried on midrolls too');
+                const feed = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')()('mobile_feed-ANDROID');
+                assert.deepStrictEqual([feed.playerType, feed.platform, feed.hasPlatformSuffix], ['mobile_feed', 'android', true], 'a mobile_feed token on platform android, with usher player_type mobile_feed');
             }
             assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
             const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
@@ -10403,9 +10405,9 @@ function signedOutBackupTokens() {
             assert.ok(src.includes('streamInfo.LoggedTokenFailureStreak = false;\n                                    if (backupSignedOut) { streamInfo.SignedOutRefusedTypes.clear(); }'), 'a fetched playlist list resets the count');
             assert.ok(read(file).includes('${noteSignedOutBackupFailure.toString()}'), 'serialized into the worker blob');
         });
-        check(file + ': a signed-out backup gets its own play_session_id; signed in, or absent from the page, it is left alone', () => {
+        check(file + ': every backup gets its own play_session_id, signed in or out; absent from the page, it is not added', () => {
             const src = extractFunction(file, 'processM3U8');
-            const a = src.indexOf("if (backupSignedOut && urlInfo.searchParams.has('play_session_id')) {");
+            const a = src.indexOf("if (urlInfo.searchParams.has('play_session_id')) {");
             assert.ok(a > 0, 'block not found');
             let depth = 0, end = -1;
             for (let i = a; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } } }
@@ -10416,7 +10418,7 @@ function signedOutBackupTokens() {
             assert.notStrictEqual(out.searchParams.get('play_session_id'), 'a'.repeat(32));
             assert.strictEqual(out.searchParams.get('p'), '1');
             assert.notStrictEqual(run(page, true).searchParams.get('play_session_id'), out.searchParams.get('play_session_id'), 'a new one per backup');
-            assert.strictEqual(run(page, false).searchParams.get('play_session_id'), 'a'.repeat(32), 'signed in: the page\'s');
+            assert.ok(/^[0-9a-f]{32}$/.test(run(page, false).searchParams.get('play_session_id')) && run(page, false).searchParams.get('play_session_id') !== 'a'.repeat(32), 'signed in too (68.5.140)');
             assert.strictEqual(run('https://usher.ttvnw.net/x.m3u8?p=1', true).searchParams.has('play_session_id'), false, 'never added');
         });
         check(file + ': only backup tokens go signed out, on by default (68.5.126), off only by the exact string false, and injected', () => {

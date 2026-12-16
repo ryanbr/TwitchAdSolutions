@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.139
+// @version      68.5.140
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 225;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 226;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3005,10 +3005,11 @@
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
                                 urlInfo.searchParams.set('token', spat.value);
-                                // A signed-out token gets its own playback session: the page's play_session_id would tie this
-                                // backup to the signed-in page (68.5.137; idea: TTV-AB 36.0.0, via Helli24 68.20.0). Replaced only
-                                // when present, so the request never gains a parameter the page did not send.
-                                if (backupSignedOut && urlInfo.searchParams.has('play_session_id')) {
+                                // Every backup gets its own playback session: the page's play_session_id would tie it to the
+                                // page's session and its ad decision (signed out since 68.5.137, every backup since 68.5.140;
+                                // TTV-AB 36.0.0 and 42.0.0). Replaced only when present, so the request never gains a parameter
+                                // the page did not send.
+                                if (urlInfo.searchParams.has('play_session_id')) {
                                     let backupPlaySession = '';
                                     for (let c = 0; c < 32; c++) { backupPlaySession += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16)); }
                                     urlInfo.searchParams.set('play_session_id', backupPlaySession);
