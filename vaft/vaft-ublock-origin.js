@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 223;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 224;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3902,6 +3902,39 @@ twitch-videoad.js text/javascript
     // with ErrorNetworkIO 17s later, and the stream stayed dead for 23 minutes: the stall check skips a paused player.
     // Armed only by our own pause/play, so a pause by the viewer or by Twitch is never taken for a stopped player. One hard
     // reload, at most once per 5 minutes. Not on iOS, where a reloaded element needs a tap to start anyway.
+    // Twitch's error screen (.content-overlay-gate, "Error #2000") stayed up until the viewer clicked. On the player's
+    // 'PlayerError' event (the one FrankerFaceZ's reset button uses), check 6s later: screen still up and not playing, one
+    // hard reload, at most once per 5 minutes; never on iOS or offline. From GiginoTV/Twitch-Adblock.
+    function watchPlayerErrors(component) {
+        try {
+            const events = component && component.props && component.props.playerEvents;
+            if (!events || typeof events.addEventListener !== 'function' || events.tasErrorWatched) { return; }
+            events.tasErrorWatched = true;
+            events.addEventListener('PlayerError', () => {
+                clearTimeout(watchPlayerErrors.timer);
+                watchPlayerErrors.timer = setTimeout(checkPlayerErrorScreen, 6000);
+            });
+        } catch {}
+    }
+    function checkPlayerErrorScreen() {
+        try {
+            if (iosSoftReload || isOfflineNow()) { return; }
+            if (Date.now() - (checkPlayerErrorScreen.reloadedAt || 0) < 300000) { return; }
+            const gate = document.querySelector('.content-overlay-gate');
+            if (!gate) { return; }
+            const pm = getPlayerAndState();
+            const player = pm && pm.player;
+            if (!player) { return; }
+            let state = '';
+            try { state = String(player.getState?.() || ''); } catch {}
+            if (state === 'Playing') { return; }
+            checkPlayerErrorScreen.reloadedAt = Date.now();
+            const text = (gate.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            console.log('[AD DEBUG] Twitch player error screen still up 6s after a PlayerError (' + (text || 'no text') + '; state ' + (state || 'unknown') + ') — hard reload');
+            doTwitchPlayerTask(false, true, 'early', true, true);
+            logRecoveryOutcome('Player-error reload', 6000);
+        } catch {}
+    }
     function checkStoppedAfterStallFix() {
         clearTimeout(checkStoppedAfterStallFix.timer);
         checkStoppedAfterStallFix.timer = setTimeout(() => {
@@ -5180,6 +5213,7 @@ twitch-videoad.js text/javascript
         }
         // Primary: named property lookup
         let player = findReactNode(reactRootNode, node => node.setPlayerActive && node.props && node.props.mediaPlayerInstance);
+        watchPlayerErrors(player);
         player = player && player.props && player.props.mediaPlayerInstance ? player.props.mediaPlayerInstance : null;
         if (player?.playerInstance) {
             player = player.playerInstance;

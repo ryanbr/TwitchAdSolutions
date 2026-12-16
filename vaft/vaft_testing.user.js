@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.98
+// @version      715.0.99
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 813;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 814;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -227,6 +227,12 @@
             FailedBackupPlayerTypes: new Map(),// Map<playerType, timestamp> — failures expire after 15s for retry
             BreakTokenFetches: 0,// fresh backup access tokens fetched this break, each a new viewer session (the end-of-break summary)
             BreakCommitNotes: new Set(),// commit-reason and clean-again lines already logged this break (noteBackupCommit)
+            ServedSource: '',// testing: where this poll's playlist came from, 'main' or the backup type (markSourceSwitch)
+            LastServedSource: '',// where the last playlist handed to the player came from
+            LastServedFullSeq: -1,// that playlist's last full segment number
+            LastServedSeq: -1,// that playlist's last listed number, prefetch hints included
+            SwitchTagFrom: -1,// first segment number marked #EXT-X-DISCONTINUITY after a source switch, -1 for none
+            SwitchTagTo: -1,// last such number
             LastServedBackupM3u8: null,// the backup playlist last served this break, for the release-switch line
             SignedOutRefusedTypes: new Set(),// backup types refused a signed-out token since the last signed-out success (noteSignedOutBackupFailure)
             SignedInBackupFallback: false,// signed-out backup tokens were refused on this stream, so its backup tokens go out signed in
@@ -546,6 +552,7 @@
                     ${noteBackupCommit.toString()}
                     ${describeReleaseJump.toString()}
                     ${describeBackupSwitch.toString()}
+                    ${markSourceSwitch.toString()}
                     ${noteSignedOutBackupFailure.toString()}
                     ${isSameCodecVariant.toString()}
                     ${fetchWithTimeout.toString()}
@@ -1022,7 +1029,7 @@
                         const processAfter = async function(response) {
                             if (response.status === 200) {
                                 const rawText = await response.text();
-                                const processedText = removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch));
+                                const processedText = markSourceSwitch(StreamInfosByUrl[url], removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch)));
                                 if (CapturePlaylists) {
                                     // Report a failure once instead of swallowing it. A bare
                                     // `catch {}` here is exactly how v68.5.35's missing blob entry
@@ -2139,6 +2146,60 @@
         console.log('[AD DEBUG] Signed-out backup tokens refused for ' + streamInfo.SignedOutRefusedTypes.size + ' backup types in a row on this channel (' + [...streamInfo.SignedOutRefusedTypes].join(', ') + '; last: ' + reason + ') — requesting its backups signed in from now on');
         return true;
     }
+    // Testing (715.0.99): mark a switch between main and a backup with #EXT-X-DISCONTINUITY, as Twitch marks its own
+    // stitched ads (GiginoTV/Twitch-Adblock 1.2.4). The player fetches by number, so this marks the old playlist's last full
+    // segment + 1 through its last prefetch hint + 1 (a prefetch may already be loading from the old source), for as long as
+    // they are in the window. No DISCONTINUITY-SEQUENCE, as Twitch sends none. Serialized into the worker blob.
+    function markSourceSwitch(streamInfo, textStr) {
+        if (!streamInfo || !streamInfo.ServedSource || typeof textStr !== 'string') { return textStr; }
+        const seqMatch = textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
+        if (!seqMatch) { return textStr; }
+        const firstSeq = parseInt(seqMatch[1], 10);
+        const lines = textStr.split('\n');
+        const numbered = [];
+        let seq = firstSeq;
+        let lastFull = -1;
+        let blockStart = -1;
+        let blockTagged = false;
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME') || l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE') || l === '#EXT-X-DISCONTINUITY') {
+                if (blockStart === -1) { blockStart = i; }
+                if (l === '#EXT-X-DISCONTINUITY') { blockTagged = true; }
+                continue;
+            }
+            if (l.startsWith('#EXTINF') || l.startsWith('#EXT-X-TWITCH-PREFETCH:')) {
+                numbered.push({ at: blockStart === -1 ? i : blockStart, seq: seq, tagged: blockTagged });
+                if (l.startsWith('#EXTINF')) { lastFull = seq; }
+                seq++;
+            }
+            if (l.startsWith('#')) { blockStart = -1; blockTagged = false; }
+        }
+        if (streamInfo.LastServedSource && streamInfo.LastServedSource !== streamInfo.ServedSource && streamInfo.LastServedFullSeq >= 0) {
+            streamInfo.SwitchTagFrom = streamInfo.LastServedFullSeq + 1;
+            streamInfo.SwitchTagTo = streamInfo.LastServedSeq + 1;
+            console.log('[AD DEBUG] Source switch ' + streamInfo.LastServedSource + ' → ' + streamInfo.ServedSource + ': marking segment ' + (streamInfo.SwitchTagFrom === streamInfo.SwitchTagTo ? streamInfo.SwitchTagFrom : streamInfo.SwitchTagFrom + '-' + streamInfo.SwitchTagTo) + ' with #EXT-X-DISCONTINUITY (this playlist starts at ' + firstSeq + ')');
+        }
+        streamInfo.LastServedSource = streamInfo.ServedSource;
+        if (lastFull >= 0) {
+            streamInfo.LastServedFullSeq = lastFull;
+            streamInfo.LastServedSeq = seq - 1;
+        }
+        if (streamInfo.SwitchTagTo < 0) { return textStr; }
+        if (firstSeq > streamInfo.SwitchTagTo) {
+            streamInfo.SwitchTagFrom = -1;
+            streamInfo.SwitchTagTo = -1;
+            return textStr;
+        }
+        let inserted = 0;
+        for (let k = numbered.length - 1; k >= 0; k--) {
+            const n = numbered[k];
+            if (n.seq < streamInfo.SwitchTagFrom || n.seq > streamInfo.SwitchTagTo || n.tagged) { continue; }
+            lines.splice(n.at, 0, '#EXT-X-DISCONTINUITY');
+            inserted++;
+        }
+        return inserted > 0 ? lines.join('\n') : textStr;
+    }
     function describeBackupSwitch(mainText, backupText) {
         // How a backup's segment numbering lines up with main's, by Twitch's clock (PROGRAM-DATE-TIME): the player goes on
         // by number, so an offset means it skips or repeats that many segments. Measured on main's newest listed segment,
@@ -2353,9 +2414,13 @@
         if (!streamInfo) {
             return textStr;
         }
+        streamInfo.ServedSource = 'main';// a backup commit below says otherwise (markSourceSwitch)
         if (HasTriggeredPlayerReload) {
             HasTriggeredPlayerReload = false;
             streamInfo.LastPlayerReload = Date.now();
+            streamInfo.LastServedSource = '';// a new player: nothing to mark a switch against (markSourceSwitch)
+            streamInfo.SwitchTagFrom = -1;
+            streamInfo.SwitchTagTo = -1;
         }
         if (!streamInfo.LoggedOfflineTransition && textStr.includes('#EXT-X-ENDLIST') && !textStr.includes('#EXTINF:')) {
             streamInfo.LoggedOfflineTransition = true;
@@ -3291,6 +3356,7 @@
                     if (switchNote) { console.log('[AD DEBUG] Switch from main to the ' + backupPlayerType + ' backup — ' + switchNote); }
                 }
                 textStr = backupM3u8;
+                streamInfo.ServedSource = backupPlayerType;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
@@ -4052,6 +4118,39 @@
     // with ErrorNetworkIO 17s later, and the stream stayed dead for 23 minutes: the stall check skips a paused player.
     // Armed only by our own pause/play, so a pause by the viewer or by Twitch is never taken for a stopped player. One hard
     // reload, at most once per 5 minutes. Not on iOS, where a reloaded element needs a tap to start anyway.
+    // Twitch's error screen (.content-overlay-gate, "Error #2000") stayed up until the viewer clicked. On the player's
+    // 'PlayerError' event (the one FrankerFaceZ's reset button uses), check 6s later: screen still up and not playing, one
+    // hard reload, at most once per 5 minutes; never on iOS or offline. From GiginoTV/Twitch-Adblock.
+    function watchPlayerErrors(component) {
+        try {
+            const events = component && component.props && component.props.playerEvents;
+            if (!events || typeof events.addEventListener !== 'function' || events.tasErrorWatched) { return; }
+            events.tasErrorWatched = true;
+            events.addEventListener('PlayerError', () => {
+                clearTimeout(watchPlayerErrors.timer);
+                watchPlayerErrors.timer = setTimeout(checkPlayerErrorScreen, 6000);
+            });
+        } catch {}
+    }
+    function checkPlayerErrorScreen() {
+        try {
+            if (iosSoftReload || isOfflineNow()) { return; }
+            if (Date.now() - (checkPlayerErrorScreen.reloadedAt || 0) < 300000) { return; }
+            const gate = document.querySelector('.content-overlay-gate');
+            if (!gate) { return; }
+            const pm = getPlayerAndState();
+            const player = pm && pm.player;
+            if (!player) { return; }
+            let state = '';
+            try { state = String(player.getState?.() || ''); } catch {}
+            if (state === 'Playing') { return; }
+            checkPlayerErrorScreen.reloadedAt = Date.now();
+            const text = (gate.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            console.log('[AD DEBUG] Twitch player error screen still up 6s after a PlayerError (' + (text || 'no text') + '; state ' + (state || 'unknown') + ') — hard reload');
+            doTwitchPlayerTask(false, true, 'early', true, true);
+            logRecoveryOutcome('Player-error reload', 6000);
+        } catch {}
+    }
     function checkStoppedAfterStallFix() {
         clearTimeout(checkStoppedAfterStallFix.timer);
         checkStoppedAfterStallFix.timer = setTimeout(() => {
@@ -5359,6 +5458,7 @@
             return null;
         }
         let player = findReactNode(reactRootNode, node => node.setPlayerActive && node.props && node.props.mediaPlayerInstance);
+        watchPlayerErrors(player);
         player = player && player.props && player.props.mediaPlayerInstance ? player.props.mediaPlayerInstance : null;
         if (player?.playerInstance) {
             player = player.playerInstance;

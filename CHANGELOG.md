@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+- **vaft 68.5.138 / vaft-testing 715.0.99 — recovery from Twitch's error screen.** When Twitch's player showed its error screen ("Error #2000" and the like), it stayed there until you clicked, unless vaft's own stall fix had stopped the player. Now, if the screen is still up 6 seconds after the player reports the error, vaft reloads the player once (at most once every 5 minutes; not on iPhone/iPad or while offline). The log line includes the screen's text. Idea from GiginoTV/Twitch-Adblock.
+- **vaft-testing 715.0.99 — switches between your stream and a replacement stream are marked for the player.** Twitch marks the start and end of its own ads in the playlist (`#EXT-X-DISCONTINUITY`); vaft's switches were unmarked. Testing now marks them, to see whether that helps with the gap, frozen picture or audio drift that can follow a switch. Each switch logs `Source switch main → <type>: marking segment N-M …`. Idea from GiginoTV/Twitch-Adblock.
+
 ### Fixed
 - **vaft 68.5.137 / vaft-testing 715.0.98 — replacement streams on channels that refuse signed-out requests, and less to tie them to your account.** Since 68.5.126 vaft requests its replacement streams signed out. A channel that needs a login to watch, such as an age-restricted one, refuses those requests, so every replacement failed and each ad was blanked for its whole length. Once 3 different stream types are refused in a row on a channel, vaft now requests that channel's replacements signed in, as before 68.5.126, and says so once (`Signed-out backup tokens refused for 3 backup types in a row on this channel …`). A single type that fails now and then cannot trigger it, and neither can Twitch being down or rate-limiting. Signed-out replacement streams also no longer reuse your page's playback session ID, which tied each of them to your signed-in page. Both ideas come from Helli24/TwitchAdSolutions 68.20.0 (which credits #370) and TTV-AB 36.0.0.
 

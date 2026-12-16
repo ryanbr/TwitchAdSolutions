@@ -1183,6 +1183,7 @@ const asyncChecks = (async () => {
             console: { log: (m) => logs.push(String(m)), error() {} },
             processM3U8: async () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
             removeClientSideAdSlotMarkers: (t) => t,
+            markSourceSwitch: (si, t) => t, StreamInfosByUrl: {},
             M3U8Whitelist: new Set(['https://x/v/a.m3u8']),
             stripAdSegments: () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
         }, over || {});
@@ -8387,8 +8388,8 @@ function playerWarningGate() {
             const fiber = { stateNode: {}, child: null, sibling: null };
             const root = { _reactRootContainer: { _internalRoot: { current: fiber } } };
             const doc = { querySelector: (sel) => (sel === '#root' ? root : sel === '.video-player' ? (container ? {} : null) : null) };
-            const get = new Function('document', 'Date', 'console', 'let cachedRootNode = null;\n' + extractFunction(file, 'getPlayerAndState') + '\nreturn getPlayerAndState;')(
-                doc, { now: () => now }, { log: (m) => logs.push(m) });
+            const get = new Function('document', 'Date', 'console', 'watchPlayerErrors', 'let cachedRootNode = null;\n' + extractFunction(file, 'getPlayerAndState') + '\nreturn getPlayerAndState;')(
+                doc, { now: () => now }, { log: (m) => logs.push(m) }, () => {});
             for (let i = 0; i < 15; i++) { get(); now += 2000; }// 30s on a directory page
             assert.deepStrictEqual(logs, [], 'nothing on a page without a player');
             container = true;
@@ -9820,6 +9821,8 @@ asyncChecks.then(() => {
     behindBackupSkipped();
     backupSwitchGap();
     stoppedPlayerReload();
+    playerErrorReload();
+    switchDiscontinuity();
     avOffsetLog();
     bufferingPauseNotIntent();
     liveSequenceLagRule();
@@ -10603,7 +10606,7 @@ function backupSwitchGap() {
             assert.strictEqual(extractFunction(file, 'describeBackupSwitch'), extractFunction(VAFT[0], 'describeBackupSwitch'));
             const src = read(file);
             assert.ok(src.includes('${describeBackupSwitch.toString()}'), 'serialized into the worker blob');
-            assert.ok(src.indexOf("const switchNote = describeBackupSwitch(textStr, backupM3u8);") < src.indexOf('                textStr = backupM3u8;\n                streamInfo.LastCommittedBackupPlayerType'), 'read main before it is replaced');
+            assert.ok(src.indexOf("const switchNote = describeBackupSwitch(textStr, backupM3u8);") < src.indexOf('                textStr = backupM3u8;\n'), 'read main before it is replaced');
         });
     }
 }
@@ -10651,8 +10654,146 @@ function stoppedPlayerReload() {
                 assert.ok(dt.startsWith('    function doTwitchPlayerTask(isPausePlay, isReload, reloadKind, forceReload, stoppedPlayer) {'));
                 assert.ok(/if \(wasPaused\) \{[\s\S]*?if \(playerBufferState\.userPauseIntent\) \{[\s\S]*?return;\n {12}\}\n[\s\S]*?if \(!stoppedPlayer\) \{/.test(dt),
                     'only the stopped-player reload goes ahead on a paused player, after the viewer-pause check');
-                assert.strictEqual((src.match(/doTwitchPlayerTask\([^)]*, true, true\)/g) || []).length, 1, 'only checkStoppedAfterStallFix passes stoppedPlayer');
+                assert.strictEqual((src.match(/doTwitchPlayerTask\([^)]*, true, true\)/g) || []).length, 2, 'only checkStoppedAfterStallFix and checkPlayerErrorScreen pass stoppedPlayer');
+                for (const fn of ['checkStoppedAfterStallFix', 'checkPlayerErrorScreen']) { assert.ok(extractFunction(file, fn).includes('doTwitchPlayerTask(false, true, \'early\', true, true);'), fn); }
             }
         });
     }
+}
+
+// Twitch's error screen ("Error #2000") stayed up until the viewer clicked unless our own stall fix had stopped the
+// player. watchPlayerErrors hooks the player's 'PlayerError' event; checkPlayerErrorScreen reloads once, 6s later, if
+// the screen is still up and the player is not playing (from GiginoTV/Twitch-Adblock).
+function playerErrorReload() {
+    console.log('--- Twitch player error screen: one hard reload ---');
+    for (const file of VAFT) {
+        check(file + ': a PlayerError whose screen is still up 6s later gets one hard reload', () => {
+            const src = read(file);
+            const make = (env) => new Function('iosSoftReload', 'isOfflineNow', 'document', 'getPlayerAndState', 'doTwitchPlayerTask', 'logRecoveryOutcome', 'console', 'setTimeout', 'clearTimeout', 'Date',
+                extractFunction(file, 'watchPlayerErrors') + '\n' + extractFunction(file, 'checkPlayerErrorScreen') + '\nreturn { watchPlayerErrors, checkPlayerErrorScreen };')(
+                !!env.ios, () => !!env.offline, { querySelector: (sel) => (sel === '.content-overlay-gate' && env.gate ? { textContent: env.gate } : null) },
+                () => (env.noPlayer ? null : { player: { getState: () => env.state || 'Idle' } }), (...a) => env.tasks.push(a), (...a) => env.outcomes.push(a),
+                { log: (m) => env.logs.push(String(m)) },
+                (fn, ms) => { env.timers.push({ fn, ms, live: true }); return env.timers.length; }, (id) => { if (env.timers[id - 1]) { env.timers[id - 1].live = false; } }, { now: () => env.now });
+            const envFor = (o) => Object.assign({ gate: '\n  Error #2000\n  There was a network error.  ', now: 1000000, tasks: [], outcomes: [], logs: [], timers: [] }, o);
+            const e = envFor({});
+            const fns = make(e);
+            const listeners = [];
+            const events = { addEventListener: (type, fn) => listeners.push([type, fn]) };
+            fns.watchPlayerErrors({ props: { playerEvents: events } });
+            fns.watchPlayerErrors({ props: { playerEvents: events } });
+            fns.watchPlayerErrors(null);
+            fns.watchPlayerErrors({ props: {} });
+            assert.deepStrictEqual(listeners.map((l) => l[0]), ['PlayerError'], 'one listener per events object');
+            listeners[0][1](); listeners[0][1]();
+            assert.deepStrictEqual(e.timers.map((t) => [t.ms, t.live]), [[6000, false], [6000, true]], 'a second error restarts the 6s wait');
+            e.timers[1].fn();
+            assert.deepStrictEqual(e.tasks, [[false, true, 'early', true, true]]);
+            assert.deepStrictEqual(e.logs, ['[AD DEBUG] Twitch player error screen still up 6s after a PlayerError (Error #2000 There was a network error.; state Idle) — hard reload']);
+            assert.deepStrictEqual(e.outcomes, [['Player-error reload', 6000]]);
+            e.now += 200000; fns.checkPlayerErrorScreen();
+            assert.strictEqual(e.tasks.length, 1, 'at most once per 5 minutes');
+            e.now += 101000; fns.checkPlayerErrorScreen();
+            assert.strictEqual(e.tasks.length, 2);
+            for (const [o, why] of [[{ gate: null }, 'no error screen'], [{ state: 'Playing' }, 'playing again'], [{ ios: true }, 'iOS'], [{ offline: true }, 'offline'],
+                [{ noPlayer: true }, 'no player']]) {
+                const x = envFor(o); make(x).checkPlayerErrorScreen();
+                assert.deepStrictEqual([x.tasks.length, x.logs.length], [0, 0], why);
+            }
+            assert.ok(src.includes("let player = findReactNode(reactRootNode, node => node.setPlayerActive && node.props && node.props.mediaPlayerInstance);\n        watchPlayerErrors(player);\n"), 'hooked from the player lookup, on the component');
+            for (const fn of ['watchPlayerErrors', 'checkPlayerErrorScreen']) { assert.strictEqual(extractFunction(file, fn), extractFunction(VAFT[0], fn), fn + ' identical in all four'); }
+        });
+    }
+}
+
+// Testing: a switch between the main stream and a backup is marked with #EXT-X-DISCONTINUITY on the segment numbers
+// just past what the last served playlist listed (from GiginoTV/Twitch-Adblock, which tagged the new playlist's first
+// segment instead).
+function switchDiscontinuity() {
+    console.log('--- testing: source switches marked with #EXT-X-DISCONTINUITY ---');
+    const mk = (first, full, hints, discBefore) => {
+        const out = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:6', '#EXT-X-MEDIA-SEQUENCE:' + first];
+        for (let i = 0; i < full; i++) {
+            const n = first + i;
+            if (n === discBefore) { out.push('#EXT-X-DISCONTINUITY'); }
+            out.push('#EXT-X-PROGRAM-DATE-TIME:2026-12-16T00:00:' + String(n % 60).padStart(2, '0') + '.000Z', '#EXTINF:2.000,live', 'https://x/s' + n + '.ts');
+        }
+        for (let h = 0; h < hints; h++) { out.push('#EXT-X-TWITCH-PREFETCH:https://x/s' + (first + full + h) + '.ts'); }
+        return out.join('\n');
+    };
+    // The numbers each #EXT-X-DISCONTINUITY lands before, read back from the output.
+    const tagged = (text) => {
+        const lines = text.split('\n');
+        let seq = Number(text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1]);
+        const out = [];
+        let pending = false;
+        for (const l of lines) {
+            if (l === '#EXT-X-DISCONTINUITY') { pending = true; continue; }
+            if (l.startsWith('#EXTINF') || l.startsWith('#EXT-X-TWITCH-PREFETCH:')) { if (pending) { out.push(seq); } pending = false; seq++; }
+        }
+        return out;
+    };
+    for (const file of VAFT.filter((f) => /testing/.test(f))) {
+        check(file + ': a switch is marked on the numbers the player can fetch next, and only there', () => {
+            const src = read(file);
+            const logs = [];
+            const mark = new Function('console', extractFunction(file, 'markSourceSwitch') + '\nreturn markSourceSwitch;')({ log: (m) => logs.push(String(m)) });
+            const fresh = () => ({ ServedSource: 'main', LastServedSource: '', LastServedFullSeq: -1, LastServedSeq: -1, SwitchTagFrom: -1, SwitchTagTo: -1 });
+            const si = fresh();
+            const main = mk(100, 15, 2);
+            assert.strictEqual(mark(si, main), main, 'the first playlist is untouched');
+            assert.deepStrictEqual([si.LastServedFullSeq, si.LastServedSeq], [114, 116]);
+            si.ServedSource = 'embed';
+            const b1 = mark(si, mk(105, 15, 2));
+            assert.deepStrictEqual(tagged(b1), [115, 116, 117], 'last full + 1 through last prefetch hint + 1');
+            assert.ok(b1.includes('#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME'), 'placed before the segment\'s own tags');
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Source switch main → embed: marking segment 115-117 with #EXT-X-DISCONTINUITY (this playlist starts at 105)']);
+            assert.deepStrictEqual(tagged(mark(si, mk(106, 15, 2))), [115, 116, 117], 'kept on the next poll');
+            assert.deepStrictEqual(tagged(mark(si, mk(106, 15, 2, 116))), [115, 116, 117], 'a segment Twitch already marked is not marked twice');
+            assert.strictEqual((mark(si, mk(106, 15, 2, 116)).match(/#EXT-X-DISCONTINUITY\n/g) || []).length, 3);
+            assert.strictEqual(logs.length, 1, 'logged once per switch');
+            assert.deepStrictEqual(tagged(mark(si, mk(117, 15, 2))), [117], 'leaves with the window');
+            const past = mk(118, 15, 2);
+            assert.strictEqual(mark(si, past), past);
+            assert.deepStrictEqual([si.SwitchTagFrom, si.SwitchTagTo], [-1, -1], 'cleared once past');
+            // Back to main, whose own numbering is two behind; the backup's last poll listed 132 + hints 133, 134.
+            si.ServedSource = 'main';
+            assert.deepStrictEqual(tagged(mark(si, mk(118, 15, 2))), [133, 134], 'prefetch hints of the new source are marked too');
+            assert.ok(logs[1].includes('embed → main: marking segment 133-135'));
+            // An old playlist with no prefetch hints marks one number.
+            const s2 = fresh();
+            mark(s2, mk(100, 15, 0));
+            s2.ServedSource = 'site';
+            assert.deepStrictEqual(tagged(mark(s2, mk(100, 16, 0))), [115]);
+            assert.ok(logs[2].includes('main → site: marking segment 115 with'));
+            // No switch, nothing marked; a playlist without numbering is left alone.
+            const s3 = fresh();
+            mark(s3, mk(100, 15, 2));
+            const same = mk(101, 15, 2);
+            assert.strictEqual(mark(s3, same), same);
+            assert.strictEqual(mark(s3, '#EXTM3U\n#EXTINF:2.000,live\nhttps://x/a.ts'), '#EXTM3U\n#EXTINF:2.000,live\nhttps://x/a.ts');
+            assert.strictEqual(mark(undefined, same), same);
+            // Wiring: the source is set per poll, applied to what the player is handed, and serialized.
+            assert.ok(src.includes('const processedText = markSourceSwitch(StreamInfosByUrl[url], removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch)));'));
+            assert.ok(src.includes("        streamInfo.ServedSource = 'main';// a backup commit below says otherwise (markSourceSwitch)\n        if (HasTriggeredPlayerReload) {"));
+            assert.ok(src.includes('                textStr = backupM3u8;\n                streamInfo.ServedSource = backupPlayerType;\n'));
+            assert.ok(src.includes('${markSourceSwitch.toString()}'));
+            // A reload replaces the player: the processM3U8 block that notes it forgets the last source, so the new
+            // player's first playlist is not marked as a switch.
+            const reloadBlock = src.slice(src.indexOf('        if (HasTriggeredPlayerReload) {'), src.indexOf('        if (HasTriggeredPlayerReload) {') + 400);
+            assert.ok(/streamInfo\.LastServedSource = '';[^\n]*\n\s+streamInfo\.SwitchTagFrom = -1;\n\s+streamInfo\.SwitchTagTo = -1;\n\s+\}/.test(reloadBlock), 'reset on reload');
+            const s4 = fresh();
+            mark(s4, mk(100, 15, 2));
+            s4.LastServedSource = ''; s4.SwitchTagFrom = -1; s4.SwitchTagTo = -1;
+            s4.ServedSource = 'embed';
+            const afterReload = mk(105, 15, 2);
+            assert.strictEqual(mark(s4, afterReload), afterReload, 'nothing marked on the first playlist after a reload');
+            const csi = extractFunction(file, 'createStreamInfo');
+            for (const f of ['ServedSource', 'LastServedSource', 'LastServedFullSeq', 'LastServedSeq', 'SwitchTagFrom', 'SwitchTagTo']) { assert.ok(new RegExp('^ {12}' + f + ':', 'm').test(csi), f + ' declared'); }
+            assert.strictEqual(extractFunction(file, 'markSourceSwitch'), extractFunction('vaft/vaft_testing.user.js', 'markSourceSwitch'));
+        });
+    }
+    check('release pair: no switch marking', () => {
+        for (const f of VAFT.filter((x) => !/testing/.test(x))) { assert.ok(!read(f).includes('markSourceSwitch'), f); }
+    });
 }
