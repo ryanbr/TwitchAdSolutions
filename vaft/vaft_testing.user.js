@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.101
+// @version      715.0.102
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 816;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 817;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -413,7 +413,12 @@
     let vodAdBlockCount = 0;
     // Twitch is a single-page app, so the page type is checked per request, not at load.
     function shouldBlockVodAdRequest(url, transport) {
-        if (DisableVodAdBlock || !/^\/(videos\/\d+|[^/]+\/v\/\d+)/.test(document.location.pathname)) return false;
+        if (DisableVodAdBlock) return false;
+        // A replay page (/videos/<id>, /<channel>/v/<id>), or the embedded player showing one: the iframe other
+        // sites embed is player.twitch.tv/?video=v<id>, whose path is / (68.5.141).
+        const loc = document.location;
+        if (!/^\/(videos\/\d+|[^/]+\/v\/\d+)/.test(loc.pathname)
+            && !(loc.hostname === 'player.twitch.tv' && /[?&]video=v?\d+/.test(loc.search))) return false;
         let host = '';
         try { host = new URL(String(url), document.location.href).hostname.toLowerCase(); } catch { return false; }
         if (!VodAdRequestHosts.some((re) => re.test(host))) return false;

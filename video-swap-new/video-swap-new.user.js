@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (video-swap-new)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      1.114
+// @version      1.115
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js
 // @description  Multiple solutions for blocking Twitch ads (video-swap-new)
@@ -47,7 +47,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 82;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 83;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -193,6 +193,29 @@
             const parsed = new URL(raw, document.location.href);
             return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
         } catch { return ''; }
+    }
+    // Replay (VOD) ad blocking, as in vaft (68.5.20): a replay plays from usher /vod/, so its ads are
+    // client-side only, and failing these requests like a network block makes the player go on to the video.
+    // Live pages are never touched: the page test runs first. Opt out with twitchAdSolutions_disableVodAdBlock.
+    let DisableVodAdBlock = false;
+    try { DisableVodAdBlock = localStorage.getItem('twitchAdSolutions_disableVodAdBlock') === 'true'; } catch {}
+    const VodAdRequestHosts = [CsaiAdHost, /(^|\.)amazon-adsystem\.com$/];
+    let vodAdBlockCount = 0;
+    function shouldBlockVodAdRequest(url, transport) {
+        if (DisableVodAdBlock) return false;
+        // A replay page (/videos/<id>, /<channel>/v/<id>), or the embedded player showing one: the iframe other
+        // sites embed is player.twitch.tv/?video=v<id>, whose path is / (68.5.141).
+        const loc = document.location;
+        if (!/^\/(videos\/\d+|[^/]+\/v\/\d+)/.test(loc.pathname)
+            && !(loc.hostname === 'player.twitch.tv' && /[?&]video=v?\d+/.test(loc.search))) return false;
+        let host = '';
+        try { host = new URL(String(url), document.location.href).hostname.toLowerCase(); } catch { return false; }
+        if (!VodAdRequestHosts.some((re) => re.test(host))) return false;
+        const n = ++vodAdBlockCount;
+        if (n === 1 || n % 10 === 0) {
+            console.log('[AD DEBUG] Blocked replay (VOD) ad request (' + transport + ') #' + n + ' — ' + host);
+        }
+        return true;
     }
     let twitchPlayerAndState = null;
     let localStorageHookFailed = false;
@@ -1603,6 +1626,9 @@
                     }
                 }
             }
+            if (shouldBlockVodAdRequest(requestUrl, 'fetch')) {
+                return Promise.reject(new TypeError('Failed to fetch'));
+            }
             return realFetch.apply(this, arguments);
         }, 'fetch');
     }
@@ -2064,6 +2090,10 @@
                 loggedCsaiTypes.add(xhrKey);
                 console.log('[AD DEBUG] CSAI ad request (XHR) detected — type: ' + csaiType);
             }
+        }
+        if (shouldBlockVodAdRequest(url, 'xhr')) {
+            // .invalid never resolves, so the request fails with an ordinary network error.
+            arguments[1] = 'https://blocked-vod-ad.invalid/';
         }
         return realXHROpen.apply(this, arguments);
     }, 'open');

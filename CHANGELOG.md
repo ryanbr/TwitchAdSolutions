@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.141 / vaft-testing 715.0.102 / video-swap-new 1.115 / strip 1.21 — replay (VOD) ads blocked in every script, and on embedded replays.** Replay ads are client-side only, and only vaft blocked them. video-swap-new and strip now do the same, and every script also blocks them in Twitch's embedded player when it shows a replay (`player.twitch.tv/?video=…`, as embedded on other sites). Live streams are not affected. Opt out with `twitchAdSolutions_disableVodAdBlock` set to `true`.
+
 ### Changed
 - **vaft 68.5.140 / vaft-testing 715.0.101 — every backup stream gets its own playback session, and testing tries Twitch's mobile feed player.** Backup streams fetched while signed in reused the page's playback session ID, which ties them to the page; they now get a fresh one, as signed-out backups already did. The testing version also tries `mobile_feed` (Twitch's mobile app feed player) after `mobile_web`. Both from TTV-AB.
 
