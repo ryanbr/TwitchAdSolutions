@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 228;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 229;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2796,9 +2796,12 @@ twitch-videoad.js text/javascript
                     playerTypesToTry.push(streamInfo.LastCommittedBackupPlayerType);
                 }
             }
-            // Main held through the ad (see the numbering check before the commit): no search for 20s, then one
-            // full search, the backup hold's rhythm. Set only on AVC streams, so isEnhanced needs no test here.
-            const holdingMain = streamInfo.MainHeldForAdsAt > 0 && (Date.now() - streamInfo.MainHeldForAdsAt) < 20000;
+            // Main held through the ad (see the numbering check before the commit): no further search this break
+            // (68.5.143, testing since 715.0.84). This re-searched every 20s; in seven held field breaks every re-search
+            // came back numbered from 0 with its own ad, ~6 fresh tokens each time, each a new session Twitch can give
+            // an ad to, while main releases itself when its ad ends. The held-session recheck still runs. Cleared at
+            // break start, teardown and on any commit. Set only on AVC streams, so isEnhanced needs no test here.
+            const holdingMain = streamInfo.MainHeldForAdsAt > 0;
             if (holdingMain) { playerTypesToTry.length = 0; }
             let freezeSwitch = null;// a clean type found during a freeze, reported once the commit is final
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
