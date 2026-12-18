@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft-testing)
 // @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      715.0.104
+// @version      715.0.105
 // @description  Multiple solutions for blocking Twitch ads (vaft testing variant)
 // @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
 // @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft_testing.user.js
@@ -48,7 +48,7 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 819;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 820;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft-testing v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -563,6 +563,7 @@
                     ${describeReleaseJump.toString()}
                     ${describeBackupSwitch.toString()}
                     ${markSourceSwitch.toString()}
+                    ${describeLiveSequenceRenumber.toString()}
                     ${noteSignedOutBackupFailure.toString()}
                     ${isSameCodecVariant.toString()}
                     ${fetchWithTimeout.toString()}
@@ -2156,6 +2157,48 @@
         console.log('[AD DEBUG] Signed-out backup tokens refused for ' + streamInfo.SignedOutRefusedTypes.size + ' backup types in a row on this channel (' + [...streamInfo.SignedOutRefusedTypes].join(', ') + '; last: ' + reason + ') — requesting its backups signed in from now on');
         return true;
     }
+    // Testing (715.0.105, log-only): what a backup's numbers would be if renumbered into main's by Twitch's own live
+    // numbering, as twizen-adblock renumbers its clean source. Every playlist numbers live segments with
+    // #EXT-X-TWITCH-LIVE-SEQUENCE the same way in every session: in the header it numbers the first listed segment and
+    // advances one per segment like MEDIA-SEQUENCE (45 of 46 clean poll pairs in the fixtures), and after an ad block Twitch
+    // repeats it in the body. Takes the newest live segment carrying it in each playlist, maps the backup's newest segment
+    // into main's numbering and compares that with main's newest, in numbers and by PROGRAM-DATE-TIME. '' when either
+    // playlist has no live segment with a live number. Never throws. Serialized into the worker blob.
+    function describeLiveSequenceRenumber(mainText, backupText) {
+        try {
+            const read = (text) => {
+                let seq = parseInt((text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                if (!Number.isFinite(seq)) { return null; }
+                let live = null, newest = null, last = -1, edge = 0, pdt = 0;
+                for (const l of text.split('\n')) {
+                    if (l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) {
+                        live = parseInt(l.slice(28), 10);
+                        if (!Number.isFinite(live)) { live = null; }
+                    } else if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
+                        pdt = Date.parse(l.slice(25).trim()) || 0;
+                    } else if (l.startsWith('#EXTINF:')) {
+                        if (l.includes(',live') && live !== null) { newest = { seq: seq, live: live }; live++; } else { live = null; }
+                        last = seq;
+                        edge = pdt;
+                        pdt = 0;
+                        seq++;
+                    }
+                }
+                return newest ? { newest: newest, last: last, edge: edge } : null;
+            };
+            const m = read(mainText);
+            const b = read(backupText);
+            if (!m || !b) { return ''; }
+            const renumbered = b.last - b.newest.seq + b.newest.live + (m.newest.seq - m.newest.live);
+            const apart = renumbered - m.last;
+            const secs = m.edge > 0 && b.edge > 0 ? (b.edge - m.edge) / 1000 : NaN;
+            return 'renumbered by Twitch\'s live sequence, its newest segment #' + b.last + ' would be #' + renumbered + ' against main\'s #' + m.last
+                + ' (' + (apart === 0 ? 'in line' : Math.abs(apart) + ' ' + (apart > 0 ? 'ahead' : 'behind'))
+                + (Number.isFinite(secs) ? '; by their timestamps the backup\'s newest segment is ' + (Math.abs(secs) < 0.05 ? 'level with main\'s' : Math.abs(secs).toFixed(1) + 's ' + (secs > 0 ? 'after' : 'before') + ' main\'s') : '') + ')';
+        } catch {
+            return '';
+        }
+    }
     // Testing (715.0.99): mark a switch between main and a backup with #EXT-X-DISCONTINUITY, as Twitch marks its own
     // stitched ads (GiginoTV/Twitch-Adblock 1.2.4). The player fetches by number, so this marks the old playlist's last full
     // segment + 1 through its last prefetch hint + 1 (a prefetch may already be loading from the old source), for as long as
@@ -3309,6 +3352,23 @@
             // against main at 213 left the player paused 42s until a reload. Then main is kept and its own ad
             // blanked, so the numbering never jumps and the early release continues into live. Not on HEVC/AV1,
             // where a blanked segment is error 4000. Backups that share main's numbering (within 10 either way) and are dated within 20s of it are never affected.
+            // Testing (715.0.105, log-only): when the check below would refuse a backup for its numbering, say what renumbering
+            // it by Twitch's live sequence would give, once per type per break. Nothing is served differently.
+            if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled && !streamInfo.BreakCommitNotes.has('renum:' + backupPlayerType)) {
+                const renumMain = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                const renumBackup = parseInt((backupM3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+                const renumMainEnd = renumMain + (textStr.match(/^#EXTINF:/gm) || []).length;
+                const renumBackupEnd = renumBackup + (backupM3u8.match(/^#EXTINF:/gm) || []).length;
+                if (renumBackup < renumMain - 10 || renumBackupEnd > renumMainEnd + 10) {
+                    const renum = describeLiveSequenceRenumber(textStr, backupM3u8);
+                    const renumKey = (renum ? 'renum:' : 'renumx:') + backupPlayerType;
+                    if (!streamInfo.BreakCommitNotes.has(renumKey)) {
+                        streamInfo.BreakCommitNotes.add(renumKey);
+                        console.log('[AD DEBUG] Numbering check: the ' + backupPlayerType + ' backup (#' + renumBackup + '-' + (renumBackupEnd - 1) + ', main #' + renumMain + '-' + (renumMainEnd - 1) + ') '
+                            + (renum || 'has no live segment with a live sequence number on this poll, so it cannot be renumbered yet') + ' — log only, served as before');
+                    }
+                }
+            }
             if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {
                 const mainSeqNow = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
                 const backupSeqNow = parseInt((backupM3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);

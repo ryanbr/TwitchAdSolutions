@@ -7251,6 +7251,78 @@ function recoveryCacheAge() {
 // during an ad gets its own pre-roll and is numbered from 0; mid-stream, a player handed it waits for numbers
 // above the ones it has (2026-12-08: embed at 0-26 against main at 213, paused 42s until a reload). Main is
 // then kept and its own ad blanked, with no snapshot or recovery replay, which would change the numbering.
+// Testing 715.0.105 (log-only): when the numbering check would refuse a backup, the log says what renumbering it by
+// Twitch's #EXT-X-TWITCH-LIVE-SEQUENCE would give (twizen-adblock renumbers its clean source that way).
+function testingLiveSequenceRenumber() {
+    console.log('--- testing: renumbering by Twitch\'s live sequence, log only ---');
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const T0 = Date.parse('2026-11-26T21:16:20.000Z');
+    const at = (k) => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(T0 + k * 2000).toISOString();
+    // A page opened during a pre-roll: main numbered from 0 (here 28), live sequence 6845 on its first segment.
+    const main = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:28', '#EXT-X-TWITCH-LIVE-SEQUENCE:6845',
+        at(0), '#EXTINF:2.000,live', 'm1.ts', at(1), '#EXTINF:2.000,live', 'm2.ts', at(2), '#EXTINF:2.000,live', 'm3.ts'].join('\n');
+    // A fresh clean session at the same moment, numbered like the stream in progress.
+    const backup = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:6845', '#EXT-X-TWITCH-LIVE-SEQUENCE:6845',
+        at(0), '#EXTINF:2.000,live', 'b1.ts', at(1), '#EXTINF:2.000,live', 'b2.ts', at(2), '#EXTINF:2.000,live', 'b3.ts'].join('\n');
+    // A session still in its own pre-roll: no live segment yet.
+    const preroll = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:0', at(0), '#EXTINF:2.000,Amazon|1', 'a1.ts', at(1), '#EXTINF:2.000,Amazon|1', 'a2.ts'].join('\n');
+    // The same session once its ad is over: the live sequence comes back in the body after the ad block.
+    const afterAd = ['#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:0', at(-2), '#EXTINF:2.000,Amazon|1', 'a1.ts', at(-1), '#EXTINF:2.000,Amazon|1', 'a2.ts',
+        '#EXT-X-DISCONTINUITY', '#EXT-X-TWITCH-LIVE-SEQUENCE:6846', at(1), '#EXTINF:2.000,live', 'c1.ts', at(2), '#EXTINF:2.000,live', 'c2.ts'].join('\n');
+    const helpers = [];
+    for (const file of TESTING) {
+        check(file + ': renumbering maps a backup into main\'s numbering by the live sequence, or says nothing', () => {
+            const src = extractFunction(file, 'describeLiveSequenceRenumber');
+            helpers.push(src);
+            const f = new Function(src + '\nreturn describeLiveSequenceRenumber;')();
+            assert.strictEqual(f(main, backup), 'renumbered by Twitch\'s live sequence, its newest segment #6847 would be #30 against main\'s #30 (in line; by their timestamps the backup\'s newest segment is level with main\'s)');
+            assert.strictEqual(f(main, afterAd), 'renumbered by Twitch\'s live sequence, its newest segment #3 would be #30 against main\'s #30 (in line; by their timestamps the backup\'s newest segment is level with main\'s)');
+            assert.strictEqual(f(main, preroll), '', 'no live segment, so nothing to say');
+            assert.strictEqual(f('#EXTM3U\n#EXTINF:2.000,live\nx.ts', backup), '', 'no MEDIA-SEQUENCE');
+            assert.strictEqual(f(null, backup), '', 'never throws');
+            // One segment behind and 2s earlier.
+            const behind = backup.replace('#EXT-X-MEDIA-SEQUENCE:6845\n#EXT-X-TWITCH-LIVE-SEQUENCE:6845', '#EXT-X-MEDIA-SEQUENCE:6844\n#EXT-X-TWITCH-LIVE-SEQUENCE:6844')
+                .split(at(0)).join('X0').split(at(1)).join(at(0)).split(at(2)).join(at(1)).split('X0').join(at(-1));
+            assert.ok(f(main, behind).includes('would be #29 against main\'s #30 (1 behind; by their timestamps the backup\'s newest segment is 2.0s before main\'s)'), f(main, behind));
+            // On real playlists: a playlist against itself is in line.
+            const fs = require('fs'), path = require('path');
+            const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'midroll-warn-2026-12-03.json'), 'utf8'));
+            const polls = fx.mediaPolls.map((p) => typeof p === 'string' ? p : (p.raw || p.text || '')).filter((p) => p.includes('#EXT-X-TWITCH-LIVE-SEQUENCE'));
+            assert.ok(polls.length > 10);
+            for (const p of polls) { const r = f(p, p); assert.ok(r === '' || r.includes('(in line; by their timestamps the backup\'s newest segment is level with main\'s)'), r); }
+        });
+        check(file + ': the log runs once per type per break, only when the numbering check would refuse, and changes nothing', () => {
+            const proc = extractFunction(file, 'processM3U8');
+            const start = proc.indexOf('            // Testing (715.0.105, log-only)');
+            const end = proc.indexOf('            if (backupM3u8 && streamInfo.IsShowingAd && !isEnhanced && IsAdStrippingEnabled) {', start);
+            assert.ok(start > 0 && end > start, 'log block not found just before the numbering check');
+            const block = proc.slice(start, end);
+            const f = new Function(extractFunction(file, 'describeLiveSequenceRenumber') + '\nreturn describeLiveSequenceRenumber;')();
+            const run = (si, mainText, backupText, type) => {
+                const logs = [];
+                const out = new Function('streamInfo', 'textStr', 'backupM3u8', 'backupPlayerType', 'isEnhanced', 'IsAdStrippingEnabled', 'console', 'describeLiveSequenceRenumber',
+                    block + '\nreturn backupM3u8;')(si, mainText, backupText, type, false, true, { log: (m) => logs.push(String(m)) }, f);
+                assert.strictEqual(out, backupText, 'the backup changed');
+                return logs;
+            };
+            const si = { IsShowingAd: true, BreakCommitNotes: new Set() };
+            const l1 = run(si, main, backup, 'site');
+            assert.strictEqual(l1.length, 1);
+            assert.ok(l1[0].startsWith('[AD DEBUG] Numbering check: the site backup (#6845-6847, main #28-30) renumbered by Twitch\'s live sequence') && l1[0].endsWith(' — log only, served as before'), l1[0]);
+            assert.strictEqual(run(si, main, backup, 'site').length, 0, 'once per type per break');
+            assert.strictEqual(run(si, main, preroll.replace('MEDIA-SEQUENCE:0', 'MEDIA-SEQUENCE:7000'), 'embed').length, 1, 'a type that cannot be renumbered yet is reported');
+            assert.strictEqual(run(si, main, preroll.replace('MEDIA-SEQUENCE:0', 'MEDIA-SEQUENCE:7000'), 'embed').length, 0, 'and only once');
+            assert.strictEqual(run(si, main, afterAd.replace('MEDIA-SEQUENCE:0', 'MEDIA-SEQUENCE:7000'), 'embed').length, 1, 'then once more when it can be renumbered');
+            assert.strictEqual(run({ IsShowingAd: true, BreakCommitNotes: new Set() }, main, main, 'site').length, 0, 'numbered in line: nothing');
+            assert.strictEqual(run({ IsShowingAd: false, BreakCommitNotes: new Set() }, main, backup, 'site').length, 0, 'outside a break: nothing');
+        });
+    }
+    check('testing: describeLiveSequenceRenumber is identical in both testing files', () => {
+        assert.strictEqual(helpers.length, 2);
+        assert.strictEqual(helpers[0], helpers[1]);
+    });
+}
+
 function testingHoldMain() {
     console.log('--- hold main when the backup is numbered far behind it ---');
     const TESTING = VAFT;
@@ -9917,6 +9989,7 @@ asyncChecks.then(() => {
     pinCleanOnly();
     recoveryCacheAge();
     testingHoldMain();
+    testingLiveSequenceRenumber();
     adUrlRewrite();
     streamInfoFieldsDeclared();
     bannerWriteGuard();

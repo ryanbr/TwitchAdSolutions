@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Added
+- **vaft-testing 715.0.105 — a log line testing whether replacement streams can be renumbered to fit the main stream.** When vaft refuses a replacement stream because its segment numbers are far from the main stream's, it holds the main stream and blanks the ad instead. On a page opened during a pre-roll that can happen on every later break, even when a clean replacement exists. Twitch numbers live segments in a second way that is the same in every session, and twizen-adblock renumbers its replacement streams by it. Testing now logs, once per stream type per break, where the refused stream would land if renumbered that way (`Numbering check: the site backup (…) renumbered by Twitch's live sequence, its newest segment #… would be #… against main's #… (in line; …)`). Nothing is served differently; the log is to show whether renumbering would line up before trying it.
+
 ### Fixed
 - **vaft 68.5.144 / vaft-testing 715.0.104 — the number of ads in a break is counted correctly in the log.** vaft took the pod size from the first ad marker it saw, and never updated it. On 2026-12-18 that read 1 on a 5-ad, 75-second break, so the log printed `Pod ad 5 of 1` and `5 of 1 ads marked`. The count now follows the largest pod size Twitch declares and the ads actually marked. When Twitch marks more ads than it declared, the line says so (`Pod ads 1-2 (the pod declared 1) marked`). The early-reload limit, which allows one early reload per ad, follows the same count.
 
