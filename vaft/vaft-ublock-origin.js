@@ -37,7 +37,7 @@ twitch-videoad.js text/javascript
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 229;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2347,8 +2347,9 @@ twitch-videoad.js text/javascript
             if (!streamInfo.IsShowingAd) {
                 streamInfo.IsShowingAd = true;
                 streamInfo.AdBreakStartedAt = Date.now();
-                const podLengthMatch = textStr.match(/X-TV-TWITCH-AD-POD-LENGTH="(\d+)"/);
-                const podLength = podLengthMatch ? parseInt(podLengthMatch[1], 10) : 1;
+                // The largest POD-LENGTH in the window, not the first: on 2026-12-18 (peterbot) detection read 1 with two ads
+                // marked, and the pod ran 5. Raised per poll below as more ads are marked.
+                const podLength = Math.max(1, ...(textStr.match(/X-TV-TWITCH-AD-POD-LENGTH="\d+"/g) || []).map((m) => parseInt(m.slice(27), 10) || 0));
                 // Reset early-reload state for new ad break; allow up to one early reload per ad in pod
                 streamInfo.PodLength = podLength;
                 streamInfo.EarlyReloadTriggered = false;
@@ -2445,8 +2446,12 @@ twitch-videoad.js text/javascript
                     // Each later ad of a pod as Twitch discloses it (the detection line names the first), so a long break
                     // shows its ads' timing rather than only "N of M marked" at the end. Capped for an odd pod.
                     const markedNow = streamInfo.AdDeclaredStarts.size;
+                    // The pod count follows the largest POD-LENGTH seen and the ads actually marked: Twitch marked 5 ads in a
+                    // break whose first POD-LENGTH read 1 (2026-12-18, peterbot), and the log printed "5 of 1".
+                    const declaredPodLength = Math.max(streamInfo.PodLength || 1, ...(textStr.match(/X-TV-TWITCH-AD-POD-LENGTH="\d+"/g) || []).map((m) => parseInt(m.slice(27), 10) || 0));
+                    streamInfo.PodLength = Math.max(declaredPodLength, markedNow);
                     if (markedNow > markedBefore && markedNow >= 2 && markedNow <= 12) {
-                        console.log('[AD DEBUG] Pod ad' + (markedNow - markedBefore > 1 ? 's ' + (markedBefore + 1) + '-' : ' ') + markedNow + ' of ' + (streamInfo.PodLength || '?') + ' marked'
+                        console.log('[AD DEBUG] Pod ad' + (markedNow - markedBefore > 1 ? 's ' + (markedBefore + 1) + '-' : ' ') + markedNow + (markedNow > declaredPodLength ? ' (the pod declared ' + declaredPodLength + ')' : ' of ' + declaredPodLength) + ' marked'
                             + (streamInfo.AdBreakStartedAt ? ' ' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : ''));
                     }
                 }

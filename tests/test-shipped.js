@@ -8527,7 +8527,8 @@ function breakContextLogs() {
             const logs = [];
             let now = 100000;
             const si = { AdDeclaredStarts: new Set(), PodLength: 6, AdBreakStartedAt: 100000 };
-            const run = (starts) => new Function('streamInfo', 'declaredNow', 'console', 'Date', block)(si, { starts }, { log: (m) => logs.push(m) }, { now: () => now });
+            let textStr = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",X-TV-TWITCH-AD-POD-LENGTH="6"';
+            const run = (starts) => new Function('streamInfo', 'declaredNow', 'console', 'Date', 'textStr', block)(si, { starts }, { log: (m) => logs.push(m) }, { now: () => now }, textStr);
             run(['a']);// the first ad: the detection line names it
             now += 2000; run(['a']);// same ad again: nothing
             now += 28000; run(['a', 'b']);
@@ -8537,6 +8538,27 @@ function breakContextLogs() {
             logs.length = 0;
             for (let i = 0; i < 20; i++) { run(['x' + i]); }
             assert.strictEqual(logs.length, 8, 'capped at 12 ads');// sizes 5..12
+        });
+        // 68.5.144 / 715.0.104: 2026-12-18 (peterbot) logged "pod: 1", then "Pod ad 5 of 1": the count was the first
+        // POD-LENGTH at detection and never moved. It now follows the largest POD-LENGTH seen and the ads marked.
+        check(file + ': the pod count follows the largest POD-LENGTH seen and the ads marked, and says when Twitch declared fewer', () => {
+            const fn = extractFunction(file, 'processM3U8');
+            const block = braceFrom(fn, '                if (streamInfo.AdDeclaredStarts) {');
+            const logs = [];
+            const si = { AdDeclaredStarts: new Set(), PodLength: 1, AdBreakStartedAt: 0 };
+            const mk = (n) => '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",X-TV-TWITCH-AD-POD-LENGTH="' + n + '"';
+            const run = (starts, text) => new Function('streamInfo', 'declaredNow', 'console', 'Date', 'textStr', block)(si, { starts }, { log: (m) => logs.push(m) }, { now: () => 0 }, text);
+            run(['a', 'b'], mk(1) + '\n' + mk(1));
+            assert.strictEqual(si.PodLength, 2, 'raised to the ads marked');
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Pod ads 1-2 (the pod declared 1) marked']);
+            logs.length = 0;
+            run(['c'], mk(1) + '\n' + mk(5));
+            assert.strictEqual(si.PodLength, 5, 'raised to the largest POD-LENGTH');
+            assert.deepStrictEqual(logs, ['[AD DEBUG] Pod ad 3 of 5 marked']);
+            run(['d'], 'no markers');
+            assert.strictEqual(si.PodLength, 5, 'never lowered');
+            // Detection takes the largest in the window too, not the first.
+            assert.ok(fn.includes("const podLength = Math.max(1, ...(textStr.match(/X-TV-TWITCH-AD-POD-LENGTH=\"\\d+\"/g) || []).map((m) => parseInt(m.slice(27), 10) || 0));"), 'detection reads the first POD-LENGTH');
         });
         check(file + ': the start-up line names the browser and major version, never the whole user-agent', () => {
             const f = new Function(extractFunction(file, 'describeBrowserForLog') + '\nreturn describeBrowserForLog;')();

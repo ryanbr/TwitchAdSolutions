@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Fixed
+- **vaft 68.5.144 / vaft-testing 715.0.104 — the number of ads in a break is counted correctly in the log.** vaft took the pod size from the first ad marker it saw, and never updated it. On 2026-12-18 that read 1 on a 5-ad, 75-second break, so the log printed `Pod ad 5 of 1` and `5 of 1 ads marked`. The count now follows the largest pod size Twitch declares and the ads actually marked. When Twitch marks more ads than it declared, the line says so (`Pod ads 1-2 (the pod declared 1) marked`). The early-reload limit, which allows one early reload per ad, follows the same count.
+
 ### Changed
 - **vaft 68.5.143 — no new streams opened once vaft holds the main stream through an ad.** When the only replacement streams on offer are numbered far from the main stream, vaft keeps the main stream and blanks its ad. Until now it still searched every stream type again every 20 seconds while doing so. In seven such breaks none of those searches found a usable stream, and each one opened about 6 new sessions that Twitch could give an ad to. vaft now stops searching for the rest of that break, as the testing version has done since 715.0.84. It still rechecks the streams it already found, and the main stream comes back by itself when its ad ends.
 
