@@ -24,6 +24,7 @@ Worth knowing why the v68.5.34 break was invisible: both new helpers *had* behav
 
 - Declare variables in `declareOptions()` (also serialized) or in the inline blob template literal
 - To pass window-scope values to the worker, inject after `declareOptions(self)`: e.g. `ReloadPlayerAfterAd = ${ReloadPlayerAfterAd};`
+- The worker's own blob URL is pasted in the same way and goes through `JSON.stringify(String(twitchBlobUrl))` (all eight files since vaft 68.5.142 / video-swap-new 1.116 / strip 1.22; it was hand-quoted with only `'` escaped as `%27`). `String()` because `new Worker(new URL(...))` is valid. The injection test runs each file's line with a hostile URL and a `URL` object, and fails on any `'${...}'` outside a log line.
 - A **string** injected that way must go through `JSON.stringify` (`ForceAccessTokenPlayerType = ${JSON.stringify(ForceAccessTokenPlayerType)};`), never hand-written quotes: one `'`, `\` or line break in the value breaks the whole blob, and the player type is user-typed. A test round-trips hostile values through every file's injection lines and fails on the old `'${x}'` form (v68.5.57 / 1.103).
 - Regex hoisting or referencing outer-scope variables from these functions causes `ReferenceError`
 
@@ -54,7 +55,7 @@ uBlock files have `twitch-videoad.js text/javascript` as line 1 (not valid JS â€
 
 ## Versions
 
-Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.141/227, video-swap-new 1.115/83, strip 1.21/38, twitch-brave-fix 1.3.4. Testing: vaft 715.0.102/817, video-swap-new -/648. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
+Bump `@version` (userscript header) and `ourTwitchAdSolutionsVersion` together for functional changes. Current: vaft 68.5.142/228, video-swap-new 1.116/84, strip 1.22/39, twitch-brave-fix 1.3.4. Testing: vaft 715.0.103/818, video-swap-new -/649. (`1.101` follows `1.100`, which followed `1.99`: userscript managers compare version segments numerically, so 100 > 99.)
 
 ## localStorage Config
 

@@ -1,6 +1,7 @@
 ## Unreleased
 
 ### Fixed
+- **vaft 68.5.142 / vaft-testing 715.0.103 / video-swap-new 1.116 / strip 1.22 — the worker's own address is passed in safely.** Each script builds Twitch's video worker from a copy of its code, with the address of Twitch's worker pasted in. Only a `'` in that address was escaped, so a backslash or line break would have broken the worker, and an address given as a `URL` object instead of text would have stopped the script. It is now passed exactly as given, as other values already were since 68.5.57. Twitch's addresses have never contained those characters, so nothing changes in practice. From StealthyGazer/TwitchAdSolutions.
 - **vaft 68.5.141 / vaft-testing 715.0.102 / video-swap-new 1.115 / strip 1.21 — replay (VOD) ads blocked in every script, and on embedded replays.** Replay ads are client-side only, and only vaft blocked them. video-swap-new and strip now do the same, and every script also blocks them in Twitch's embedded player when it shows a replay (`player.twitch.tv/?video=…`, as embedded on other sites). Live streams are not affected. Opt out with `twitchAdSolutions_disableVodAdBlock` set to `true`.
 
 ### Changed

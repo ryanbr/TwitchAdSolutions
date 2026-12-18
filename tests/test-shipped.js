@@ -5333,6 +5333,30 @@ function workerInjectionQuoting() {
             assert.ok(!/"'" \+ \w+ \+ "'"/.test(src) && !/= '\$\{\w+\}';/.test(src), 'a hand-quoted injection is back');
         });
     }
+    // The worker's own blob URL is pasted in the same way. Until 68.5.142 / 1.116 / strip 1.22 it
+    // was hand-quoted with only ' escaped (as %27, which also changed the URL), so a backslash or
+    // line break broke the blob, and a URL object (new Worker(new URL(...)) is valid) threw on
+    // .replaceAll. From StealthyGazer/TwitchAdSolutions a180b171.
+    for (const file of VAFT.concat(VSN, ['strip/strip.user.js'])) {
+        check(file + ': the worker blob URL is pasted in as a JSON string, exactly as given', () => {
+            const src = read(file);
+            const lines = src.split('\n').filter((l) => /const workerString = getWasmWorkerJs\(/.test(l));
+            assert.strictEqual(lines.length, 1, 'blob URL line not found once');
+            const run = (url) => {
+                const text = new Function('twitchBlobUrl', 'return `' + lines[0].trim() + '`;')(url);
+                let got;
+                new Function('getWasmWorkerJs', text)((u) => { got = u; return ''; });
+                return got;
+            };
+            const nasty = 'blob:https://www.twitch.tv/a\'b"c\\d\ne${x}`f';
+            assert.strictEqual(run(nasty), nasty);
+            assert.strictEqual(run(new URL('blob:https://www.twitch.tv/0f0e')), 'blob:https://www.twitch.tv/0f0e');
+            // Any value pasted between quotes, other than inside a log line and the TwitchNoSub
+            // marker string, which is a literal and not an interpolation.
+            const quoted = src.split('\n').filter((l) => /'\$\{[^}]*\}'/.test(l) && !l.includes('console.log(') && !l.includes("'${patch_url}'"));
+            assert.deepStrictEqual(quoted, [], 'a hand-quoted interpolation is back');
+        });
+    }
 }
 
 // Only a clean backup is pinned (xBandaku/TwitchAdSolutions 9f6f399, 1ecc961). Right after a reload,
